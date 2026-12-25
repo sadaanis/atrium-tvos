@@ -6,23 +6,69 @@ on:
   pull_request:
 
 jobs:
-  check:
+  scripts-and-guards:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Syntax-check shell scripts and PKGBUILDs
+        run: |
+          for f in archiso/*.sh packaging/scripts/*.sh packaging/pkgbuilds/*/PKGBUILD archiso/airootfs/usr/local/bin/atrium-iptv-sync archiso/airootfs/usr/lib/systemd/system-sleep/atrium-dongle-guard; do
+            bash -n "$f"
+            echo "OK: $f"
+          done
+      - name: Run R2 zero-overage failsafe self-test
+        run: bash packaging/scripts/r2-guard.sh --self-test
+
+  atrium-os:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: atrium-os
       - name: Install system dev libraries
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             libwayland-dev libdrm-dev libgbm-dev libinput-dev libseat-dev \
             libudev-dev libxkbcommon-dev libegl-dev libgles2-mesa-dev \
-            libpam0g-dev libdbus-1-dev pkg-config
+            libpam0g-dev libdbus-1-dev libgtk-3-dev libwebkit2gtk-4.1-dev \
+            pkg-config
       - name: atrium-os quality gate
         working-directory: atrium-os
         run: |
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace
+          cargo run -p atrium-epic-checkout -- --dry-run --url https://store.epicgames.com/en-US/
+          cargo run -p atrium-win-shell -- --dry-run
+
+  atrium-ui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: hydra-main
+      - name: Install gpui-ce Linux dev libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libfontconfig1-dev libvulkan-dev libasound2-dev libdbus-1-dev \
+            libudev-dev pkg-config
+      - name: atrium-shell & atrium-installer quality gate
+        working-directory: hydra-main
+        run: |
+          cargo fmt -p atrium-shell -p atrium-installer -- --check
+          cargo clippy -p atrium-shell -p atrium-installer --no-deps --all-targets -- -D warnings
+          cargo test -p atrium-shell -p atrium-installer
+          cargo run -p atrium-shell -- --onboarding --smoke-test
+          cargo run -p atrium-installer -- --dry-run --disk /dev/nvme0n1

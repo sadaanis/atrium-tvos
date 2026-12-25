@@ -18,6 +18,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install archiso and github-cli
         run: pacman -Syu --noconfirm archiso github-cli
+      - name: Bootstrap selective CachyOS repositories
+        run: bash archiso/bootstrap-cachyos-repos.sh
       - name: Build ISO
         run: bash archiso/build-iso.sh
       - name: Publish ISO and SHA-256 checksum to GitHub Releases

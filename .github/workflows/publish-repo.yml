@@ -10,9 +10,19 @@ permissions:
 
 jobs:
   publish:
-    runs-on: archlinux
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
     steps:
       - uses: actions/checkout@v4
+      - name: Install Arch build dependencies
+        run: |
+          pacman -Syu --noconfirm \
+            rust pkgconf wayland libdrm mesa libinput seatd libxkbcommon \
+            webkit2gtk-4.1 gtk3 github-cli pacman-contrib git fontconfig \
+            vulkan-headers alsa-lib dbus
+          useradd -m builder
+          chown -R builder:builder "${GITHUB_WORKSPACE}"
       - name: Import GPG signing key
         if: env.ATRIUM_GPG_PRIVATE_KEY != ''
         env:
@@ -24,6 +34,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ATRIUM_GPG_KEY: ${{ secrets.ATRIUM_GPG_KEY_ID }}
           ATRIUM_GH_REPO: ${{ github.repository }}
+          ATRIUM_MAKEPKG_USER: builder
         run: bash packaging/scripts/build-repo.sh --upload-gh
       - name: Optional guarded Cloudflare R2 mirror (disabled by default)
         if: vars.ENABLE_R2_MIRROR == 'true'

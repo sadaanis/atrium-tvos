@@ -7,6 +7,7 @@ REPO_DIR="${ROOT_DIR}/packaging/repo/x86_64"
 GH_REPO="${ATRIUM_GH_REPO:-sadaanis/atrium-tvos}"
 GH_TAG="${ATRIUM_GH_TAG:-repo-x86_64}"
 R2_BUCKET="${ATRIUM_R2_BUCKET:-atrium-tvos-repo}"
+MAKEPKG_USER="${ATRIUM_MAKEPKG_USER:-}"
 UPLOAD_GH=0
 UPLOAD_R2=0
 
@@ -20,6 +21,8 @@ Usage: build-repo.sh [--upload-gh] [--upload-r2]
 Builds Atrium TVOS PKGBUILDs, optionally GPG-signs packages, updates atrium-tvos.db.tar.zst.
   --upload-gh   Publish to free GitHub Releases (recommended default, $0.00 overages)
   --upload-r2   Optional Cloudflare R2 mirror strictly via r2-guard.sh failsafe
+Env:
+  ATRIUM_MAKEPKG_USER  Non-root user to run makepkg as when executed as root in CI
 EOF
       exit 0
       ;;
@@ -31,7 +34,12 @@ mkdir -p "$REPO_DIR"
 for pkgdir in "${ROOT_DIR}"/packaging/pkgbuilds/*; do
   [[ -f "${pkgdir}/PKGBUILD" ]] || continue
   echo "==> Building $(basename "$pkgdir")"
-  (cd "$pkgdir" && PKGDEST="$REPO_DIR" makepkg -f --skipinteg)
+  if [[ "$(id -u)" -eq 0 && -n "$MAKEPKG_USER" ]]; then
+    chown -R "${MAKEPKG_USER}:${MAKEPKG_USER}" "$REPO_DIR" "$pkgdir"
+    su - "$MAKEPKG_USER" -c "cd '${pkgdir}' && PKGDEST='${REPO_DIR}' makepkg -f --skipinteg"
+  else
+    (cd "$pkgdir" && PKGDEST="$REPO_DIR" makepkg -f --skipinteg)
+  fi
 done
 
 if [[ -n "${ATRIUM_GPG_KEY:-}" ]]; then
