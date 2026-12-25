@@ -1,7 +1,8 @@
-//! Screen 4 — Library Grid (Match Reference 4).
+//! Screen 4 — Library Grid (Pass 1 Two-Renderer Card Architecture).
 //!
-//! Bound 100% to real installed games & Flatpaks discovered by `library_scanner::scan_installed_library`.
-//! Renders a calm `EmptyStateCard` with focused `Open Store` CTA when no games match or are installed.
+//! - **Card Type A (Games: Steam, Epic, Hydra, Open Source):** full-bleed `2:3` vertical cover art.
+//! - **Card Type B (Apps: Flathub / Media):** crisp centered icon over dark tonal gradient.
+//! - Desktop utility Flatpaks (`VS Code`, `VLC`, etc.) live strictly under `Library -> Apps`.
 
 use std::time::Instant;
 
@@ -16,7 +17,7 @@ use crate::{AtriumShellView, DetailTarget};
 
 fn matches_library_filter(item: &InstalledItem, filter: LibraryFilter) -> bool {
     match filter {
-        LibraryFilter::All | LibraryFilter::Installed => true,
+        LibraryFilter::All | LibraryFilter::Installed => !item.is_desktop_utility,
         LibraryFilter::Steam => item.source == SourceKind::Steam,
         LibraryFilter::Epic => item.source == SourceKind::Epic,
         LibraryFilter::Apps => item.source == SourceKind::Flathub,
@@ -42,12 +43,16 @@ impl AtriumShellView {
             .map(|(i, it)| (i, it.clone()))
             .collect();
 
-        let backdrop_img = items.first().and_then(|(_, item)| {
-            item.hero_key
-                .as_deref()
-                .or(item.cover_key.as_deref())
-                .and_then(artwork::get_cached)
-        });
+        let backdrop_img = items
+            .first()
+            .and_then(|(_, item)| {
+                item.hero_key
+                    .as_deref()
+                    .or(item.cover_key.as_deref())
+                    .and_then(|k| {
+                        artwork::get_blurred_backdrop(k).or_else(|| artwork::get_cached(k))
+                    })
+            });
 
         div()
             .relative()
@@ -58,17 +63,17 @@ impl AtriumShellView {
             .overflow_hidden()
             .child(theme::ambient_backdrop_dynamic(
                 backdrop_img,
-                22.0,
+                0.0,
                 true,
                 opaque,
             ))
-            // Header
+            // Header (`68px` at 1080p)
             .child(
                 div()
                     .relative()
                     .w_full()
+                    .h(s.px(68.0))
                     .px(s.margin_x())
-                    .pt(s.margin_top())
                     .flex()
                     .flex_row()
                     .justify_between()
@@ -92,11 +97,10 @@ impl AtriumShellView {
                                             cx.notify();
                                         }),
                                     )
-                                    .child(theme::icon_svg("home", s.px(22.0), false)),
+                                    .child(theme::icon_svg("home", s.px(24.0), false)),
                             )
-                            .child(theme::icon_svg("library", s.px(22.0), true)),
+                            .child(theme::icon_svg("library", s.px(24.0), true)),
                     )
-                    // Centered filter pills (`All` solid white when active)
                     .child(
                         div()
                             .flex()
@@ -107,19 +111,19 @@ impl AtriumShellView {
                                 let active = f == filter;
                                 let pill = if active {
                                     div()
-                                        .px(s.px(18.0))
-                                        .py(s.px(7.0))
+                                        .px(s.px(20.0))
+                                        .py(s.px(8.0))
                                         .rounded(s.r_pill())
                                         .bg(theme::surface_cta_primary())
-                                        .text_size(s.px(14.0))
+                                        .text_size(s.px(15.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(gpui::rgb(theme::CTA_TEXT_DARK))
                                         .child(f.label())
                                 } else {
                                     components::glass_surface(GlassVariant::Pill, s, opaque)
-                                        .px(s.px(18.0))
-                                        .py(s.px(7.0))
-                                        .text_size(s.px(14.0))
+                                        .px(s.px(20.0))
+                                        .py(s.px(8.0))
+                                        .text_size(s.px(15.0))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(theme::text_primary())
                                         .child(f.label())
@@ -134,13 +138,12 @@ impl AtriumShellView {
                                 )
                             })),
                     )
-                    // Right: Search, Sort, Profile
                     .child(
                         div()
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(s.px(20.0))
+                            .gap(s.px(22.0))
                             .child(
                                 div()
                                     .cursor_pointer()
@@ -154,9 +157,9 @@ impl AtriumShellView {
                                             );
                                         }),
                                     )
-                                    .child(theme::icon_svg("search", s.px(22.0), false)),
+                                    .child(theme::icon_svg("search", s.px(24.0), false)),
                             )
-                            .child(theme::icon_svg("sort", s.px(22.0), false))
+                            .child(theme::icon_svg("sort", s.px(24.0), false))
                             .child(
                                 div()
                                     .cursor_pointer()
@@ -168,11 +171,11 @@ impl AtriumShellView {
                                             cx.notify();
                                         }),
                                     )
-                                    .child(theme::icon_svg("user", s.px(22.0), false)),
+                                    .child(theme::icon_svg("user", s.px(24.0), false)),
                             ),
                     ),
             )
-            // Spacious 5x2 Grid (or calm EmptyStateCard with Open Store CTA)
+            // Spacious 5x2 Grid
             .child(
                 div()
                     .relative()
@@ -183,7 +186,7 @@ impl AtriumShellView {
                     .flex()
                     .flex_col()
                     .justify_center()
-                    .gap(s.px(20.0))
+                    .gap(s.px(22.0))
                     .when(items.is_empty(), |d| {
                         d.child(
                             div()
@@ -268,7 +271,7 @@ impl AtriumShellView {
             .w_full()
             .flex()
             .flex_row()
-            .gap(s.px(18.0))
+            .gap(s.px(20.0))
             .children(range.map(|slot| {
                 let Some((orig_idx, item)) = items.get(slot) else {
                     return div().flex_1().h_full().into_any_element();
@@ -276,13 +279,31 @@ impl AtriumShellView {
                 let orig_idx = *orig_idx;
                 let fid = format!("library:item:{slot}");
                 let focused = active_focus == fid;
+                let media = if item.is_app_card() {
+                    components::app_icon_tile(
+                        item.cover_key.as_deref(),
+                        item.source.icon_name(),
+                        s.r_cover(),
+                        s,
+                    )
+                    .into_any_element()
+                } else {
+                    components::async_cover_image(
+                        item.cover_key.as_deref(),
+                        item.source.icon_name(),
+                        s.r_cover(),
+                        s,
+                    )
+                    .into_any_element()
+                };
+
                 div()
                     .flex_1()
                     .min_w_0()
                     .h_full()
                     .flex()
                     .flex_col()
-                    .gap(s.px(8.0))
+                    .gap(s.px(10.0))
                     .cursor_pointer()
                     .on_mouse_down(
                         gpui::MouseButton::Left,
@@ -304,19 +325,14 @@ impl AtriumShellView {
                             .border_1()
                             .border_color(theme::border_card())
                             .shadow(theme::card_shadow())
-                            .child(components::async_cover_image(
-                                item.cover_key.as_deref(),
-                                item.source.icon_name(),
-                                s.r_cover(),
-                                s,
-                            ))
+                            .child(media)
                             // Subtle monochrome true-source icon bottom-left
                             .child(
                                 div()
                                     .absolute()
-                                    .left(s.px(10.0))
-                                    .bottom(s.px(10.0))
-                                    .size(s.px(26.0))
+                                    .left(s.px(12.0))
+                                    .bottom(s.px(12.0))
+                                    .size(s.px(28.0))
                                     .rounded(s.r_pill())
                                     .bg(theme::scrim_bottom())
                                     .flex()
@@ -324,7 +340,7 @@ impl AtriumShellView {
                                     .justify_center()
                                     .child(theme::icon_svg(
                                         item.source.icon_name(),
-                                        s.px(14.0),
+                                        s.px(15.0),
                                         true,
                                     )),
                             ),
@@ -335,7 +351,7 @@ impl AtriumShellView {
                             .w_full()
                             .flex()
                             .justify_center()
-                            .text_size(s.px(15.0))
+                            .text_size(s.px(16.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme::text_primary())
                             .truncate()

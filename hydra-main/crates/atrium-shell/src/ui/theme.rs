@@ -4,12 +4,13 @@
 //! Strictly zero neon, zero cyan/magenta/purple accents, zero rainbow rings, zero glare dots.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use atrium_shell::assets;
 use gpui::{
-    BoxShadow, Div, Filter, FontFeatures, FontWeight, ImageSource, IntoElement, ObjectFit,
-    ParentElement, Pixels, Rgba, Styled, StyledImage, div, img, linear_color_stop, linear_gradient,
-    px, rgb, rgba, svg,
+    Animation, AnimationExt, BoxShadow, Div, Filter, FontFeatures, FontWeight, ImageSource,
+    IntoElement, ObjectFit, ParentElement, Pixels, Rgba, Styled, StyledImage, div,
+    ease_out_quint, img, linear_color_stop, linear_gradient, px, rgb, rgba, svg,
 };
 
 pub const FONT_FAMILY: &str = "Inter";
@@ -31,7 +32,7 @@ pub fn surface_chrome(opaque_fallback: bool) -> Rgba {
     if opaque_fallback {
         rgba(0x13171eff)
     } else {
-        rgba(0x11161ecd)
+        rgba(0x111720c2)
     }
 }
 
@@ -40,7 +41,7 @@ pub fn surface_card(opaque_fallback: bool) -> Rgba {
     if opaque_fallback {
         rgba(0x1b2029ff)
     } else {
-        rgba(0x1a212ba8)
+        rgba(0x1d253294)
     }
 }
 
@@ -49,7 +50,7 @@ pub fn surface_panel(opaque_fallback: bool) -> Rgba {
     if opaque_fallback {
         rgba(0x151a22ff)
     } else {
-        rgba(0x141b24bd)
+        rgba(0x161d28a6)
     }
 }
 
@@ -94,7 +95,16 @@ pub fn border_chrome() -> Rgba {
 
 #[must_use]
 pub fn border_card() -> Rgba {
-    rgba(0xffffff1f)
+    rgba(0xffffff22)
+}
+
+#[must_use]
+pub fn specular_top_gradient() -> gpui::Background {
+    linear_gradient(
+        180.0,
+        linear_color_stop(rgba(0xffffff24), 0.0),
+        linear_color_stop(rgba(0xffffff00), 1.0),
+    )
 }
 
 #[must_use]
@@ -140,11 +150,6 @@ pub fn slider_track() -> Rgba {
 #[must_use]
 pub fn slider_fill() -> Rgba {
     rgba(0xffffffd9)
-}
-
-#[must_use]
-pub fn scrim_top() -> Rgba {
-    rgba(0x0b0e138c)
 }
 
 #[must_use]
@@ -258,55 +263,55 @@ impl Scale {
         px(999.0)
     }
 
-    // Typography hierarchy (Inter)
+    // Typography hierarchy (Inter — true 10-foot TV scale at 1080p)
     #[must_use]
     pub fn display_hero(self, el: Div) -> Div {
-        el.text_size(self.px(42.0))
-            .line_height(self.px(48.0))
+        el.text_size(self.px(44.0))
+            .line_height(self.px(50.0))
             .font_weight(FontWeight::BOLD)
-            .letter_spacing(self.px(-0.8))
+            .letter_spacing(self.px(-0.9))
             .text_color(text_primary())
     }
 
     #[must_use]
     pub fn title_page(self, el: Div) -> Div {
-        el.text_size(self.px(26.0))
-            .line_height(self.px(32.0))
+        el.text_size(self.px(30.0))
+            .line_height(self.px(36.0))
             .font_weight(FontWeight::SEMIBOLD)
-            .letter_spacing(self.px(-0.3))
+            .letter_spacing(self.px(-0.4))
             .text_color(text_primary())
     }
 
     #[must_use]
     pub fn title_card(self, el: Div) -> Div {
-        el.text_size(self.px(18.0))
-            .line_height(self.px(24.0))
+        el.text_size(self.px(20.0))
+            .line_height(self.px(26.0))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(text_primary())
     }
 
     #[must_use]
     pub fn body(self, el: Div) -> Div {
-        el.text_size(self.px(15.0))
-            .line_height(self.px(21.0))
+        el.text_size(self.px(16.0))
+            .line_height(self.px(23.0))
             .font_weight(FontWeight::NORMAL)
             .text_color(text_secondary())
     }
 
     #[must_use]
     pub fn caption_meta(self, el: Div) -> Div {
-        el.text_size(self.px(13.0))
-            .line_height(self.px(18.0))
+        el.text_size(self.px(14.0))
+            .line_height(self.px(19.0))
             .font_weight(FontWeight::MEDIUM)
             .text_color(text_secondary())
     }
 
     #[must_use]
     pub fn micro_label(self, el: Div) -> Div {
-        el.text_size(self.px(11.0))
-            .line_height(self.px(14.0))
+        el.text_size(self.px(12.0))
+            .line_height(self.px(15.0))
             .font_weight(FontWeight::SEMIBOLD)
-            .letter_spacing(self.px(0.9))
+            .letter_spacing(self.px(1.0))
             .text_color(text_muted())
     }
 }
@@ -368,6 +373,90 @@ pub fn diagram_svg(path: &str, w: Pixels, h: Pixels) -> impl IntoElement {
     }
 }
 
+/// Ambient full-bleed backdrop backed by a downsampled Gaussian-blurred `gpui::Image`
+/// with smooth `320ms` crossfade on hero switches and a balanced charcoal scrim.
+#[must_use]
+pub fn ambient_backdrop_crossfade(
+    prev_image: Option<Arc<gpui::Image>>,
+    curr_image: Option<Arc<gpui::Image>>,
+    fade_generation: u64,
+    deep_scrim: bool,
+    opaque_fallback: bool,
+) -> impl IntoElement {
+    let target_opacity = if deep_scrim { 0.56 } else { 0.80 };
+    let mut layer = div()
+        .absolute()
+        .inset_0()
+        .overflow_hidden()
+        .bg(rgb(BG_BASE))
+        .child(div().absolute().inset_0().bg(linear_gradient(
+            145.0,
+            linear_color_stop(rgba(0x1b2433ff), 0.0),
+            linear_color_stop(rgba(0x0b0e13ff), 0.72),
+        )))
+        .child(div().absolute().inset_0().bg(linear_gradient(
+            325.0,
+            linear_color_stop(rgba(0x16202e88), 0.0),
+            linear_color_stop(rgba(0x0b0e1300), 0.58),
+        )));
+
+    if !opaque_fallback {
+        if let Some(prev) = prev_image {
+            layer = layer.child(
+                img(ImageSource::Image(prev))
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Cover)
+                    .opacity(target_opacity),
+            );
+        }
+        if let Some(curr) = curr_image {
+            let art = img(ImageSource::Image(curr))
+                .absolute()
+                .inset_0()
+                .size_full()
+                .object_fit(ObjectFit::Cover);
+            if fade_generation > 0 {
+                layer = layer.child(art.with_animation(
+                    ("backdrop-fade", fade_generation),
+                    Animation::new(Duration::from_millis(320)).with_easing(ease_out_quint()),
+                    move |el, delta| el.opacity(delta * target_opacity),
+                ));
+            } else {
+                layer = layer.child(art.opacity(target_opacity));
+            }
+        }
+    }
+
+    let scrim = if deep_scrim {
+        div()
+            .absolute()
+            .inset_0()
+            .bg(rgba(0x0b0e1378))
+            .child(div().absolute().inset_0().bg(linear_gradient(
+                180.0,
+                linear_color_stop(rgba(0x0b0e135c), 0.0),
+                linear_color_stop(rgba(0x0b0e13c4), 1.0),
+            )))
+    } else {
+        div()
+            .absolute()
+            .inset_0()
+            .child(div().absolute().inset_0().bg(linear_gradient(
+                180.0,
+                linear_color_stop(rgba(0x0b0e135c), 0.0),
+                linear_color_stop(rgba(0x0b0e13ba), 1.0),
+            )))
+            .child(div().absolute().inset_0().bg(linear_gradient(
+                90.0,
+                linear_color_stop(rgba(0x0b0e139c), 0.0),
+                linear_color_stop(rgba(0x0b0e1300), 0.58),
+            )))
+    };
+    layer.child(scrim)
+}
+
 /// Ambient full-bleed backdrop backed by a dynamic `gpui::Image` (or tasteful slate atmosphere)
 /// with optional blur and guaranteed `>= 7:1` charcoal scrim.
 #[must_use]
@@ -402,17 +491,17 @@ pub fn ambient_backdrop_dynamic(
         if blur_radius > 0.0 {
             art = art.filter(vec![Filter::Blur(px(blur_radius))]);
         }
-        layer = layer.child(art.opacity(if deep_scrim { 0.44 } else { 0.68 }));
+        layer = layer.child(art.opacity(if deep_scrim { 0.52 } else { 0.74 }));
     }
     let scrim = if deep_scrim {
         div()
             .absolute()
             .inset_0()
-            .bg(scrim_mid())
+            .bg(rgba(0x0b0e1378))
             .child(div().absolute().inset_0().bg(linear_gradient(
                 180.0,
-                linear_color_stop(scrim_top(), 0.0),
-                linear_color_stop(scrim_deep(), 1.0),
+                linear_color_stop(rgba(0x0b0e135c), 0.0),
+                linear_color_stop(rgba(0x0b0e13c4), 1.0),
             )))
     } else {
         div()
@@ -420,13 +509,13 @@ pub fn ambient_backdrop_dynamic(
             .inset_0()
             .child(div().absolute().inset_0().bg(linear_gradient(
                 180.0,
-                linear_color_stop(scrim_top(), 0.0),
-                linear_color_stop(scrim_bottom(), 1.0),
+                linear_color_stop(rgba(0x0b0e135c), 0.0),
+                linear_color_stop(rgba(0x0b0e13ba), 1.0),
             )))
             .child(div().absolute().inset_0().bg(linear_gradient(
                 90.0,
-                linear_color_stop(rgba(0x0b0e13cc), 0.0),
-                linear_color_stop(rgba(0x0b0e1300), 0.62),
+                linear_color_stop(rgba(0x0b0e139c), 0.0),
+                linear_color_stop(rgba(0x0b0e1300), 0.58),
             )))
     };
     layer.child(scrim)

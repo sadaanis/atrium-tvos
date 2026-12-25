@@ -2,11 +2,14 @@
 //!
 //! Built strictly on `theme.rs` tokens with zero hardcoded hex literals or neon effects.
 
+use std::time::Duration;
+
 use atrium_shell::{artwork, assets};
 use atrium_shell::telemetry::SystemTelemetry;
 use gpui::{
-    Div, FontWeight, ImageSource, IntoElement, ObjectFit, ParentElement, Pixels, Styled,
-    StyledImage, div, img, px, rgb,
+    Animation, AnimationExt, Div, FontWeight, ImageSource, IntoElement, ObjectFit, ParentElement,
+    Pixels, Styled, StyledImage, div, ease_out_quint, img, linear_color_stop, linear_gradient, px,
+    rgb, rgba,
 };
 
 use super::theme::{self, Scale, WhenExt};
@@ -20,17 +23,28 @@ pub enum GlassVariant {
     Inset,
 }
 
-/// Returns a styled Smoked Liquid-Glass container with hairline border, top sheen, and blur fallback.
+/// Returns a styled Smoked Liquid-Glass container with native GPU backdrop blur (`26px`),
+/// inner top-edge specular gradient, `1px` hairline perimeter border, sheen, and opaque fallback.
 #[must_use]
 pub fn glass_surface(variant: GlassVariant, s: Scale, opaque_fallback: bool) -> Div {
     let base = match variant {
         GlassVariant::Panel => div()
             .relative()
+            .overflow_hidden()
             .rounded(s.r_panel())
             .bg(theme::surface_panel(opaque_fallback))
             .border_1()
             .border_color(theme::border_card())
             .shadow(theme::card_shadow())
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(s.px(44.0))
+                    .bg(theme::specular_top_gradient()),
+            )
             .child(
                 div()
                     .absolute()
@@ -42,11 +56,21 @@ pub fn glass_surface(variant: GlassVariant, s: Scale, opaque_fallback: bool) -> 
             ),
         GlassVariant::Card => div()
             .relative()
+            .overflow_hidden()
             .rounded(s.r_card())
             .bg(theme::surface_card(opaque_fallback))
             .border_1()
             .border_color(theme::border_card())
             .shadow(theme::card_shadow())
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(s.px(36.0))
+                    .bg(theme::specular_top_gradient()),
+            )
             .child(
                 div()
                     .absolute()
@@ -68,9 +92,35 @@ pub fn glass_surface(variant: GlassVariant, s: Scale, opaque_fallback: bool) -> 
             .border_color(theme::border_chrome()),
     };
     if !opaque_fallback && !matches!(variant, GlassVariant::Inset) {
-        base.backdrop_blur(s.px(20.0))
+        base.backdrop_blur(s.px(26.0))
     } else {
         base
+    }
+}
+
+/// Applies tactile `140ms` ease-out lift + crisp `2px` white focus border on the active element.
+#[must_use]
+pub fn apply_focus_motion(
+    el: Div,
+    focused: bool,
+    focus_gen: u64,
+    s: Scale,
+) -> gpui::AnyElement {
+    use gpui::IntoElement;
+    if focused {
+        let lifted = el
+            .border_2()
+            .border_color(theme::border_focus())
+            .shadow(theme::focus_shadow());
+        lifted
+            .with_animation(
+                ("focus-lift", focus_gen),
+                Animation::new(Duration::from_millis(140)).with_easing(ease_out_quint()),
+                move |d, delta| d.mb(px(s.val(6.0) * delta)),
+            )
+            .into_any_element()
+    } else {
+        el.into_any_element()
     }
 }
 
@@ -189,7 +239,7 @@ pub fn glass_pill_button(
 
 /// Quiet frosted metadata tag (`Open Source`, `Steam`, `Proton`, `4K`, `AUTO-DETECTED`).
 #[must_use]
-pub fn badge_pill(label: &str, bordered: bool, s: Scale) -> impl IntoElement {
+pub fn badge_pill(label: &str, bordered: bool, s: Scale) -> impl IntoElement + use<> {
     div()
         .px(s.px(10.0))
         .py(s.px(4.0))
@@ -209,13 +259,13 @@ pub fn badge_pill(label: &str, bordered: bool, s: Scale) -> impl IntoElement {
 #[must_use]
 pub fn controller_badge(glyph: &str, s: Scale) -> impl IntoElement {
     let wide = glyph.len() > 1;
-    let h_px = s.val(24.0).max(20.0);
+    let h_px = s.val(24.0).max(22.0);
     let min_w = if wide {
-        s.val(36.0).max(30.0)
+        s.val(38.0).max(32.0)
     } else {
         h_px
     };
-    let font_px = s.val(11.0).max(11.0);
+    let font_px = s.val(12.0).max(11.0);
     div()
         .min_w(px(min_w))
         .h(px(h_px))
@@ -235,18 +285,18 @@ pub fn controller_badge(glyph: &str, s: Scale) -> impl IntoElement {
         .child(glyph.to_string())
 }
 
-/// Prompt pair (`[A] Launch`).
+/// Prompt pair (`[A] Launch`) sized for 10-foot TV legibility (`15px` Medium).
 #[must_use]
 pub fn control_prompt(glyph: &str, label: &str, s: Scale) -> impl IntoElement {
     div()
         .flex()
         .flex_row()
         .items_center()
-        .gap(s.px(8.0))
+        .gap(s.px(9.0))
         .child(controller_badge(glyph, s))
         .child(
             div()
-                .text_size(s.px(13.0))
+                .text_size(s.px(15.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme::text_secondary())
                 .child(label.to_string()),
@@ -456,6 +506,98 @@ pub fn storage_bar_3seg(
         )
 }
 
+/// Deduplicates metadata badge labels case-insensitively and removes redundant
+/// containment pairs (e.g. `["Steam", "Steam Store"]` -> `["Steam"]`,
+/// `["Flatpak", "Flatpak App"]` -> `["Flatpak"]`, `["Flathub", "Flathub App"]` -> `["Flathub"]`).
+#[must_use]
+pub fn dedup_badges(raw: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in raw {
+        let trimmed = item.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let low = trimmed.to_ascii_lowercase();
+        let canonical = match low.as_str() {
+            "steam store" | "steam library" => "steam",
+            "epic games" | "epic library" => "epic",
+            "flathub app" | "flathub flatpak" => "flathub",
+            "flatpak app" | "flatpak application" => "flatpak",
+            other => other,
+        };
+        let redundant = out.iter().any(|existing| {
+            let ex_low = existing.to_ascii_lowercase();
+            ex_low == canonical
+                || ex_low == low
+                || ex_low.contains(canonical)
+                || low.contains(&ex_low)
+        });
+        if !redundant {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
+/// Card Type B — Apple tvOS / PS5 Media-style app icon tile.
+///
+/// Centered crisp `76px` icon (`ObjectFit::Contain`, NEVER stretched edge-to-edge!) over a calm
+/// dark tonal gradient sampled from the icon's dominant hue (`#141922`–`#1E2633` range).
+#[must_use]
+pub fn app_icon_tile(
+    key_opt: Option<&str>,
+    fallback_icon: &str,
+    radius: Pixels,
+    s: Scale,
+) -> impl IntoElement {
+    let tint = key_opt.map(artwork::get_tint_rgb).unwrap_or(0x19212c);
+    let tint_rgba = (tint << 8) | 0xff;
+    let frame = div()
+        .relative()
+        .size_full()
+        .rounded(radius)
+        .overflow_hidden()
+        .bg(linear_gradient(
+            150.0,
+            linear_color_stop(rgba(tint_rgba), 0.0),
+            linear_color_stop(rgb(theme::BG_BASE), 1.0),
+        ))
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .h(gpui::relative(0.42))
+                .bg(theme::specular_top_gradient()),
+        )
+        .flex()
+        .items_center()
+        .justify_center();
+
+    let icon_sz = s.px(76.0);
+    match key_opt.and_then(artwork::get_cached) {
+        Some(image) => frame.child(
+            img(ImageSource::Image(image))
+                .size(icon_sz)
+                .rounded(s.px(16.0))
+                .object_fit(ObjectFit::Contain),
+        ),
+        None => frame.child(
+            div()
+                .size(icon_sz)
+                .rounded(s.px(16.0))
+                .bg(theme::surface_inset())
+                .border_1()
+                .border_color(theme::border_sheen())
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(theme::icon_svg(fallback_icon, s.px(38.0), true)),
+        ),
+    }
+}
+
 /// Dynamic cover artwork loaded from `atrium_shell::artwork` cache, falling back to a calm
 /// smoked-glass frame with a centered monochrome icon (never black flash boxes or random art).
 #[must_use]
@@ -533,7 +675,7 @@ pub fn empty_state_card(
         .child(s.body(div()).child(guidance.to_string()))
 }
 
-/// Unified slim `52px` bottom telemetry bar with live °C, controller count, prompts, and clock.
+/// Unified slim `56px` bottom telemetry bar with live °C, controller count, prompts, and clock.
 #[must_use]
 pub fn bottom_telemetry_bar(
     telemetry: &SystemTelemetry,
@@ -548,7 +690,7 @@ pub fn bottom_telemetry_bar(
 
     div()
         .w_full()
-        .h(s.px(52.0))
+        .h(s.px(56.0))
         .px(s.margin_x())
         .bg(theme::surface_chrome(opaque))
         .border_t_1()

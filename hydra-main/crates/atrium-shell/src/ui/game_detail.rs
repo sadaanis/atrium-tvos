@@ -23,7 +23,7 @@ impl AtriumShellView {
         let s = Scale::from_viewport_height(self.viewport_h);
         let opaque = self.opaque_glass;
 
-        let (title, source, runtime, size_or_playtime, synopsis, cover_key, is_installed, eac, target_clone) =
+        let (title, source, runtime, size_or_playtime, synopsis, cover_key, is_installed, is_app_card, eac, target_clone) =
             match self.detail_target {
                 DetailTarget::Installed(idx) => {
                     if let Some(it) = self.library_items.get(idx) {
@@ -35,6 +35,7 @@ impl AtriumShellView {
                             it.synopsis.clone(),
                             it.hero_key.clone().or_else(|| it.cover_key.clone()),
                             true,
+                            it.is_app_card(),
                             it.eac_protected,
                             DetailTarget::Installed(idx),
                         )
@@ -52,6 +53,7 @@ impl AtriumShellView {
                             st.description.clone(),
                             st.cover_key.clone(),
                             false,
+                            st.is_app_icon,
                             false,
                             DetailTarget::Store(idx),
                         )
@@ -61,7 +63,15 @@ impl AtriumShellView {
                 }
             };
 
-        let backdrop_img = cover_key.as_deref().and_then(artwork::get_cached);
+        let backdrop_img = cover_key.as_deref().and_then(|k| {
+            artwork::get_blurred_backdrop(k).or_else(|| artwork::get_cached(k))
+        });
+        let badges = components::dedup_badges(&[
+            source.label(),
+            &runtime,
+            &size_or_playtime,
+            if eac { "EAC Protected" } else { "Ready" },
+        ]);
         let upscaler_label = self.active_upscaler_label();
         let safe_mode_label = if self.anticheat_safe_mode {
             "Safe Mode"
@@ -206,14 +216,11 @@ impl AtriumShellView {
                                     .flex_wrap()
                                     .items_center()
                                     .gap(s.px(10.0))
-                                    .child(components::badge_pill(source.label(), true, s))
-                                    .child(components::badge_pill(&runtime, true, s))
-                                    .child(components::badge_pill(&size_or_playtime, true, s))
-                                    .child(components::badge_pill(
-                                        if eac { "EAC Protected" } else { "Ready" },
-                                        false,
-                                        s,
-                                    )),
+                                    .children(
+                                        badges
+                                            .into_iter()
+                                            .map(|b| components::badge_pill(&b, true, s)),
+                                    ),
                             )
                             .child(s.body(div()).max_w(s.px(560.0)).child(synopsis))
                             .child(
@@ -327,12 +334,23 @@ impl AtriumShellView {
                                     .border_color(theme::border_card())
                                     .shadow(theme::card_shadow())
                                     .overflow_hidden()
-                                    .child(components::async_cover_image(
-                                        cover_key.as_deref(),
-                                        source.icon_name(),
-                                        s.r_card(),
-                                        s,
-                                    )),
+                                    .child(if is_app_card {
+                                        components::app_icon_tile(
+                                            cover_key.as_deref(),
+                                            source.icon_name(),
+                                            s.r_card(),
+                                            s,
+                                        )
+                                        .into_any_element()
+                                    } else {
+                                        components::async_cover_image(
+                                            cover_key.as_deref(),
+                                            source.icon_name(),
+                                            s.r_card(),
+                                            s,
+                                        )
+                                        .into_any_element()
+                                    }),
                             )
                             .child(
                                 components::glass_surface(GlassVariant::Pill, s, opaque)

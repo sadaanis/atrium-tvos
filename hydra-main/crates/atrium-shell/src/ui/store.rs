@@ -1,8 +1,10 @@
-//! Screen 3 — Unified Storefront (Match Reference 3).
+//! Screen 3 — Unified Storefront (Pass 1 Two-Renderer Card Architecture & Rich Live Tabs).
 //!
-//! 100% live data from Flathub API v2, Steam Store API, and Epic Games Storefront (`store_api.rs`).
-//! Clicking `INSTALL` starts a real install task via `launcher::spawn_real_install` and opens
-//! `Downloads & Storage` with live progress.
+//! - `Featured`: Hydra Hot Catalogue (distinct from `Steam`!)
+//! - `Steam`: Steam `featuredcategories` + `featured` (hardware filtered out)
+//! - `Epic`: Epic `storefrontLayout` + `freeGamesPromotions` (12+ live games!)
+//! - `Apps`: Flathub API v2 high-res icons ONLY via Card Type B `app_icon_tile` (zero screenshots!)
+//! - Deduplicated subtitles (`components::dedup_badges`) and honest external handoff on `INSTALL`.
 
 use std::time::Instant;
 
@@ -21,12 +23,16 @@ use crate::{AtriumShellView, DetailTarget};
 
 fn matches_store_tab(entry: &StoreEntry, tab: StoreTab) -> bool {
     match tab {
-        StoreTab::Featured => true,
-        StoreTab::Steam => entry.source == SourceKind::Steam,
+        StoreTab::Featured => entry.is_featured_pick,
+        StoreTab::Steam => entry.source == SourceKind::Steam && !entry.is_featured_pick,
         StoreTab::Epic => entry.source == SourceKind::Epic,
         StoreTab::Apps => entry.source == SourceKind::Flathub,
         StoreTab::Free => entry.is_free,
     }
+}
+
+fn store_card_subtitle(entry: &StoreEntry) -> String {
+    components::dedup_badges(&[entry.source.label(), &entry.price_label]).join("  •  ")
 }
 
 impl AtriumShellView {
@@ -38,7 +44,7 @@ impl AtriumShellView {
         let s = Scale::from_viewport_height(self.viewport_h);
         let opaque = self.opaque_glass;
 
-        let filtered: Vec<(usize, StoreEntry)> = self
+        let mut filtered: Vec<(usize, StoreEntry)> = self
             .store_catalog
             .iter()
             .enumerate()
@@ -46,10 +52,23 @@ impl AtriumShellView {
             .map(|(i, it)| (i, it.clone()))
             .collect();
 
-        let backdrop_img = filtered
-            .first()
-            .and_then(|(_, it)| it.cover_key.as_deref())
-            .and_then(artwork::get_cached);
+        // Fallback if Hydra Hot endpoint is unreachable: show cross-store highlights on Featured.
+        if tab == StoreTab::Featured && filtered.is_empty() {
+            filtered = self
+                .store_catalog
+                .iter()
+                .enumerate()
+                .filter(|(_, it)| !it.is_app_icon)
+                .take(8)
+                .map(|(i, it)| (i, it.clone()))
+                .collect();
+        }
+
+        let backdrop_img = filtered.first().and_then(|(_, it)| {
+            it.cover_key.as_deref().and_then(|k| {
+                artwork::get_blurred_backdrop(k).or_else(|| artwork::get_cached(k))
+            })
+        });
 
         div()
             .relative()
@@ -60,17 +79,17 @@ impl AtriumShellView {
             .overflow_hidden()
             .child(theme::ambient_backdrop_dynamic(
                 backdrop_img,
-                22.0,
+                0.0,
                 true,
                 opaque,
             ))
-            // Header
+            // Header (`68px` at 1080p)
             .child(
                 div()
                     .relative()
                     .w_full()
+                    .h(s.px(68.0))
                     .px(s.margin_x())
-                    .pt(s.margin_top())
                     .flex()
                     .flex_row()
                     .justify_between()
@@ -94,7 +113,7 @@ impl AtriumShellView {
                                             cx.notify();
                                         }),
                                     )
-                                    .child(theme::icon_svg("home", s.px(22.0), false)),
+                                    .child(theme::icon_svg("home", s.px(24.0), false)),
                             )
                             .child(
                                 div()
@@ -111,7 +130,7 @@ impl AtriumShellView {
                                             cx.notify();
                                         }),
                                     )
-                                    .child(theme::icon_svg("library", s.px(22.0), false)),
+                                    .child(theme::icon_svg("library", s.px(24.0), false)),
                             ),
                     )
                     // Centered frosted tab pill
@@ -126,7 +145,7 @@ impl AtriumShellView {
                                 let active = t == tab;
                                 components::apply_selected_surface(
                                     div()
-                                        .px(s.px(20.0))
+                                        .px(s.px(22.0))
                                         .py(s.px(8.0))
                                         .rounded(s.r_pill())
                                         .cursor_pointer()
@@ -140,7 +159,7 @@ impl AtriumShellView {
                                                 cx.notify();
                                             }),
                                         )
-                                        .text_size(s.px(14.0))
+                                        .text_size(s.px(15.0))
                                         .font_weight(if active {
                                             FontWeight::SEMIBOLD
                                         } else {
@@ -163,7 +182,7 @@ impl AtriumShellView {
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(s.px(20.0))
+                            .gap(s.px(22.0))
                             .child(
                                 div()
                                     .cursor_pointer()
@@ -177,7 +196,7 @@ impl AtriumShellView {
                                             );
                                         }),
                                     )
-                                    .child(theme::icon_svg("search", s.px(22.0), false)),
+                                    .child(theme::icon_svg("search", s.px(24.0), false)),
                             )
                             .child(
                                 div()
@@ -195,7 +214,7 @@ impl AtriumShellView {
                                             cx.notify();
                                         }),
                                     )
-                                    .child(theme::icon_svg("settings", s.px(22.0), false)),
+                                    .child(theme::icon_svg("settings", s.px(24.0), false)),
                             )
                             .child(
                                 div()
@@ -208,7 +227,7 @@ impl AtriumShellView {
                                             cx.notify();
                                         }),
                                     )
-                                    .child(theme::icon_svg("user", s.px(22.0), false)),
+                                    .child(theme::icon_svg("user", s.px(24.0), false)),
                             ),
                     ),
             )
@@ -217,12 +236,35 @@ impl AtriumShellView {
                 let spot_idx = *spot_idx;
                 let right_cards: Vec<(usize, StoreEntry)> =
                     filtered.iter().skip(1).take(4).cloned().collect();
+                let spot_media = if spot_item.is_app_icon {
+                    components::app_icon_tile(
+                        spot_item.cover_key.as_deref(),
+                        spot_item.source.icon_name(),
+                        s.r_panel(),
+                        s,
+                    )
+                    .into_any_element()
+                } else {
+                    components::async_cover_image(
+                        spot_item.cover_key.as_deref(),
+                        spot_item.source.icon_name(),
+                        s.r_panel(),
+                        s,
+                    )
+                    .into_any_element()
+                };
+                let spot_badges =
+                    components::dedup_badges(&[&spot_item.price_label, spot_item.source.label()]);
+                let spot_meta =
+                    components::dedup_badges(&[&spot_item.genre_meta, spot_item.source.label()])
+                        .join("  •  ");
+
                 div()
                     .relative()
                     .w_full()
                     .flex_1()
                     .px(s.margin_x())
-                    .py(s.px(28.0))
+                    .py(s.px(24.0))
                     .flex()
                     .flex_row()
                     .gap(s.gutter_lg())
@@ -249,12 +291,7 @@ impl AtriumShellView {
                                     cx.notify();
                                 }),
                             )
-                            .child(components::async_cover_image(
-                                spot_item.cover_key.as_deref(),
-                                spot_item.source.icon_name(),
-                                s.r_panel(),
-                                s,
-                            ))
+                            .child(spot_media)
                             .child(div().absolute().inset_0().bg(linear_gradient(
                                 180.0,
                                 linear_color_stop(theme::transparent(), 0.25),
@@ -266,27 +303,18 @@ impl AtriumShellView {
                                     .left_0()
                                     .right_0()
                                     .bottom_0()
-                                    .p(s.px(26.0))
+                                    .p(s.px(28.0))
                                     .flex()
                                     .flex_col()
                                     .items_start()
                                     .gap(s.px(12.0))
                                     .child(components::badge_pill(
-                                        &format!(
-                                            "{}  •  {}",
-                                            spot_item.price_label.to_uppercase(),
-                                            spot_item.source.label().to_uppercase()
-                                        ),
+                                        &spot_badges.join("  •  ").to_uppercase(),
                                         true,
                                         s,
                                     ))
                                     .child(
-                                        div()
-                                            .text_size(s.px(32.0))
-                                            .line_height(s.px(36.0))
-                                            .font_weight(FontWeight::BOLD)
-                                            .letter_spacing(s.px(-0.6))
-                                            .text_color(theme::text_primary())
+                                        s.display_hero(div())
                                             .child(spot_item.title.to_uppercase()),
                                     )
                                     .child(
@@ -305,10 +333,7 @@ impl AtriumShellView {
                                             }),
                                         ),
                                     )
-                                    .child(s.caption_meta(div()).child(format!(
-                                        "{}  •  {}",
-                                        spot_item.genre_meta, spot_item.source.label()
-                                    ))),
+                                    .child(s.caption_meta(div()).child(spot_meta)),
                             ),
                     )
                     // Right 2x2 Grid (~60%)
@@ -317,7 +342,7 @@ impl AtriumShellView {
                             components::empty_state_card(
                                 "store",
                                 "No Additional Titles in This Filter",
-                                "Switch tabs with LB / RB to browse Steam, Epic, and Flathub.",
+                                "Switch tabs with LB / RB to browse Hydra, Steam, Epic, and Flathub.",
                                 s,
                                 opaque,
                             ),
@@ -351,7 +376,7 @@ impl AtriumShellView {
                 let (title, guidance) = if self.store_loading {
                     (
                         "Loading Live Catalog…",
-                        "Fetching featured titles from Flathub API v2, Steam, and Epic Games.",
+                        "Fetching featured titles from Hydra, Steam, Epic Games, and Flathub.",
                     )
                 } else {
                     (
@@ -405,6 +430,24 @@ impl AtriumShellView {
                 let orig_idx = *orig_idx;
                 let fid = format!("store:card:{slot}");
                 let focused = active_focus == fid;
+                let media = if card.is_app_icon {
+                    components::app_icon_tile(
+                        card.cover_key.as_deref(),
+                        card.source.icon_name(),
+                        s.r_tag(),
+                        s,
+                    )
+                    .into_any_element()
+                } else {
+                    components::async_cover_image(
+                        card.cover_key.as_deref(),
+                        card.source.icon_name(),
+                        s.r_tag(),
+                        s,
+                    )
+                    .into_any_element()
+                };
+
                 components::apply_focus_border(
                     components::glass_surface(GlassVariant::Card, s, opaque)
                         .flex_1()
@@ -431,12 +474,7 @@ impl AtriumShellView {
                                 .w_full()
                                 .rounded(s.r_tag())
                                 .overflow_hidden()
-                                .child(components::async_cover_image(
-                                    card.cover_key.as_deref(),
-                                    card.source.icon_name(),
-                                    s.r_tag(),
-                                    s,
-                                )),
+                                .child(media),
                         )
                         .child(
                             div()
@@ -453,17 +491,16 @@ impl AtriumShellView {
                                         .gap(s.px(1.0))
                                         .child(
                                             div()
-                                                .text_size(s.px(15.0))
+                                                .text_size(s.px(16.0))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(theme::text_primary())
                                                 .truncate()
                                                 .child(card.title.clone()),
                                         )
-                                        .child(s.caption_meta(div()).child(format!(
-                                            "{}  •  {}",
-                                            card.source.label(),
-                                            card.price_label
-                                        ))),
+                                        .child(
+                                            s.caption_meta(div())
+                                                .child(store_card_subtitle(card)),
+                                        ),
                                 ),
                         ),
                     focused,

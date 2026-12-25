@@ -1,16 +1,45 @@
-//! Real process launcher & download/install runner (zero fake toasts!).
+//! Real process launcher, Big Picture Steam routing, and honest download/install runner.
 //!
-//! Launches real Steam games (`steam steam://rungameid/<id>`), Flatpaks (`flatpak run <id>`),
-//! Heroic/Epic titles, Quick Apps (`Jellyfin`, `Moonfin`, `Steam -gamepadui`, `Epic`), and
-//! real background installs (`flatpak install --user -y --noninteractive flathub <id>`,
-//! `steam://install/<appid>`) streaming progress straight into `Downloads & Storage`.
+//! Fixes:
+//! - Verifies binaries (`$PATH`) and Flatpaks (`flatpak info <id>`) BEFORE spawning so we never
+//!   lie `"Launched flatpak"` on missing apps.
+//! - Steam launches always pass `-gamepadui -tenfoot` to stay in 10-foot Big Picture mode.
+//! - NEVER emits fake `"Complete"` rows for external Steam/Epic handoffs: returns
+//!   `InstallDispatch::ExternalHandoff(message)` instead.
+//! - `scan_active_steam_downloads()` reads real Steam `appmanifest_*.acf` `BytesDownloaded` /
+//!   `BytesToDownload` so `Downloads & Storage` only shows genuine active transfers.
 
+use std::fs;
 use std::io::{BufRead, BufReader};
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::Sender;
 
-use crate::library_scanner::{InstalledItem, SourceKind};
+use crate::library_scanner::{self, InstalledItem, SourceKind};
 use crate::store_api::StoreEntry;
+
+/// Real download progress snapshot parsed from host tools (Flatpak / Steam manifests).
+#[derive(Debug, Clone)]
+pub struct ActiveSteamDownload {
+    pub id: String,
+    pub title: String,
+    pub appid: u32,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub progress: f32,
+}
+
+/// Outcome of requesting an install from the Storefront.
+#[derive(Debug, Clone)]
+pub enum InstallDispatch {
+    /// Background transaction with a real progress stream (`libflatpak` / `flatpak install`).
+    Streaming,
+    /// Handed off to an external storefront client (Steam Big Picture / Heroic) — NO fake row!
+    ExternalHandoff(String),
+    /// Cannot start install because the required launcher/runtime is missing.
+    Unavailable(String),
+}
 
 /// Progress event streamed from real background installs.
 #[derive(Debug, Clone)]
@@ -20,6 +49,7 @@ pub enum InstallProgressEvent {
         title: String,
         source: SourceKind,
         cover_key: Option<String>,
+        is_app_icon: bool,
     },
     Update {
         id: String,
@@ -35,10 +65,111 @@ pub enum InstallProgressEvent {
     },
 }
 
-/// Launches a real installed game or Flatpak application.
+/// Returns `true` if `bin` exists as an executable file on `$PATH`.
+#[must_use]
+pub fn is_binary_in_path(bin: &str) -> bool {
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path_var).any(|dir| {
+        let candidate = dir.join(bin);
+        fs::metadata(&candidate)
+            .is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
+    })
+}
+
+/// Returns `true` if Flatpak `app_id` is genuinely installed (system or user).
+#[must_use]
+pub fn is_flatpak_installed(app_id: &str) -> bool {
+    if !is_binary_in_path("flatpak") {
+        return false;
+    }
+    Command::new("flatpak")
+        .args(["info", app_id])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn try_spawn_verified(candidates: &[(&str, &[&str], &str)]) -> Result<String, String> {
+    for (bin, args, friendly) in candidates {
+        let available = if *bin == "flatpak" {
+            args.len() >= 2 && args[0] == "run" && is_flatpak_installed(args[1])
+        } else {
+            is_binary_in_path(bin)
+        };
+        if !available {
+            continue;
+        }
+        if Command::new(bin)
+            .args(*args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok()
+        {
+            return Ok(format!("Launched {friendly}"));
+        }
+    }
+    Err("Not installed".to_string())
+}
+
+/// Launches a real installed game or Flatpak application (Steam stays in Big Picture mode).
 pub fn launch_installed_item(item: &InstalledItem) -> Result<String, String> {
+    if let Some(appid) = item.steam_appid {
+        if is_binary_in_path("steam") {
+            Command::new("steam")
+                .args([
+                    "-gamepadui",
+                    "-tenfoot",
+                    &format!("steam://rungameid/{appid}"),
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| format!("Steam Big Picture launch failed: {e}"))?;
+            return Ok(format!("Launching {} in Steam Big Picture", item.title));
+        }
+        if is_flatpak_installed("com.valvesoftware.Steam") {
+            Command::new("flatpak")
+                .args([
+                    "run",
+                    "com.valvesoftware.Steam",
+                    "-gamepadui",
+                    "-tenfoot",
+                    &format!("steam://rungameid/{appid}"),
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| format!("Flatpak Steam launch failed: {e}"))?;
+            return Ok(format!("Launching {} in Steam Big Picture", item.title));
+        }
+        return Err("Steam is not installed".to_string());
+    }
+
+    if let Some(fp_id) = &item.flatpak_id {
+        if !is_flatpak_installed(fp_id) {
+            return Err(format!("{} is not installed", item.title));
+        }
+        Command::new("flatpak")
+            .args(["run", fp_id])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Failed to launch {}: {e}", item.title))?;
+        return Ok(format!("Launched {}", item.title));
+    }
+
     if let Some(cmd_vec) = &item.exec_cmd
         && let Some((prog, args)) = cmd_vec.split_first()
+        && is_binary_in_path(prog)
     {
         Command::new(prog)
             .args(args)
@@ -49,99 +180,75 @@ pub fn launch_installed_item(item: &InstalledItem) -> Result<String, String> {
             .map_err(|e| format!("Failed to launch {}: {e}", item.title))?;
         return Ok(format!("Launched {}", item.title));
     }
-    if let Some(appid) = item.steam_appid {
-        Command::new("steam")
-            .arg(format!("steam://rungameid/{appid}"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("Steam launch failed: {e}"))?;
-        return Ok(format!("Launched {}", item.title));
-    }
-    if let Some(fp_id) = &item.flatpak_id {
-        Command::new("flatpak")
-            .args(["run", fp_id])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("Flatpak launch failed: {e}"))?;
-        return Ok(format!("Launched {}", item.title));
-    }
-    Err(format!("No launcher configured for {}", item.title))
-}
 
-fn try_spawn_any(candidates: &[(&str, &[&str])]) -> Result<String, String> {
-    for (bin, args) in candidates {
-        if Command::new(bin)
-            .args(*args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .is_ok()
-        {
-            return Ok(format!("Launched {bin}"));
-        }
-    }
-    Err("No matching application installed".to_string())
+    Err(format!("No launcher installed for {}", item.title))
 }
 
 /// Launches a Home Quick App tile directly (`jellyfin`, `moonfin`, `steam`, `epic`).
 pub fn launch_quick_app(id: &str) -> Result<String, String> {
     match id {
-        "jellyfin" => try_spawn_any(&[
-            ("jellyfinmediaplayer", &[]),
+        "jellyfin" => try_spawn_verified(&[
+            ("jellyfinmediaplayer", &[], "Jellyfin Media Player"),
             (
                 "flatpak",
                 &["run", "com.github.iwalton3.jellyfin-media-player"],
+                "Jellyfin Media Player",
             ),
-            ("flatpak", &["run", "cafe.avery.Delfin"]),
-        ]),
-        "moonfin" => try_spawn_any(&[("flatpak", &["run", "io.moonfin.Moonfin"])]),
-        "steam" => try_spawn_any(&[
-            ("steam", &["-gamepadui"]),
+            ("flatpak", &["run", "cafe.avery.Delfin"], "Delfin"),
+        ])
+        .map_err(|_| "Jellyfin is not installed — install from Store → Apps".to_string()),
+        "moonfin" => try_spawn_verified(&[("flatpak", &["run", "io.moonfin.Moonfin"], "Moonfin")])
+            .map_err(|_| "Moonfin is not installed — install from Store → Apps".to_string()),
+        "steam" => try_spawn_verified(&[
+            ("steam", &["-gamepadui", "-tenfoot"], "Steam Big Picture"),
             (
                 "flatpak",
-                &["run", "com.valvesoftware.Steam", "-gamepadui"],
+                &["run", "com.valvesoftware.Steam", "-gamepadui", "-tenfoot"],
+                "Steam Big Picture",
             ),
-        ]),
-        "epic" => try_spawn_any(&[
-            ("heroic", &[]),
-            ("flatpak", &["run", "com.heroicgameslauncher.hgl"]),
-            ("atrium-epic-checkout", &[]),
-        ]),
+        ])
+        .map_err(|_| "Steam is not installed — install from Store → Apps".to_string()),
+        "epic" => try_spawn_verified(&[
+            ("heroic", &[], "Heroic Games Launcher"),
+            (
+                "flatpak",
+                &["run", "com.heroicgameslauncher.hgl"],
+                "Heroic Games Launcher",
+            ),
+            ("atrium-epic-checkout", &[], "Atrium Epic Checkout"),
+        ])
+        .map_err(|_| "Epic / Heroic is not installed — install Heroic from Store → Apps".to_string()),
         other => Err(format!("Unknown quick app: {other}")),
     }
 }
 
-/// Enqueues a real install task on a background thread and streams live progress updates.
-pub fn spawn_real_install(entry: StoreEntry, tx: Sender<InstallProgressEvent>) {
-    std::thread::spawn(move || {
-        let _ = tx.send(InstallProgressEvent::Started {
-            id: entry.id.clone(),
-            title: entry.title.clone(),
-            source: entry.source,
-            cover_key: entry.cover_key.clone(),
-        });
-
-        match entry.source {
-            SourceKind::Flathub => {
-                let Some(app_id) = entry.flatpak_id.clone() else {
-                    let _ = tx.send(InstallProgressEvent::Finished {
-                        id: entry.id,
-                        title: entry.title,
-                        ok: false,
-                        message: "Missing Flatpak app ID".into(),
-                    });
-                    return;
-                };
+/// Starts a real Flathub streaming install OR honestly hands off Steam/Epic to their native UI.
+/// NEVER creates fake `"Complete"` download records.
+pub fn dispatch_store_install(
+    entry: StoreEntry,
+    tx: Sender<InstallProgressEvent>,
+) -> InstallDispatch {
+    match entry.source {
+        SourceKind::Flathub => {
+            let Some(app_id) = entry.flatpak_id.clone() else {
+                return InstallDispatch::Unavailable("Missing Flatpak app ID".into());
+            };
+            if !is_binary_in_path("flatpak") {
+                return InstallDispatch::Unavailable("flatpak is not installed on this system".into());
+            }
+            std::thread::spawn(move || {
+                let _ = tx.send(InstallProgressEvent::Started {
+                    id: entry.id.clone(),
+                    title: entry.title.clone(),
+                    source: entry.source,
+                    cover_key: entry.cover_key.clone(),
+                    is_app_icon: true,
+                });
                 let _ = tx.send(InstallProgressEvent::Update {
                     id: entry.id.clone(),
                     progress: 0.08,
                     status_label: "Resolving Flathub…".into(),
-                    speed_eta: format!("flatpak install --user {app_id}"),
+                    speed_eta: app_id.clone(),
                 });
                 let mut child = match Command::new("flatpak")
                     .args([
@@ -174,7 +281,7 @@ pub fn spawn_real_install(entry: StoreEntry, tx: Sender<InstallProgressEvent>) {
                         if let Some(parsed) = extract_percent(&line) {
                             pct = parsed;
                         } else {
-                            pct = (pct + 0.04).min(0.95);
+                            pct = (pct + 0.03).min(0.95);
                         }
                         let _ = tx.send(InstallProgressEvent::Update {
                             id: entry.id.clone(),
@@ -186,12 +293,6 @@ pub fn spawn_real_install(entry: StoreEntry, tx: Sender<InstallProgressEvent>) {
                 }
                 match child.wait() {
                     Ok(st) if st.success() => {
-                        let _ = tx.send(InstallProgressEvent::Update {
-                            id: entry.id.clone(),
-                            progress: 1.0,
-                            status_label: "Installed".into(),
-                            speed_eta: "Complete".into(),
-                        });
                         let _ = tx.send(InstallProgressEvent::Finished {
                             id: entry.id,
                             title: entry.title,
@@ -216,68 +317,163 @@ pub fn spawn_real_install(entry: StoreEntry, tx: Sender<InstallProgressEvent>) {
                         });
                     }
                 }
-            }
-            SourceKind::Steam => {
-                if let Some(appid) = entry.steam_appid {
-                    let res = Command::new("steam")
-                        .arg(format!("steam://install/{appid}"))
+            });
+            InstallDispatch::Streaming
+        }
+        SourceKind::Steam | SourceKind::Hydra => {
+            if let Some(appid) = entry.steam_appid {
+                let uri = format!("steam://install/{appid}");
+                if is_binary_in_path("steam") {
+                    match Command::new("steam")
+                        .args(["-gamepadui", "-tenfoot", &uri])
                         .stdin(Stdio::null())
                         .stdout(Stdio::null())
                         .stderr(Stdio::null())
-                        .spawn();
-                    match res {
+                        .spawn()
+                    {
                         Ok(_) => {
-                            let _ = tx.send(InstallProgressEvent::Update {
-                                id: entry.id.clone(),
-                                progress: 0.25,
-                                status_label: "Sent to Steam".into(),
-                                speed_eta: format!("steam://install/{appid}"),
-                            });
-                            let _ = tx.send(InstallProgressEvent::Finished {
-                                id: entry.id,
-                                title: entry.title,
-                                ok: true,
-                                message: "Opened install dialog in Steam".into(),
-                            });
+                            return InstallDispatch::ExternalHandoff(format!(
+                                "Opened {} in Steam Big Picture",
+                                entry.title
+                            ));
                         }
                         Err(e) => {
-                            let _ = tx.send(InstallProgressEvent::Finished {
-                                id: entry.id,
-                                title: entry.title,
-                                ok: false,
-                                message: format!("Steam not available: {e}"),
-                            });
+                            return InstallDispatch::Unavailable(format!("Steam launch failed: {e}"));
                         }
                     }
                 }
-            }
-            SourceKind::Epic | SourceKind::OpenSource | SourceKind::Hydra => {
-                let res = try_spawn_any(&[
-                    ("heroic", &[]),
-                    ("flatpak", &["run", "com.heroicgameslauncher.hgl"]),
-                    ("atrium-epic-checkout", &[]),
-                ]);
-                match res {
-                    Ok(msg) => {
-                        let _ = tx.send(InstallProgressEvent::Finished {
-                            id: entry.id,
-                            title: entry.title,
-                            ok: true,
-                            message: msg,
-                        });
-                    }
-                    Err(e) => {
-                        let _ = tx.send(InstallProgressEvent::Finished {
-                            id: entry.id,
-                            title: entry.title,
-                            ok: false,
-                            message: e,
-                        });
+                if is_flatpak_installed("com.valvesoftware.Steam") {
+                    match Command::new("flatpak")
+                        .args(["run", "com.valvesoftware.Steam", "-gamepadui", "-tenfoot", &uri])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
+                    {
+                        Ok(_) => {
+                            return InstallDispatch::ExternalHandoff(format!(
+                                "Opened {} in Steam Big Picture",
+                                entry.title
+                            ));
+                        }
+                        Err(e) => {
+                            return InstallDispatch::Unavailable(format!("Steam launch failed: {e}"));
+                        }
                     }
                 }
+                return InstallDispatch::Unavailable(
+                    "Steam is not installed — install Steam from Store → Apps".into(),
+                );
+            }
+            InstallDispatch::Unavailable("No Steam App ID available for this title".into())
+        }
+        SourceKind::Epic => {
+            // Strictly routes to Heroic / Atrium Epic Checkout — NEVER Flatpak launcher!
+            if is_binary_in_path("heroic") {
+                let mut cmd = Command::new("heroic");
+                if let Some(slug) = &entry.epic_slug {
+                    cmd.arg(format!("heroic://store/{slug}"));
+                }
+                if cmd
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .is_ok()
+                {
+                    return InstallDispatch::ExternalHandoff(format!(
+                        "Opened {} in Heroic / Epic",
+                        entry.title
+                    ));
+                }
+            }
+            if is_flatpak_installed("com.heroicgameslauncher.hgl") {
+                let mut cmd = Command::new("flatpak");
+                cmd.args(["run", "com.heroicgameslauncher.hgl"]);
+                if let Some(slug) = &entry.epic_slug {
+                    cmd.arg(format!("heroic://store/{slug}"));
+                }
+                if cmd
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .is_ok()
+                {
+                    return InstallDispatch::ExternalHandoff(format!(
+                        "Opened {} in Heroic / Epic",
+                        entry.title
+                    ));
+                }
+            }
+            if is_binary_in_path("atrium-epic-checkout")
+                && Command::new("atrium-epic-checkout")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .is_ok()
+            {
+                return InstallDispatch::ExternalHandoff(format!(
+                    "Opened {} in Epic Checkout",
+                    entry.title
+                ));
+            }
+            InstallDispatch::Unavailable(
+                "Heroic / Epic Checkout not installed — install Heroic from Store → Apps".into(),
+            )
+        }
+        SourceKind::OpenSource => {
+            InstallDispatch::Unavailable("Open-source package source is not configured yet".into())
+        }
+    }
+}
+
+/// Polls genuine in-progress Steam downloads from `appmanifest_*.acf`.
+#[must_use]
+pub fn scan_active_steam_downloads() -> Vec<ActiveSteamDownload> {
+    let Ok(home) = std::env::var("HOME") else {
+        return Vec::new();
+    };
+    let dirs = library_scanner::steam_library_dirs(&PathBuf::from(home));
+    let mut active = Vec::new();
+    for apps_dir in dirs {
+        let Ok(entries) = fs::read_dir(&apps_dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let fname = entry.file_name().to_string_lossy().to_string();
+            if !fname.starts_with("appmanifest_") || !fname.ends_with(".acf") {
+                continue;
+            }
+            let Ok(raw) = fs::read_to_string(entry.path()) else {
+                continue;
+            };
+            let total = library_scanner::parse_vdf_kv(&raw, "BytesToDownload")
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(0);
+            let done = library_scanner::parse_vdf_kv(&raw, "BytesDownloaded")
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(0);
+            if total > 0 && done < total {
+                let appid = library_scanner::parse_vdf_kv(&raw, "appid")
+                    .and_then(|v| v.parse::<u32>().ok())
+                    .unwrap_or(0);
+                let title = library_scanner::parse_vdf_kv(&raw, "name")
+                    .unwrap_or_else(|| format!("Steam App {appid}"));
+                let progress = (done as f64 / total as f64).clamp(0.0, 1.0) as f32;
+                active.push(ActiveSteamDownload {
+                    id: format!("steam:{appid}"),
+                    title,
+                    appid,
+                    downloaded_bytes: done,
+                    total_bytes: total,
+                    progress,
+                });
             }
         }
-    });
+    }
+    active
 }
 
 fn extract_percent(line: &str) -> Option<f32> {

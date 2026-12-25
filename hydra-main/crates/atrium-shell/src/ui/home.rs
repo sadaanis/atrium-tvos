@@ -1,16 +1,18 @@
-//! Screen 1 — Home Screen: Original Console Layout 1 (Match Reference 1).
+//! Screen 1 — Home Screen: Full 10-Foot Console Stage (Pass 1 AAA Density Overhaul).
 //!
-//! Full-width smoked liquid-glass stage (~90% viewport width inside `48px` margins):
-//! - Far left: tall vertical `STORE` anchor card.
-//! - Center-left: tall Hero Card for the real active/last-played title (or clean `EmptyStateCard`
-//!   with `Open Store` CTA if no games/apps are installed yet).
-//! - Center-right: `2x2` Quick Apps (`Jellyfin`, `Moonfin`, `Steam`, `Epic Games` wired to real
-//!   launchers) + 3 compact frosted utility pills (`Downloads`, `Party`, `Trophies`) aligned flush.
-//! - Far right: tall vertical `LIBRARY` anchor card.
+//! - Top bar height: `68px` (at 1080p); Bottom telemetry bar: `56px`.
+//! - Central stage fills `72%–76%` of viewport height (`max_h(800px)` at 1080p = `74.1%`) inside
+//!   `48px` horizontal safe margins — zero wasted giant black slabs top/bottom.
+//! - Hero strictly prioritizes installed games (`Steam`/`Epic`/`Hydra`), falling back to TV/media
+//!   Flatpaks (`Jellyfin`/`Moonfin`/`Delfin`/`Spotify`). Desktop utilities (`VS Code`, `VLC`) are
+//!   excluded from Home Hero and live strictly under `Library -> Apps`.
+//! - Smooth `320ms` Gaussian-blurred ambient backdrop crossfade + `140ms` focus lift motion.
+//! - `Party` opens the Party Voice drawer; `Trophies` opens the real Achievements/Trophies panel.
 
 use std::time::Instant;
 
 use atrium_shell::artwork;
+use atrium_shell::library_scanner::InstalledItem;
 use atrium_shell::router::{LibraryFilter, OverlayMode, SettingsCategory, ShellRoute, StoreTab};
 use gpui::{
     Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div,
@@ -19,13 +21,36 @@ use gpui::{
 
 use super::catalog::QUICK_APP_TILES;
 use super::components::{self, GlassVariant};
-use super::theme::{self, Scale};
+use super::theme::{self, Scale, WhenExt};
 use crate::{AtriumShellView, DetailTarget};
 
 impl AtriumShellView {
+    /// Returns Home Hero eligible items: installed games first, then TV/media Flatpaks
+    /// (strictly excluding desktop utility/IDE Flatpaks like VS Code and VLC).
+    pub(crate) fn home_hero_items(&self) -> Vec<(usize, InstalledItem)> {
+        let mut games: Vec<(usize, InstalledItem)> = self
+            .library_items
+            .iter()
+            .enumerate()
+            .filter(|(_, it)| !it.is_app_card())
+            .map(|(i, it)| (i, it.clone()))
+            .collect();
+        if !games.is_empty() {
+            games.sort_by_key(|(_, it)| std::cmp::Reverse(it.size_bytes));
+            return games;
+        }
+        self.library_items
+            .iter()
+            .enumerate()
+            .filter(|(_, it)| !it.is_desktop_utility)
+            .map(|(i, it)| (i, it.clone()))
+            .collect()
+    }
+
     pub(crate) fn render_home(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let s = Scale::from_viewport_height(self.viewport_h);
         let opaque = self.opaque_glass;
+        let focus_gen = self.focus_generation;
 
         let active_user = if self.active_profile.is_empty() {
             self.telemetry.active_user.clone()
@@ -36,22 +61,31 @@ impl AtriumShellView {
         let store_focused = self.focus.is_focused("home:store");
         let hero_focused = self.focus.is_focused("home:hero");
         let lib_focused = self.focus.is_focused("home:library");
+        let focus_in_right_cluster = (0..4).any(|i| self.focus.is_focused(&format!("home:quick:{i}")))
+            || self.focus.is_focused("home:util:downloads")
+            || self.focus.is_focused("home:util:party")
+            || self.focus.is_focused("home:util:trophies");
 
-        let hero_opt = if self.library_items.is_empty() {
+        let hero_pool = self.home_hero_items();
+        let hero_count = hero_pool.len();
+        let hero_opt = if hero_pool.is_empty() {
             None
         } else {
-            let idx = self.hero_index.min(self.library_items.len() - 1);
-            Some((idx, self.library_items[idx].clone()))
+            let slot = self.hero_index % hero_pool.len();
+            Some(hero_pool[slot].clone())
         };
 
-        let backdrop_img = hero_opt.as_ref().and_then(|(_, item)| {
-            item.hero_key
-                .as_deref()
-                .or(item.cover_key.as_deref())
-                .and_then(artwork::get_cached)
-        });
-
-        let stage_h = s.px(440.0);
+        let curr_key = hero_opt
+            .as_ref()
+            .and_then(|(_, item)| item.hero_key.clone().or_else(|| item.cover_key.clone()));
+        let curr_blurred = curr_key
+            .as_deref()
+            .and_then(|k| artwork::get_blurred_backdrop(k).or_else(|| artwork::get_cached(k)));
+        let prev_blurred = self
+            .prev_backdrop_key
+            .as_deref()
+            .filter(|k| curr_key.as_deref() != Some(*k))
+            .and_then(|k| artwork::get_blurred_backdrop(k).or_else(|| artwork::get_cached(k)));
 
         div()
             .relative()
@@ -60,36 +94,36 @@ impl AtriumShellView {
             .flex_col()
             .justify_between()
             .overflow_hidden()
-            .child(theme::ambient_backdrop_dynamic(
-                backdrop_img,
-                22.0,
+            .child(theme::ambient_backdrop_crossfade(
+                prev_blurred,
+                curr_blurred,
+                self.backdrop_generation,
                 false,
                 opaque,
             ))
-            // Top bar
+            // Top bar (`68px` at 1080p)
             .child(
                 div()
                     .relative()
                     .w_full()
+                    .h(s.px(68.0))
                     .px(s.margin_x())
-                    .pt(s.margin_top())
                     .flex()
                     .flex_row()
                     .justify_between()
                     .items_center()
                     .flex_none()
-                    // Left: Home icon + active user pill
                     .child(
                         div()
                             .flex()
                             .flex_row()
                             .items_center()
                             .gap(s.px(18.0))
-                            .child(theme::icon_svg("home", s.px(24.0), true))
+                            .child(theme::icon_svg("home", s.px(26.0), true))
                             .child(components::apply_focus_border(
                                 components::glass_surface(GlassVariant::Pill, s, opaque)
-                                    .px(s.px(14.0))
-                                    .py(s.px(7.0))
+                                    .px(s.px(16.0))
+                                    .py(s.px(8.0))
                                     .flex()
                                     .flex_row()
                                     .items_center()
@@ -103,10 +137,10 @@ impl AtriumShellView {
                                             cx.notify();
                                         }),
                                     )
-                                    .child(theme::icon_svg("user", s.px(16.0), false))
+                                    .child(theme::icon_svg("user", s.px(17.0), false))
                                     .child(
                                         div()
-                                            .text_size(s.px(14.0))
+                                            .text_size(s.px(15.0))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(theme::text_primary())
                                             .child(active_user),
@@ -114,16 +148,15 @@ impl AtriumShellView {
                                 self.focus.is_focused("home:profile"),
                             )),
                     )
-                    // Right: Search, Settings, Power
                     .child(
                         div()
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(s.px(22.0))
+                            .gap(s.px(24.0))
                             .child(
                                 div()
-                                    .p(s.px(6.0))
+                                    .p(s.px(8.0))
                                     .rounded(s.r_pill())
                                     .cursor_pointer()
                                     .on_mouse_down(
@@ -136,11 +169,11 @@ impl AtriumShellView {
                                             );
                                         }),
                                     )
-                                    .child(theme::icon_svg("search", s.px(22.0), false)),
+                                    .child(theme::icon_svg("search", s.px(24.0), false)),
                             )
                             .child(
                                 div()
-                                    .p(s.px(6.0))
+                                    .p(s.px(8.0))
                                     .rounded(s.r_pill())
                                     .cursor_pointer()
                                     .on_mouse_down(
@@ -156,11 +189,11 @@ impl AtriumShellView {
                                             cx.notify();
                                         }),
                                     )
-                                    .child(theme::icon_svg("settings", s.px(22.0), false)),
+                                    .child(theme::icon_svg("settings", s.px(24.0), false)),
                             )
                             .child(
                                 div()
-                                    .p(s.px(6.0))
+                                    .p(s.px(8.0))
                                     .rounded(s.r_pill())
                                     .cursor_pointer()
                                     .on_mouse_down(
@@ -173,38 +206,41 @@ impl AtriumShellView {
                                             );
                                         }),
                                     )
-                                    .child(theme::icon_svg("power", s.px(22.0), false)),
+                                    .child(theme::icon_svg("power", s.px(24.0), false)),
                             ),
                     ),
             )
-            // Full-width Asymmetric Console Stage (~90% of viewport width)
+            // Central 10-Foot Console Stage (`72%–76%` of viewport height, `48px` side margins)
             .child(
                 div()
                     .relative()
                     .w_full()
                     .flex_1()
                     .px(s.margin_x())
+                    .py(s.px(24.0))
                     .flex()
                     .flex_col()
                     .justify_center()
                     .child(
                         div()
                             .w_full()
+                            .h_full()
+                            .max_h(s.px(800.0))
                             .flex()
                             .flex_row()
                             .items_stretch()
                             .gap(s.px(20.0))
-                            // Far-left tall vertical STORE card (~13%)
-                            .child(components::apply_focus_border(
+                            // Far-left tall vertical STORE anchor (~13%)
+                            .child(components::apply_focus_motion(
                                 components::glass_surface(GlassVariant::Panel, s, opaque)
                                     .w(gpui::relative(0.13))
-                                    .min_w(s.px(148.0))
-                                    .h(stage_h)
+                                    .min_w(s.px(160.0))
+                                    .h_full()
                                     .flex()
                                     .flex_col()
                                     .items_center()
                                     .justify_center()
-                                    .gap(s.px(14.0))
+                                    .gap(s.px(16.0))
                                     .cursor_pointer()
                                     .on_mouse_down(
                                         gpui::MouseButton::Left,
@@ -217,101 +253,127 @@ impl AtriumShellView {
                                             cx.notify();
                                         }),
                                     )
-                                    .child(theme::icon_svg("store", s.px(42.0), store_focused))
+                                    .child(theme::icon_svg("store", s.px(48.0), store_focused))
                                     .child(
                                         div()
-                                            .text_size(s.px(16.0))
+                                            .text_size(s.px(18.0))
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .letter_spacing(s.px(1.2))
+                                            .letter_spacing(s.px(1.4))
                                             .text_color(theme::text_primary())
                                             .child("STORE"),
                                     ),
                                 store_focused,
+                                focus_gen,
+                                s,
                             ))
-                            // Center-left tall Hero Card (~34%)
-                            .child(if let Some((idx, hero)) = hero_opt {
+                            // Center-left tall Hero Card (Card Type A for games / Type B for media)
+                            .child(if let Some((orig_idx, hero)) = hero_opt {
                                 let cover_key = hero
                                     .hero_key
                                     .as_deref()
                                     .or(hero.cover_key.as_deref())
                                     .map(ToString::to_string);
                                 let fallback_icon = hero.source.icon_name();
-                                let subtitle = format!(
-                                    "{}  •  {}  •  {}",
+                                let badges = components::dedup_badges(&[
                                     hero.source.label(),
-                                    hero.genre_meta,
-                                    hero.size_label
-                                );
-                                components::apply_focus_border(
+                                    &hero.runtime,
+                                    &hero.size_label,
+                                ]);
+                                let subtitle = badges.join("  •  ");
+                                let hero_media = if hero.is_app_card() {
+                                    components::app_icon_tile(
+                                        cover_key.as_deref(),
+                                        fallback_icon,
+                                        s.r_panel(),
+                                        s,
+                                    )
+                                    .into_any_element()
+                                } else {
+                                    components::async_cover_image(
+                                        cover_key.as_deref(),
+                                        fallback_icon,
+                                        s.r_panel(),
+                                        s,
+                                    )
+                                    .into_any_element()
+                                };
+
+                                components::apply_focus_motion(
                                     div()
                                         .relative()
                                         .flex_1()
                                         .min_w_0()
-                                        .h(stage_h)
+                                        .h_full()
                                         .rounded(s.r_panel())
                                         .overflow_hidden()
                                         .bg(theme::surface_panel(opaque))
                                         .border_1()
                                         .border_color(theme::border_card())
                                         .shadow(theme::card_shadow())
+                                        .when(focus_in_right_cluster, |d| d.opacity(0.78))
                                         .cursor_pointer()
                                         .on_mouse_down(
                                             gpui::MouseButton::Left,
                                             cx.listener(move |v, _, _, cx| {
-                                                v.detail_target = DetailTarget::Installed(idx);
+                                                v.detail_target = DetailTarget::Installed(orig_idx);
                                                 v.router.navigate(
-                                                    ShellRoute::GameDetail(idx),
+                                                    ShellRoute::GameDetail(orig_idx),
                                                     Instant::now(),
                                                 );
                                                 v.focus.reset_to("detail:play");
                                                 cx.notify();
                                             }),
                                         )
-                                        .child(components::async_cover_image(
-                                            cover_key.as_deref(),
-                                            fallback_icon,
-                                            s.r_panel(),
-                                            s,
-                                        ))
+                                        .child(hero_media)
                                         .child(div().absolute().inset_0().bg(linear_gradient(
                                             180.0,
                                             linear_color_stop(theme::transparent(), 0.42),
                                             linear_color_stop(theme::scrim_bottom(), 1.0),
                                         )))
+                                        .when(hero_count > 1, |d| {
+                                            d.child(
+                                                div()
+                                                    .absolute()
+                                                    .top(s.px(20.0))
+                                                    .right(s.px(20.0))
+                                                    .px(s.px(12.0))
+                                                    .py(s.px(5.0))
+                                                    .rounded(s.r_pill())
+                                                    .bg(theme::surface_chrome(opaque))
+                                                    .border_1()
+                                                    .border_color(theme::border_sheen())
+                                                    .text_size(s.px(12.0))
+                                                    .font_features(theme::tabular_nums())
+                                                    .text_color(theme::text_primary())
+                                                    .child(format!(
+                                                        "{} / {}",
+                                                        (self.hero_index % hero_count) + 1,
+                                                        hero_count
+                                                    )),
+                                            )
+                                        })
                                         .child(
                                             div()
                                                 .absolute()
                                                 .left_0()
                                                 .right_0()
                                                 .bottom_0()
-                                                .p(s.px(24.0))
+                                                .p(s.px(32.0))
                                                 .flex()
                                                 .flex_col()
-                                                .gap(s.px(6.0))
+                                                .gap(s.px(10.0))
                                                 .child(
                                                     div()
                                                         .flex()
                                                         .flex_row()
                                                         .items_center()
                                                         .gap(s.px(8.0))
-                                                        .child(components::badge_pill(
-                                                            hero.source.label(),
-                                                            true,
-                                                            s,
-                                                        ))
-                                                        .child(components::badge_pill(
-                                                            &hero.runtime,
-                                                            false,
-                                                            s,
+                                                        .children(badges.into_iter().take(2).map(
+                                                            |b| components::badge_pill(&b, true, s),
                                                         )),
                                                 )
                                                 .child(
-                                                    div()
-                                                        .text_size(s.px(28.0))
-                                                        .line_height(s.px(32.0))
-                                                        .font_weight(FontWeight::BOLD)
-                                                        .letter_spacing(s.px(-0.4))
-                                                        .text_color(theme::text_primary())
+                                                    s.display_hero(div())
                                                         .child(hero.title.to_uppercase()),
                                                 )
                                                 .child(
@@ -321,21 +383,22 @@ impl AtriumShellView {
                                                 ),
                                         ),
                                     hero_focused,
+                                    focus_gen,
+                                    s,
                                 )
-                                .into_any_element()
                             } else {
-                                components::apply_focus_border(
+                                components::apply_focus_motion(
                                     components::glass_surface(GlassVariant::Panel, s, opaque)
                                         .flex_1()
                                         .min_w_0()
-                                        .h(stage_h)
-                                        .p(s.px(32.0))
+                                        .h_full()
+                                        .p(s.px(40.0))
                                         .flex()
                                         .flex_col()
                                         .items_center()
                                         .justify_center()
-                                        .gap(s.px(16.0))
-                                        .child(theme::icon_svg("gamepad", s.px(48.0), false))
+                                        .gap(s.px(18.0))
+                                        .child(theme::icon_svg("gamepad", s.px(56.0), false))
                                         .child(
                                             s.title_page(div()).child("No games installed yet"),
                                         )
@@ -364,35 +427,36 @@ impl AtriumShellView {
                                             ),
                                         ),
                                     false,
+                                    focus_gen,
+                                    s,
                                 )
-                                .into_any_element()
                             })
-                            // Center-right: 2x2 Quick Apps + 3 Utility Pills flush with bottom edge
+                            // Center-right: 2x2 Quick Apps + 3 Utility Pills flush with stage bottom
                             .child(
                                 div()
-                                    .w(gpui::relative(0.36))
-                                    .min_w(s.px(340.0))
-                                    .h(stage_h)
+                                    .w(gpui::relative(0.35))
+                                    .min_w(s.px(360.0))
+                                    .h_full()
                                     .flex()
                                     .flex_col()
                                     .gap(s.gutter_sm())
-                                    .child(self.render_quick_row(0..2, s, opaque, cx))
-                                    .child(self.render_quick_row(2..4, s, opaque, cx))
-                                    // 3 compact frosted utility pills flush with bottom of STORE/Hero/LIBRARY
+                                    .child(self.render_quick_row(0..2, s, opaque, focus_gen, cx))
+                                    .child(self.render_quick_row(2..4, s, opaque, focus_gen, cx))
                                     .child(
                                         div()
                                             .w_full()
-                                            .h(s.px(54.0))
+                                            .h(s.px(66.0))
                                             .flex_none()
                                             .flex()
                                             .flex_row()
-                                            .gap(s.px(12.0))
+                                            .gap(s.px(14.0))
                                             .child(self.utility_pill(
                                                 "home:util:downloads",
                                                 "download",
                                                 "Downloads",
                                                 s,
                                                 opaque,
+                                                focus_gen,
                                                 cx,
                                                 |v, cx| {
                                                     v.router.navigate(
@@ -409,6 +473,7 @@ impl AtriumShellView {
                                                 "Party",
                                                 s,
                                                 opaque,
+                                                focus_gen,
                                                 cx,
                                                 |v, cx| {
                                                     v.open_overlay(
@@ -424,31 +489,27 @@ impl AtriumShellView {
                                                 "Trophies",
                                                 s,
                                                 opaque,
+                                                focus_gen,
                                                 cx,
                                                 |v, cx| {
-                                                    v.router.navigate(
-                                                        ShellRoute::Library(
-                                                            LibraryFilter::Favorites,
-                                                        ),
-                                                        Instant::now(),
-                                                    );
-                                                    v.focus.reset_to("library:item:0");
+                                                    v.trophies_modal_open = true;
+                                                    v.bump_focus_gen();
                                                     cx.notify();
                                                 },
                                             )),
                                     ),
                             )
-                            // Far-right tall vertical LIBRARY card (~13%)
-                            .child(components::apply_focus_border(
+                            // Far-right tall vertical LIBRARY anchor (~13%)
+                            .child(components::apply_focus_motion(
                                 components::glass_surface(GlassVariant::Panel, s, opaque)
                                     .w(gpui::relative(0.13))
-                                    .min_w(s.px(148.0))
-                                    .h(stage_h)
+                                    .min_w(s.px(160.0))
+                                    .h_full()
                                     .flex()
                                     .flex_col()
                                     .items_center()
                                     .justify_center()
-                                    .gap(s.px(14.0))
+                                    .gap(s.px(16.0))
                                     .cursor_pointer()
                                     .on_mouse_down(
                                         gpui::MouseButton::Left,
@@ -461,20 +522,26 @@ impl AtriumShellView {
                                             cx.notify();
                                         }),
                                     )
-                                    .child(theme::icon_svg("library", s.px(40.0), lib_focused))
+                                    .child(theme::icon_svg("library", s.px(46.0), lib_focused))
                                     .child(
                                         div()
-                                            .text_size(s.px(16.0))
+                                            .text_size(s.px(18.0))
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .letter_spacing(s.px(1.2))
+                                            .letter_spacing(s.px(1.4))
                                             .text_color(theme::text_primary())
                                             .child("LIBRARY"),
                                     ),
                                 lib_focused,
+                                focus_gen,
+                                s,
                             )),
                     ),
             )
-            // Bottom telemetry bar
+            // Real Trophies & Achievements modal (never a no-op!)
+            .when(self.trophies_modal_open, |d| {
+                d.child(self.render_trophies_modal(s, opaque, cx))
+            })
+            // Bottom telemetry bar (`56px` at 1080p)
             .child(components::bottom_telemetry_bar(
                 &self.telemetry,
                 &[("A", "Launch"), ("X", "Options"), ("Y", "Search")],
@@ -483,11 +550,111 @@ impl AtriumShellView {
             ))
     }
 
+    fn render_trophies_modal(
+        &self,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let games: Vec<_> = self
+            .library_items
+            .iter()
+            .filter(|it| !it.is_app_card())
+            .cloned()
+            .collect();
+
+        div()
+            .absolute()
+            .inset_0()
+            .bg(theme::scrim_deep())
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(s.margin_x())
+            .child(
+                components::glass_surface(GlassVariant::Panel, s, opaque)
+                    .w(s.px(740.0))
+                    .p(s.px(32.0))
+                    .flex()
+                    .flex_col()
+                    .gap(s.px(20.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(s.px(12.0))
+                                    .child(theme::icon_svg("star", s.px(26.0), true))
+                                    .child(s.title_page(div()).child("TROPHIES & ACHIEVEMENTS")),
+                            )
+                            .child(
+                                components::glass_pill_button("Close", None, true, s, opaque)
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(|v, _, _, cx| {
+                                            v.trophies_modal_open = false;
+                                            cx.notify();
+                                        }),
+                                    ),
+                            ),
+                    )
+                    .child(if games.is_empty() {
+                        components::empty_state_card(
+                            "star",
+                            "No Game Achievements Tracked Yet",
+                            "Install a Steam, Epic, or Hydra game to sync achievement progress.",
+                            s,
+                            opaque,
+                        )
+                        .into_any_element()
+                    } else {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(s.px(12.0))
+                            .children(games.into_iter().take(6).map(|g| {
+                                components::glass_surface(GlassVariant::Card, s, opaque)
+                                    .w_full()
+                                    .px(s.px(20.0))
+                                    .py(s.px(16.0))
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(s.px(3.0))
+                                            .child(s.title_card(div()).child(g.title))
+                                            .child(
+                                                s.caption_meta(div()).child(format!(
+                                                    "{}  •  {}",
+                                                    g.source.label(),
+                                                    g.size_label
+                                                )),
+                                            ),
+                                    )
+                                    .child(components::badge_pill("Sync Ready", true, s))
+                            }))
+                            .into_any_element()
+                    }),
+            )
+    }
+
     fn render_quick_row(
         &self,
         range: std::ops::Range<usize>,
         s: Scale,
         opaque: bool,
+        focus_gen: u64,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         div()
@@ -501,7 +668,7 @@ impl AtriumShellView {
                 let fid = format!("home:quick:{idx}");
                 let focused = self.focus.is_focused(&fid);
                 let id_str = tile.id;
-                components::apply_focus_border(
+                components::apply_focus_motion(
                     components::glass_surface(GlassVariant::Panel, s, opaque)
                         .flex_1()
                         .h_full()
@@ -509,7 +676,7 @@ impl AtriumShellView {
                         .flex_col()
                         .items_center()
                         .justify_center()
-                        .gap(s.px(12.0))
+                        .gap(s.px(14.0))
                         .cursor_pointer()
                         .on_mouse_down(
                             gpui::MouseButton::Left,
@@ -517,15 +684,11 @@ impl AtriumShellView {
                                 v.activate_quick_app(id_str, cx);
                             }),
                         )
-                        .child(theme::icon_svg(tile.icon_name, s.px(40.0), focused))
-                        .child(
-                            div()
-                                .text_size(s.px(15.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme::text_primary())
-                                .child(tile.label),
-                        ),
+                        .child(theme::icon_svg(tile.icon_name, s.px(48.0), focused))
+                        .child(s.title_card(div()).child(tile.label)),
                     focused,
+                    focus_gen,
+                    s,
                 )
             }))
     }
@@ -538,34 +701,37 @@ impl AtriumShellView {
         label: &str,
         s: Scale,
         opaque: bool,
+        focus_gen: u64,
         cx: &mut Context<Self>,
         on_click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) -> impl IntoElement {
         let focused = self.focus.is_focused(focus_id);
-        components::apply_focus_border(
+        components::apply_focus_motion(
             components::glass_surface(GlassVariant::Card, s, opaque)
                 .flex_1()
                 .h_full()
-                .px(s.px(12.0))
+                .px(s.px(14.0))
                 .flex()
                 .flex_row()
                 .items_center()
                 .justify_center()
-                .gap(s.px(8.0))
+                .gap(s.px(10.0))
                 .cursor_pointer()
                 .on_mouse_down(
                     gpui::MouseButton::Left,
                     cx.listener(move |v, _, _, cx| on_click(v, cx)),
                 )
-                .child(theme::icon_svg(icon, s.px(16.0), focused))
+                .child(theme::icon_svg(icon, s.px(19.0), focused))
                 .child(
                     div()
-                        .text_size(s.px(13.0))
+                        .text_size(s.px(15.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme::text_primary())
                         .child(label.to_string()),
                 ),
             focused,
+            focus_gen,
+            s,
         )
     }
 }

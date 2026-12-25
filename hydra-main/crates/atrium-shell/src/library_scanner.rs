@@ -1,10 +1,11 @@
 //! Real installed game & app scanner (zero hardcoded demo games).
 //!
 //! Scans:
-//! - Steam library manifests (`libraryfolders.vdf` + `appmanifest_*.acf`) and local artwork
+//! - Steam library manifests (`libraryfolders.vdf` + `appmanifest_*.acf`) with local + CDN art
 //! - Heroic / Legendary Epic installs (`installed.json`)
 //! - Atrium / Hydra local manifests (`~/.local/share/atrium/games.json`)
-//! - System and user Flatpak apps (`flatpak list --app --columns=application,name`)
+//! - System and user Flatpak apps (`flatpak list --app`), resolving PNG + SVG icons cleanly and
+//!   classifying desktop utilities/IDEs so they never pollute the Home gaming hero.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -66,6 +67,41 @@ pub struct InstalledItem {
     pub hero_key: Option<String>,
     pub favorite: bool,
     pub eac_protected: bool,
+    pub is_desktop_utility: bool,
+}
+
+impl InstalledItem {
+    /// Returns `true` when this entry should render with Card Type B (tvOS icon tile).
+    #[must_use]
+    pub const fn is_app_card(&self) -> bool {
+        matches!(self.source, SourceKind::Flathub)
+    }
+}
+
+/// Allowlist of TV/media/gaming Flatpak keywords eligible for Home/media surfaces.
+const TV_MEDIA_GAMING_ALLOWLIST: &[&str] = &[
+    "jellyfin",
+    "moonfin",
+    "delfin",
+    "kodi",
+    "stremio",
+    "retroarch",
+    "spotify",
+    "vesktop",
+    "discord",
+    "steam",
+    "heroic",
+    "lutris",
+    "bottles",
+    "prismlauncher",
+    "moonlight",
+    "chiaki",
+    "plex",
+];
+
+fn is_tv_media_or_gaming_flatpak(app_id: &str) -> bool {
+    let lower = app_id.to_ascii_lowercase();
+    TV_MEDIA_GAMING_ALLOWLIST.iter().any(|k| lower.contains(k))
 }
 
 /// Scans all real installed games & apps on the current machine.
@@ -90,6 +126,71 @@ pub fn scan_installed_library() -> Vec<InstalledItem> {
     items
 }
 
+/// Fetches Steam CDN vertical `library_600x900_2x.jpg` and 16:9 `library_hero.jpg` / `header.jpg`
+/// for any installed Steam game missing local artwork.
+pub async fn prefetch_missing_steam_art(
+    items: &[InstalledItem],
+) -> Vec<(String, Option<String>, Option<String>)> {
+    let Ok(client) = reqwest::Client::builder()
+        .user_agent("AtriumTVOS/1.0")
+        .timeout(std::time::Duration::from_secs(6))
+        .build()
+    else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::new();
+    for item in items {
+        let Some(appid) = item.steam_appid else {
+            continue;
+        };
+        let mut new_cover = None;
+        let mut new_hero = None;
+
+        if item.cover_key.is_none() {
+            let key = format!("steam:cover:{appid}");
+            let urls = [
+                format!(
+                    "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}/library_600x900_2x.jpg"
+                ),
+                format!(
+                    "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}/library_600x900.jpg"
+                ),
+                format!(
+                    "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}/header.jpg"
+                ),
+            ];
+            for url in &urls {
+                if let Some(k) = artwork::fetch_remote_image(&client, &key, url).await {
+                    new_cover = Some(k);
+                    break;
+                }
+            }
+        }
+        if item.hero_key.is_none() {
+            let key = format!("steam:hero:{appid}");
+            let urls = [
+                format!(
+                    "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}/library_hero.jpg"
+                ),
+                format!(
+                    "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}/header.jpg"
+                ),
+            ];
+            for url in &urls {
+                if let Some(k) = artwork::fetch_remote_image(&client, &key, url).await {
+                    new_hero = Some(k);
+                    break;
+                }
+            }
+        }
+        if new_cover.is_some() || new_hero.is_some() {
+            out.push((item.id.clone(), new_cover, new_hero));
+        }
+    }
+    out
+}
+
 fn format_bytes(bytes: u64) -> String {
     if bytes == 0 {
         return "Installed".to_string();
@@ -103,7 +204,7 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
-fn parse_vdf_kv(raw: &str, key: &str) -> Option<String> {
+pub(crate) fn parse_vdf_kv(raw: &str, key: &str) -> Option<String> {
     let needle = format!("\"{key}\"");
     for line in raw.lines() {
         let trimmed = line.trim();
@@ -127,7 +228,7 @@ fn is_steam_runtime_or_tool(name: &str, appid: u32) -> bool {
         || lower.contains("steamvr")
 }
 
-fn steam_library_dirs(home: &Path) -> Vec<PathBuf> {
+pub(crate) fn steam_library_dirs(home: &Path) -> Vec<PathBuf> {
     let mut roots = vec![
         home.join(".local/share/Steam"),
         home.join(".steam/steam"),
@@ -168,7 +269,6 @@ fn find_steam_art(steam_root: &Path, appid: u32, candidates: &[&str]) -> Option<
                 return Some(p);
             }
         }
-        // Steam's newer layout places hashed subdirectories under `<appid>/`.
         if let Ok(entries) = fs::read_dir(&direct) {
             for entry in entries.flatten() {
                 if entry.path().is_dir() {
@@ -182,7 +282,6 @@ fn find_steam_art(steam_root: &Path, appid: u32, candidates: &[&str]) -> Option<
             }
         }
     }
-    // Legacy flat layout: `<appid>_library_600x900.jpg`, `<appid>_header.jpg`, etc.
     for name in candidates {
         let p = base.join(format!("{appid}_{name}"));
         if p.is_file() {
@@ -236,10 +335,9 @@ fn scan_steam_games(home: &Path) -> Vec<InstalledItem> {
                         root,
                         appid,
                         &[
+                            "library_600x900_2x.jpg",
                             "library_600x900.jpg",
                             "library_capsule.jpg",
-                            "header.jpg",
-                            "library_hero.jpg",
                         ],
                     )
                 {
@@ -247,38 +345,37 @@ fn scan_steam_games(home: &Path) -> Vec<InstalledItem> {
                     cover_key = artwork::load_local_image(&key, &p);
                 }
                 if hero_key.is_none()
-                    && let Some(p) = find_steam_art(
-                        root,
-                        appid,
-                        &["library_hero.jpg", "header.jpg", "library_600x900.jpg"],
-                    )
+                    && let Some(p) = find_steam_art(root, appid, &["library_hero.jpg", "header.jpg"])
                 {
                     let key = format!("steam:hero:{appid}");
                     hero_key = artwork::load_local_image(&key, &p);
                 }
             }
-            if hero_key.is_none() {
-                hero_key.clone_from(&cover_key);
-            }
 
             out.push(InstalledItem {
                 id: format!("steam:{appid}"),
-                title: name.clone(),
+                title: name,
                 source: SourceKind::Steam,
-                runtime: "Proton / Steam".to_string(),
+                runtime: "Proton".to_string(),
                 size_bytes,
                 size_label: format_bytes(size_bytes),
-                playtime_label: "Steam Library".to_string(),
-                genre_meta: "Installed Game".to_string(),
-                synopsis: format!("Installed via Steam at app ID {appid}. Ready to launch."),
+                playtime_label: "Installed".to_string(),
+                genre_meta: "Game".to_string(),
+                synopsis: format!("Installed via Steam (App ID {appid}). Launches in Big Picture mode."),
                 install_dir,
                 steam_appid: Some(appid),
                 flatpak_id: None,
-                exec_cmd: Some(vec!["steam".into(), format!("steam://rungameid/{appid}")]),
+                exec_cmd: Some(vec![
+                    "steam".into(),
+                    "-gamepadui".into(),
+                    "-tenfoot".into(),
+                    format!("steam://rungameid/{appid}"),
+                ]),
                 cover_key,
                 hero_key,
                 favorite: false,
                 eac_protected: false,
+                is_desktop_utility: false,
             });
         }
     }
@@ -309,11 +406,11 @@ fn scan_heroic_epic(home: &Path) -> Vec<InstalledItem> {
                 id: format!("epic:{app_name}"),
                 title,
                 source: SourceKind::Epic,
-                runtime: "Proton / Legendary".to_string(),
+                runtime: "Legendary".to_string(),
                 size_bytes,
                 size_label: format_bytes(size_bytes),
-                playtime_label: "Epic Library".to_string(),
-                genre_meta: "Installed Game".to_string(),
+                playtime_label: "Installed".to_string(),
+                genre_meta: "Game".to_string(),
                 synopsis: format!("Installed from Epic Games ({app_name})."),
                 install_dir,
                 steam_appid: None,
@@ -323,6 +420,7 @@ fn scan_heroic_epic(home: &Path) -> Vec<InstalledItem> {
                 hero_key: None,
                 favorite: false,
                 eac_protected: false,
+                is_desktop_utility: false,
             });
         }
     }
@@ -354,16 +452,13 @@ fn scan_atrium_manifest(path: &Path) -> Vec<InstalledItem> {
             let size_bytes = v["size_bytes"].as_u64().unwrap_or(0);
             Some(InstalledItem {
                 id,
-                title: title.clone(),
+                title,
                 source: SourceKind::Hydra,
-                runtime: v["runtime"]
-                    .as_str()
-                    .unwrap_or("Native / Proton")
-                    .to_string(),
+                runtime: v["runtime"].as_str().unwrap_or("Native").to_string(),
                 size_bytes,
                 size_label: format_bytes(size_bytes),
-                playtime_label: "Hydra Library".to_string(),
-                genre_meta: "Installed Game".to_string(),
+                playtime_label: "Installed".to_string(),
+                genre_meta: "Game".to_string(),
                 synopsis: v["description"]
                     .as_str()
                     .unwrap_or("Installed via Atrium / Hydra.")
@@ -376,21 +471,33 @@ fn scan_atrium_manifest(path: &Path) -> Vec<InstalledItem> {
                 hero_key: None,
                 favorite: false,
                 eac_protected: v["eac"].as_bool().unwrap_or(false),
+                is_desktop_utility: false,
             })
         })
         .collect()
 }
 
 fn find_flatpak_icon(app_id: &str, home: Option<&Path>) -> Option<PathBuf> {
-    let mut roots = vec![PathBuf::from("/var/lib/flatpak/exports/share/icons/hicolor")];
+    let mut roots = vec![PathBuf::from(
+        "/var/lib/flatpak/exports/share/icons/hicolor",
+    )];
     if let Some(h) = home {
         roots.push(h.join(".local/share/flatpak/exports/share/icons/hicolor"));
     }
+    roots.push(PathBuf::from("/usr/share/icons/hicolor"));
+
+    let rel_candidates = [
+        format!("512x512/apps/{app_id}.png"),
+        format!("256x256/apps/{app_id}.png"),
+        format!("128x128/apps/{app_id}.png"),
+        format!("scalable/apps/{app_id}.svg"),
+        format!("64x64/apps/{app_id}.png"),
+    ];
     for root in roots {
-        for size in ["512x512", "256x256", "128x128", "64x64"] {
-            let png = root.join(size).join("apps").join(format!("{app_id}.png"));
-            if png.is_file() {
-                return Some(png);
+        for rel in &rel_candidates {
+            let p = root.join(rel);
+            if p.is_file() {
+                return Some(p);
             }
         }
     }
@@ -423,16 +530,25 @@ fn scan_flatpaks(home: Option<&Path>) -> Vec<InstalledItem> {
             let key = format!("flatpak:icon:{app_id}");
             artwork::load_local_image(&key, &p)
         });
+        let is_utility = !is_tv_media_or_gaming_flatpak(app_id);
         items.push(InstalledItem {
             id: format!("flatpak:{app_id}"),
             title: name.to_string(),
             source: SourceKind::Flathub,
-            runtime: "Flatpak".to_string(),
+            runtime: if is_utility {
+                "Desktop".to_string()
+            } else {
+                "Media".to_string()
+            },
             size_bytes: 0,
-            size_label: "Flatpak App".to_string(),
-            playtime_label: "Installed App".to_string(),
-            genre_meta: "Flatpak Application".to_string(),
-            synopsis: format!("Installed Flatpak application ({app_id})."),
+            size_label: "Installed".to_string(),
+            playtime_label: "App".to_string(),
+            genre_meta: if is_utility {
+                "Utility".to_string()
+            } else {
+                "Media".to_string()
+            },
+            synopsis: format!("Installed application ({app_id})."),
             install_dir: None,
             steam_appid: None,
             flatpak_id: Some(app_id.to_string()),
@@ -441,6 +557,7 @@ fn scan_flatpaks(home: Option<&Path>) -> Vec<InstalledItem> {
             hero_key: cover_key,
             favorite: false,
             eac_protected: false,
+            is_desktop_utility: is_utility,
         });
     }
     items
@@ -476,5 +593,14 @@ mod tests {
             228980
         ));
         assert!(!is_steam_runtime_or_tool("Operation: Harsh Doorstop", 736590));
+    }
+
+    #[test]
+    fn classifies_desktop_utilities_out_of_home_hero() {
+        assert!(!is_tv_media_or_gaming_flatpak("com.visualstudio.code"));
+        assert!(!is_tv_media_or_gaming_flatpak("org.videolan.VLC"));
+        assert!(is_tv_media_or_gaming_flatpak("cafe.avery.Delfin"));
+        assert!(is_tv_media_or_gaming_flatpak("com.spotify.Client"));
+        assert!(is_tv_media_or_gaming_flatpak("io.moonfin.Moonfin"));
     }
 }

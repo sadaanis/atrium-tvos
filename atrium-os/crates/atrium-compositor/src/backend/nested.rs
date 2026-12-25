@@ -115,6 +115,9 @@ pub fn run_nested(control: Arc<Mutex<SharedControlState>>, opts: NestedOptions) 
         })
         .map_err(|e| anyhow::anyhow!("failed to register socket source: {e}"))?;
 
+    let pointer_activity = Arc::new(Mutex::new((Instant::now(), false)));
+    let pointer_activity_evt = Arc::clone(&pointer_activity);
+
     handle
         .insert_source(winit_evt_loop, move |event, _, state| match event {
             WinitEvent::Resized { size, .. } => {
@@ -138,6 +141,9 @@ pub fn run_nested(control: Arc<Mutex<SharedControlState>>, opts: NestedOptions) 
             }
             WinitEvent::Input(input_event) => match input_event {
                 InputEvent::PointerMotionAbsolute { event } => {
+                    if let Ok(mut pa) = pointer_activity_evt.lock() {
+                        *pa = (Instant::now(), false);
+                    }
                     let size = state
                         .space
                         .outputs()
@@ -162,6 +168,9 @@ pub fn run_nested(control: Arc<Mutex<SharedControlState>>, opts: NestedOptions) 
                     }
                 }
                 InputEvent::PointerButton { event } => {
+                    if let Ok(mut pa) = pointer_activity_evt.lock() {
+                        *pa = (Instant::now(), false);
+                    }
                     if let Some(pointer) = state.seat.get_pointer() {
                         let serial = SERIAL_COUNTER.next_serial();
                         let pos = pointer.current_location();
@@ -187,6 +196,11 @@ pub fn run_nested(control: Arc<Mutex<SharedControlState>>, opts: NestedOptions) 
                 InputEvent::Keyboard { event } => {
                     let raw_code = event.key_code().raw();
                     let pressed = event.state() == KeyState::Pressed;
+                    if pressed
+                        && let Ok(mut pa) = pointer_activity_evt.lock()
+                    {
+                        pa.1 = true;
+                    }
                     if pressed && raw_code == XKB_F12 {
                         let (routing, has_dedicated_overlay) = state
                             .control
@@ -272,6 +286,7 @@ pub fn run_nested(control: Arc<Mutex<SharedControlState>>, opts: NestedOptions) 
     );
     let start_time = Instant::now();
     let mut last_scanout = false;
+    let mut cursor_visible = true;
 
     while state.running {
         event_loop
@@ -279,6 +294,15 @@ pub fn run_nested(control: Arc<Mutex<SharedControlState>>, opts: NestedOptions) 
             .context("event loop dispatch failed")?;
         let _ = display.dispatch_clients(&mut state);
         state.sync_presentation();
+
+        // Auto-hide cursor after 2s inactivity or immediately on keyboard/gamepad input.
+        if let Ok(pa) = pointer_activity.lock() {
+            let want_visible = !pa.1 && pa.0.elapsed() < Duration::from_secs(2);
+            if want_visible != cursor_visible {
+                cursor_visible = want_visible;
+                backend.window().set_cursor_visible(want_visible);
+            }
+        }
 
         if let Ok(ctrl) = state.control.lock() {
             let scanout = ctrl.planes.can_direct_scanout();

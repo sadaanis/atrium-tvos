@@ -151,12 +151,23 @@ impl AtriumShellView {
                                             .flex_none()
                                             .rounded(s.r_card())
                                             .overflow_hidden()
-                                            .child(components::async_cover_image(
-                                                dl.cover_key.as_deref(),
-                                                dl.source.icon_name(),
-                                                s.r_card(),
-                                                s,
-                                            )),
+                                            .child(if dl.source == atrium_shell::library_scanner::SourceKind::Flathub {
+                                                components::app_icon_tile(
+                                                    dl.cover_key.as_deref(),
+                                                    dl.source.icon_name(),
+                                                    s.r_card(),
+                                                    s,
+                                                )
+                                                .into_any_element()
+                                            } else {
+                                                components::async_cover_image(
+                                                    dl.cover_key.as_deref(),
+                                                    dl.source.icon_name(),
+                                                    s.r_card(),
+                                                    s,
+                                                )
+                                                .into_any_element()
+                                            }),
                                     )
                                     .child(
                                         div()
