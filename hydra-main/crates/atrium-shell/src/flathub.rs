@@ -106,7 +106,7 @@ pub fn parse_appstream_json(raw: &str) -> Result<FlathubApp, String> {
         .as_array()
         .and_then(|arr| arr.first())
         .and_then(|b| b["value"].as_str())
-        .unwrap_or("#00E5FF")
+        .unwrap_or("#F4F6F9")
         .to_string();
 
     let controls: Vec<&str> = val["supports"]
@@ -156,7 +156,7 @@ pub fn builtin_tv_shelf_seed() -> Vec<FlathubApp> {
             summary: "Jellyfin VOD, Watch Parties & Live TV".into(),
             icon_url: String::new(),
             verified: true,
-            brand_color_hex: "#00E5FF".into(),
+            brand_color_hex: "#F4F6F9".into(),
             supports_gamepad: true,
             supports_tv_remote: true,
         },

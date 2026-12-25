@@ -1,500 +1,357 @@
-//! Floating Layer 3 Liquid Glass Control Center sidebar & docked PS5 bottom quick-action pill.
+//! Screen 6 — Quick In-Game Overlay (Match Reference 6).
+//!
+//! Subtle lower-third dark vignette over active gameplay (upper/center gameplay remains visible).
+//! 3 equal-height smoked-glass cards (`CONTROLLER`, `PERFORMANCE`, `AUDIO MIXER` with 3 vertical
+//! monochrome sliders), plus centered PS5-style rounded frosted bottom icon dock with a `2px`
+//! solid white ring encircling the active icon.
 
 use std::time::Instant;
 
-use atrium_shell::audio_haptics::UiCue;
-use atrium_shell::router::{SettingsCategory, ShellRoute, StoreTab};
+use atrium_shell::router::{OverlayMode, ShellRoute};
 use gpui::{
-    Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled, div,
-    px, rgb, rgba,
+    Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div,
+    linear_color_stop, linear_gradient,
 };
 
-use super::settings::{POWER_OPTIONS, UPSCALER_OPTIONS};
-use super::theme::{
-    self, ACCENT_CYAN, BG_VOID, STATUS_ERR, STATUS_OK, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-};
+use super::components::{self, GlassVariant};
+use super::theme::{self, Scale, WhenExt};
 use crate::AtriumShellView;
 
 impl AtriumShellView {
-    /// Renders the floating translucent Layer 3 overlay directly *over* the live underlying route.
-    pub(crate) fn render_floating_overlay(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let upscaler_name = UPSCALER_OPTIONS
-            .get(self.upscaler_idx)
-            .copied()
-            .unwrap_or("Auto");
+    pub(crate) fn render_quick_overlay(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let s = Scale::from_viewport_height(self.viewport_h);
+        let opaque = self.opaque_glass;
+
+        let pad_name = self
+            .telemetry
+            .primary_controller_name
+            .clone()
+            .unwrap_or_else(|| "No Controller".to_string());
+        let pad_status = if self.telemetry.controller_count > 0 {
+            "Player 1  •  Connected".to_string()
+        } else {
+            "Press pairing button to connect".to_string()
+        };
+        let battery_label = self.telemetry.controller_battery_pct.map_or_else(
+            || "USB / AC Powered".to_string(),
+            |p| format!("{p}% battery"),
+        );
+
+        let temp_kpi = self
+            .telemetry
+            .temp_celsius
+            .map_or_else(|| "—°C".to_string(), |t| format!("{t}°C"));
+        let cpu_kpi = self
+            .telemetry
+            .cpu_pct
+            .map_or_else(|| "—%".to_string(), |c| format!("{c}%"));
+        let ram_kpi = self
+            .telemetry
+            .ram_used_gib
+            .map_or_else(|| "— GB".to_string(), |r| format!("{r:.1} GB"));
+        let fps_kpi = ["60", "90", "120", "144"][self.fps_cap_idx.min(3)];
+        let upscaler_kpi = self.active_upscaler_label();
+        let output_name = self.audio_outputs[self.audio_output_idx % self.audio_outputs.len()];
+
+        let dock_items = [
+            ("home", "Home"),
+            ("gauge", "Performance"),
+            ("gamepad", "Controls"),
+            ("users", "Party"),
+            ("sparkle", "AI"),
+            ("power", "Power"),
+        ];
 
         div()
             .absolute()
             .inset_0()
-            .bg(theme::black_alpha(0x6e))
             .flex()
             .flex_col()
-            .justify_between()
-            .p(px(28.0))
-            // Right-docked detached Liquid Glass sidebar
-            .child(
-                div().w_full().flex().flex_row().justify_end().child(
-                    div()
-                        .w(px(396.0))
-                        .p(px(24.0))
-                        .rounded(px(26.0))
-                        .bg(theme::glass_fill(0xe4))
-                        .border_1()
-                        .border_color(theme::white_alpha(0x28))
-                        .flex()
-                        .flex_col()
-                        .gap(px(16.0))
-                        // Header
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .justify_between()
-                                .items_center()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap(px(10.0))
-                                        .child(theme::atrium_logo(24.0))
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .flex_col()
-                                                .child(
-                                                    div()
-                                                        .text_size(px(17.0))
-                                                        .font_weight(FontWeight::BOLD)
-                                                        .text_color(rgb(TEXT_PRIMARY))
-                                                        .child("Quick Control Center"),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_size(px(11.0))
-                                                        .text_color(rgb(TEXT_MUTED))
-                                                        .child(
-                                                            "Layer 3  ·  Press F12 or Esc to close",
-                                                        ),
-                                                ),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .size(px(32.0))
-                                        .rounded(px(999.0))
-                                        .bg(theme::white_alpha(0x16))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor_pointer()
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _, _, cx| {
-                                                this.overlay_open = false;
-                                                this.last_cue = Some(UiCue::BackThud);
-                                                cx.notify();
-                                            }),
-                                        )
-                                        .child(theme::icon_svg("close", 14.0, TEXT_PRIMARY)),
-                                ),
-                        )
-                        // Sliders (Volume & Brightness)
-                        .child(self.overlay_meter(
-                            "speaker-high",
-                            "Volume",
-                            self.volume_pct,
-                            cx,
-                            |t| t.volume_pct = t.volume_pct.saturating_sub(10),
-                            |t| t.volume_pct = (t.volume_pct + 10).min(100),
-                        ))
-                        .child(self.overlay_meter(
-                            "sun",
-                            "Brightness",
-                            self.brightness_pct,
-                            cx,
-                            |t| t.brightness_pct = t.brightness_pct.saturating_sub(10),
-                            |t| t.brightness_pct = (t.brightness_pct + 10).min(100),
-                        ))
-                        // Performance quick-grid
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(8.0))
-                                .child(
-                                    div()
-                                        .text_size(px(12.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(TEXT_MUTED))
-                                        .child("POWER PROFILE"),
-                                )
-                                .child(div().flex().flex_row().gap(px(8.0)).children(
-                                    POWER_OPTIONS.iter().map(|(key, label)| {
-                                        let active = self.power_profile == *key;
-                                        let key_str = *key;
-                                        div()
-                                            .flex_1()
-                                            .py(px(10.0))
-                                            .rounded(px(12.0))
-                                            .bg(if active {
-                                                rgb(TEXT_PRIMARY)
-                                            } else {
-                                                theme::white_alpha(0x14)
-                                            })
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .text_size(px(13.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(if active {
-                                                BG_VOID
-                                            } else {
-                                                TEXT_PRIMARY
-                                            }))
-                                            .cursor_pointer()
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(move |this, _, _, cx| {
-                                                    this.set_power_profile(key_str, cx);
-                                                }),
-                                            )
-                                            .child(*label)
-                                    }),
-                                )),
-                        )
-                        // Quick status cards
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .gap(px(10.0))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .p(px(12.0))
-                                        .rounded(px(14.0))
-                                        .bg(theme::white_alpha(0x10))
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(4.0))
-                                        .cursor_pointer()
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _, _, cx| {
-                                                this.upscaler_idx = (this.upscaler_idx + 1)
-                                                    % UPSCALER_OPTIONS.len();
-                                                this.last_cue = Some(UiCue::FocusTick);
-                                                cx.notify();
-                                            }),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(11.0))
-                                                .text_color(rgb(TEXT_MUTED))
-                                                .child("UPSCALER"),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(15.0))
-                                                .font_weight(FontWeight::BOLD)
-                                                .text_color(rgb(ACCENT_CYAN))
-                                                .child(upscaler_name),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .p(px(12.0))
-                                        .rounded(px(14.0))
-                                        .bg(theme::white_alpha(0x10))
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(4.0))
-                                        .child(
-                                            div()
-                                                .text_size(px(11.0))
-                                                .text_color(rgb(TEXT_MUTED))
-                                                .child("PARTY VOICE"),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .flex_row()
-                                                .items_center()
-                                                .gap(px(6.0))
-                                                .child(
-                                                    div()
-                                                        .size(px(7.0))
-                                                        .rounded(px(999.0))
-                                                        .bg(rgb(STATUS_OK)),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_size(px(14.0))
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(rgb(TEXT_PRIMARY))
-                                                        .child("iroh P2P"),
-                                                ),
-                                        ),
-                                ),
-                        )
-                        // Footer power actions
-                        .child(
-                            div()
-                                .pt(px(8.0))
-                                .border_t_1()
-                                .border_color(theme::white_alpha(0x16))
-                                .flex()
-                                .flex_row()
-                                .gap(px(10.0))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .py(px(10.0))
-                                        .rounded(px(12.0))
-                                        .bg(theme::white_alpha(0x14))
-                                        .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .justify_center()
-                                        .gap(px(6.0))
-                                        .cursor_pointer()
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _, _, cx| {
-                                                this.set_toast(
-                                                    "Sleep requested (Wake-on-Controller armed)",
-                                                );
-                                                cx.notify();
-                                            }),
-                                        )
-                                        .child(theme::icon_svg("moon", 14.0, TEXT_PRIMARY))
-                                        .child(
-                                            div()
-                                                .text_size(px(13.0))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(rgb(TEXT_PRIMARY))
-                                                .child("Sleep"),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .py(px(10.0))
-                                        .rounded(px(12.0))
-                                        .bg(rgba(0xf8717126))
-                                        .border_1()
-                                        .border_color(rgba(0xf8717148))
-                                        .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .justify_center()
-                                        .gap(px(6.0))
-                                        .cursor_pointer()
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _, _, cx| {
-                                                this.set_toast(
-                                                    "Power menu safe-guarded in dev session",
-                                                );
-                                                cx.notify();
-                                            }),
-                                        )
-                                        .child(theme::icon_svg("power", 14.0, STATUS_ERR))
-                                        .child(
-                                            div()
-                                                .text_size(px(13.0))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(rgb(STATUS_ERR))
-                                                .child("Power"),
-                                        ),
-                                ),
-                        ),
-                ),
-            )
-            // Bottom-docked detached PS5 Quick-Action Pill
-            .child(
-                div().w_full().flex().flex_row().justify_center().child(
-                    div()
-                        .px(px(14.0))
-                        .py(px(10.0))
-                        .rounded(px(999.0))
-                        .bg(theme::glass_fill(0xe4))
-                        .border_1()
-                        .border_color(theme::white_alpha(0x28))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(pill_btn("home", "Home", cx, |this| {
-                            this.overlay_open = false;
-                            this.router.navigate(ShellRoute::Home, Instant::now());
-                        }))
-                        .child(pill_btn("store", "Store", cx, |this| {
-                            this.overlay_open = false;
-                            this.router
-                                .navigate(ShellRoute::Store(StoreTab::Games), Instant::now());
-                        }))
-                        .child(pill_btn("sliders", "Settings", cx, |this| {
-                            this.overlay_open = false;
-                            this.router.navigate(
-                                ShellRoute::Settings(SettingsCategory::DisplayAndUpscaling),
-                                Instant::now(),
-                            );
-                        }))
-                        .child(pill_btn("mic", "Hermes AI", cx, |this| {
-                            this.set_toast("Hold-to-Talk Hermes ready (Bonsai 2)");
-                        }))
-                        .child(pill_btn("camera", "Capture", cx, |this| {
-                            this.set_toast("Saved screenshot to ~/Pictures/Atrium");
-                        }))
-                        .child(pill_btn("users", "Profiles", cx, |this| {
-                            this.overlay_open = false;
-                            this.router.navigate(ShellRoute::Greeter, Instant::now());
-                        })),
-                ),
-            )
-    }
-
-    fn overlay_meter(
-        &self,
-        icon: &'static str,
-        label: &'static str,
-        pct: u8,
-        cx: &mut Context<Self>,
-        on_dec: impl Fn(&mut AtriumShellView) + 'static,
-        on_inc: impl Fn(&mut AtriumShellView) + 'static,
-    ) -> impl IntoElement {
-        let frac = (f32::from(pct) / 100.0).clamp(0.0, 1.0);
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
+            .justify_end()
+            // Subtle lower-third dark vignette transitioning to solid base so underlying bar never bleeds
+            .bg(linear_gradient(
+                180.0,
+                linear_color_stop(theme::transparent(), 0.30),
+                linear_color_stop(gpui::rgb(theme::BG_BASE), 0.90),
+            ))
             .child(
                 div()
+                    .w_full()
+                    .px(s.margin_x())
+                    .pb(s.px(22.0))
                     .flex()
-                    .flex_row()
-                    .justify_between()
-                    .items_center()
+                    .flex_col()
+                    .gap(s.px(20.0))
+                    // 3 equal-height widget cards
                     .child(
                         div()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .gap(s.gutter_sm())
+                            // 1. CONTROLLER
+                            .child(
+                                components::glass_surface(GlassVariant::Panel, s, opaque)
+                                    .flex_1()
+                                    .h(s.px(196.0))
+                                    .p(s.px(22.0))
+                                    .flex()
+                                    .flex_col()
+                                    .justify_between()
+                                    .child(s.micro_label(div()).child("CONTROLLER"))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(s.px(18.0))
+                                            .child(theme::icon_svg("gamepad", s.px(52.0), true))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap(s.px(4.0))
+                                                    .child(s.title_card(div()).child(pad_name))
+                                                    .child(s.caption_meta(div()).child(pad_status))
+                                                    .child(
+                                                        div()
+                                                            .pt(s.px(2.0))
+                                                            .flex()
+                                                            .flex_row()
+                                                            .items_center()
+                                                            .gap(s.px(6.0))
+                                                            .child(theme::icon_svg(
+                                                                "battery",
+                                                                s.px(15.0),
+                                                                false,
+                                                            ))
+                                                            .child(
+                                                                s.caption_meta(div())
+                                                                    .font_features(
+                                                                        theme::tabular_nums(),
+                                                                    )
+                                                                    .child(battery_label),
+                                                            ),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(div().h(s.px(4.0))),
+                            )
+                            // 2. PERFORMANCE
+                            .child(
+                                components::glass_surface(GlassVariant::Panel, s, opaque)
+                                    .flex_1()
+                                    .h(s.px(196.0))
+                                    .p(s.px(22.0))
+                                    .flex()
+                                    .flex_col()
+                                    .justify_between()
+                                    .child(s.micro_label(div()).child("PERFORMANCE"))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_start()
+                                            .justify_around()
+                                            .child(kpi_block(fps_kpi, "FPS CAP", s))
+                                            .child(kpi_block(&temp_kpi, "TEMP", s))
+                                            .child(kpi_block(upscaler_kpi, "UPSCALER", s)),
+                                    )
+                                    .child(
+                                        div()
+                                            .pt(s.px(12.0))
+                                            .border_t_1()
+                                            .border_color(theme::border_chrome())
+                                            .flex()
+                                            .justify_center()
+                                            .child(
+                                                div()
+                                                    .text_size(s.px(14.0))
+                                                    .font_features(theme::tabular_nums())
+                                                    .text_color(theme::text_secondary())
+                                                    .child(format!(
+                                                        "CPU {cpu_kpi}  •  RAM {ram_kpi}"
+                                                    )),
+                                            ),
+                                    ),
+                            )
+                            // 3. AUDIO MIXER
+                            .child(
+                                components::glass_surface(GlassVariant::Panel, s, opaque)
+                                    .flex_1()
+                                    .h(s.px(196.0))
+                                    .p(s.px(22.0))
+                                    .flex()
+                                    .flex_col()
+                                    .justify_between()
+                                    .child(s.micro_label(div()).child("AUDIO MIXER"))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .justify_around()
+                                            .items_center()
+                                            .child(slider_col(
+                                                "Game",
+                                                self.volume_pct as f32 / 100.0,
+                                                s,
+                                            ))
+                                            .child(slider_col(
+                                                "Party",
+                                                self.party_volume_pct as f32 / 100.0,
+                                                s,
+                                            ))
+                                            .child(slider_col(
+                                                "Mic",
+                                                self.mic_volume_pct as f32 / 100.0,
+                                                s,
+                                            )),
+                                    )
+                                    .child(
+                                        components::glass_surface(GlassVariant::Pill, s, opaque)
+                                            .w_full()
+                                            .py(s.px(5.0))
+                                            .px(s.px(14.0))
+                                            .flex()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .on_mouse_down(
+                                                gpui::MouseButton::Left,
+                                                cx.listener(|v, _, _, cx| {
+                                                    v.audio_output_idx = (v.audio_output_idx + 1)
+                                                        % v.audio_outputs.len();
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .child(
+                                                s.caption_meta(div())
+                                                    .text_color(theme::text_primary())
+                                                    .child(format!("Output: {output_name}")),
+                                            ),
+                                    ),
+                            ),
+                    )
+                    // Bottom Dock + Edge Prompts
+                    .child(
+                        div()
+                            .w_full()
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(8.0))
-                            .child(theme::icon_svg(icon, 15.0, TEXT_PRIMARY))
+                            .justify_between()
+                            // Left edge prompts
                             .child(
                                 div()
-                                    .text_size(px(13.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(TEXT_SECONDARY))
-                                    .child(label),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .child(format!("{pct}%")),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .size(px(28.0))
-                            .rounded(px(999.0))
-                            .bg(theme::white_alpha(0x16))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    on_dec(this);
-                                    this.last_cue = Some(UiCue::FocusTick);
-                                    cx.notify();
-                                }),
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(s.px(16.0))
+                                    .child(components::control_prompt("A", "Select", s))
+                                    .child(components::control_prompt("B", "Resume", s))
+                                    .child(components::control_prompt("X", "Options", s)),
                             )
-                            .child("-"),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .h(px(8.0))
-                            .rounded(px(999.0))
-                            .bg(theme::white_alpha(0x1e))
-                            .overflow_hidden()
+                            // Centered PS5-style rounded frosted dock
+                            .child(
+                                components::glass_surface(GlassVariant::Pill, s, opaque)
+                                    .px(s.px(14.0))
+                                    .py(s.px(8.0))
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(s.px(10.0))
+                                    .children(dock_items.into_iter().enumerate().map(
+                                        |(idx, (icon, _label))| {
+                                            let active = self.overlay_dock_idx == idx;
+                                            div()
+                                                .size(s.px(44.0))
+                                                .rounded(s.r_pill())
+                                                .when(active, |d| {
+                                                    d.border_2()
+                                                        .border_color(theme::border_focus())
+                                                        .bg(theme::surface_elevated(opaque))
+                                                })
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .cursor_pointer()
+                                                .on_mouse_down(
+                                                    gpui::MouseButton::Left,
+                                                    cx.listener(move |v, _, _, cx| {
+                                                        v.overlay_dock_idx = idx;
+                                                        match idx {
+                                                            0 => {
+                                                                v.close_overlay(cx);
+                                                                v.router.navigate(
+                                                                    ShellRoute::Home,
+                                                                    Instant::now(),
+                                                                );
+                                                                v.focus.reset_to("home:hero");
+                                                            }
+                                                            1 | 2 => {
+                                                                v.sidebar_nav_idx =
+                                                                    if idx == 1 { 0 } else { 2 };
+                                                                v.open_overlay(
+                                                                    OverlayMode::ExpandedSidebar,
+                                                                    "sidebar:nav:2",
+                                                                    cx,
+                                                                );
+                                                            }
+                                                            3 | 4 => {
+                                                                v.open_overlay(
+                                                                    OverlayMode::PartyVoiceAndAi,
+                                                                    "ai:input",
+                                                                    cx,
+                                                                );
+                                                            }
+                                                            _ => v.close_overlay(cx),
+                                                        }
+                                                        cx.notify();
+                                                    }),
+                                                )
+                                                .child(theme::icon_svg(icon, s.px(22.0), active))
+                                        },
+                                    )),
+                            )
+                            // Right clock
                             .child(
                                 div()
-                                    .h_full()
-                                    .w(px(268.0 * frac))
-                                    .rounded(px(999.0))
-                                    .bg(rgb(ACCENT_CYAN)),
+                                    .w(s.px(220.0))
+                                    .flex()
+                                    .justify_end()
+                                    .text_size(s.px(15.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .font_features(theme::tabular_nums())
+                                    .text_color(theme::text_primary())
+                                    .child(self.telemetry.clock_label.clone()),
                             ),
-                    )
-                    .child(
-                        div()
-                            .size(px(28.0))
-                            .rounded(px(999.0))
-                            .bg(theme::white_alpha(0x16))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    on_inc(this);
-                                    this.last_cue = Some(UiCue::FocusTick);
-                                    cx.notify();
-                                }),
-                            )
-                            .child("+"),
                     ),
             )
     }
 }
 
-fn pill_btn(
-    icon: &'static str,
-    label: &'static str,
-    cx: &mut Context<AtriumShellView>,
-    action: impl Fn(&mut AtriumShellView) + 'static,
-) -> impl IntoElement {
+fn kpi_block(value: &str, label: &str, s: Scale) -> impl IntoElement {
     div()
-        .px(px(16.0))
-        .py(px(10.0))
-        .rounded(px(999.0))
-        .bg(theme::white_alpha(0x0c))
         .flex()
-        .flex_row()
+        .flex_col()
         .items_center()
-        .gap(px(8.0))
-        .cursor_pointer()
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
-                action(this);
-                this.last_cue = Some(UiCue::FocusTick);
-                cx.notify();
-            }),
-        )
-        .child(theme::icon_svg(icon, 16.0, TEXT_PRIMARY))
+        .gap(s.px(3.0))
         .child(
             div()
-                .text_size(px(13.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(TEXT_PRIMARY))
-                .child(label),
+                .text_size(s.px(26.0))
+                .font_weight(FontWeight::BOLD)
+                .font_features(theme::tabular_nums())
+                .text_color(theme::text_primary())
+                .child(value.to_string()),
         )
+        .child(s.micro_label(div()).child(label.to_string()))
+}
+
+fn slider_col(label: &str, frac: f32, s: Scale) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(s.px(8.0))
+        .child(components::monochrome_slider_v(frac, 56.0, s))
+        .child(s.caption_meta(div()).child(label.to_string()))
 }

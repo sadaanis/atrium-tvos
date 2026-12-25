@@ -1,61 +1,143 @@
-//! Top-level "Fake App" view state router (`ShellRoute`) for `AtriumShell`.
+//! Top-level view router (`ShellRoute`) and modal/drawer overlay state (`OverlayMode`)
+//! for `AtriumShell`.
 
 use std::time::Instant;
 
 use crate::motion::{MotionPolicy, Spring};
 
-/// Sub-tabs inside the internal "Fake App" Store view (zero process spawn, zero focus handoff).
+/// Sub-tabs inside Storefront (`Featured`, `Steam`, `Epic`, `Apps`, `Free`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum StoreTab {
     #[default]
-    Games,
+    Featured,
+    Steam,
+    Epic,
     Apps,
-    Essentials,
+    Free,
 }
 
-/// Categories inside the console-native two-column Settings view.
+impl StoreTab {
+    pub const ALL: [Self; 5] = [
+        Self::Featured,
+        Self::Steam,
+        Self::Epic,
+        Self::Apps,
+        Self::Free,
+    ];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Featured => "Featured",
+            Self::Steam => "Steam",
+            Self::Epic => "Epic",
+            Self::Apps => "Apps",
+            Self::Free => "Free",
+        }
+    }
+}
+
+/// Filter pills inside Library Grid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LibraryFilter {
+    #[default]
+    All,
+    Installed,
+    Steam,
+    Epic,
+    Apps,
+    Favorites,
+}
+
+impl LibraryFilter {
+    pub const ALL: [Self; 6] = [
+        Self::All,
+        Self::Installed,
+        Self::Steam,
+        Self::Epic,
+        Self::Apps,
+        Self::Favorites,
+    ];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Installed => "Installed",
+            Self::Steam => "Steam",
+            Self::Epic => "Epic",
+            Self::Apps => "Apps",
+            Self::Favorites => "Favorites",
+        }
+    }
+}
+
+/// Tabs inside Media Hub & Live TV EPG.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MediaTab {
+    #[default]
+    LiveTv,
+    ContinueWatching,
+    MoviesAndShows,
+    Recordings,
+}
+
+impl MediaTab {
+    pub const ALL: [Self; 4] = [
+        Self::ContinueWatching,
+        Self::MoviesAndShows,
+        Self::LiveTv,
+        Self::Recordings,
+    ];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ContinueWatching => "Continue Watching",
+            Self::MoviesAndShows => "Movies & Shows",
+            Self::LiveTv => "Live TV",
+            Self::Recordings => "Recordings",
+        }
+    }
+}
+
+/// Categories inside Settings (Screen 5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsCategory {
     #[default]
     DisplayAndUpscaling,
-    AudioAndControllers,
-    LibraryAndSources,
-    EacLinuxV2,
-    ExtensionsAndModes,
-    ProfilesAndPin,
+    AudioAndTvControl,
+    Controllers,
+    Accounts,
+    MediaHub,
+    AntiCheat,
+    CouchAi,
+    System,
 }
 
 impl SettingsCategory {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::DisplayAndUpscaling,
-        Self::AudioAndControllers,
-        Self::LibraryAndSources,
-        Self::EacLinuxV2,
-        Self::ExtensionsAndModes,
-        Self::ProfilesAndPin,
+        Self::AudioAndTvControl,
+        Self::Controllers,
+        Self::Accounts,
+        Self::MediaHub,
+        Self::AntiCheat,
+        Self::CouchAi,
+        Self::System,
     ];
 
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
             Self::DisplayAndUpscaling => "Display & Upscaling",
-            Self::AudioAndControllers => "Audio & Controllers",
-            Self::LibraryAndSources => "Library & Sources",
-            Self::EacLinuxV2 => "EAC Linux v2",
-            Self::ExtensionsAndModes => "Extensions & Modes",
-            Self::ProfilesAndPin => "Profiles & PIN",
-        }
-    }
-
-    #[must_use]
-    pub const fn subtitle(self) -> &'static str {
-        match self {
-            Self::DisplayAndUpscaling => "Resolution, refresh cap, VRR, HDR10, and GPU upscaling",
-            Self::AudioAndControllers => "PipeWire output, Wake-on-Controller, and HDMI-CEC / TV",
-            Self::LibraryAndSources => "Hydra Neo library folders and shared setgid game storage",
-            Self::EacLinuxV2 => "Signed kernel pre-check, BIOS steps, and BootNext switching",
-            Self::ExtensionsAndModes => "Modular OS components, Desktop Mode, and Windows VFIO",
-            Self::ProfilesAndPin => "Local Linux isolation, Argon2id PIN, and Atrium ID",
+            Self::AudioAndTvControl => "Audio & TV Control",
+            Self::Controllers => "Controllers",
+            Self::Accounts => "Accounts",
+            Self::MediaHub => "Media Hub",
+            Self::AntiCheat => "Anti-Cheat",
+            Self::CouchAi => "Couch AI",
+            Self::System => "System",
         }
     }
 
@@ -63,30 +145,80 @@ impl SettingsCategory {
     pub const fn icon_name(self) -> &'static str {
         match self {
             Self::DisplayAndUpscaling => "monitor",
-            Self::AudioAndControllers => "gamepad",
-            Self::LibraryAndSources => "apps",
-            Self::EacLinuxV2 => "shield-check",
-            Self::ExtensionsAndModes => "sliders",
-            Self::ProfilesAndPin => "lock",
+            Self::AudioAndTvControl => "volume",
+            Self::Controllers => "gamepad",
+            Self::Accounts => "user",
+            Self::MediaHub => "tv",
+            Self::AntiCheat => "shield",
+            Self::CouchAi => "sparkle",
+            Self::System => "settings",
         }
     }
 }
 
-/// Top-level route inside the single `AtriumShell` `gpui-ce` binary.
+/// Sub-tabs inside Display & Upscaling settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DisplaySubTab {
+    #[default]
+    Upscaler,
+    Resolution,
+    Hdr,
+    HalfRateShading,
+}
+
+impl DisplaySubTab {
+    pub const ALL: [Self; 4] = [
+        Self::Upscaler,
+        Self::Resolution,
+        Self::Hdr,
+        Self::HalfRateShading,
+    ];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Upscaler => "Upscaler",
+            Self::Resolution => "Resolution",
+            Self::Hdr => "HDR",
+            Self::HalfRateShading => "Half-Rate Shading",
+        }
+    }
+}
+
+/// Top-level modal/drawer overlay rendered above the active route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OverlayMode {
+    #[default]
+    None,
+    QuickOverlay,
+    ExpandedSidebar,
+    PartyVoiceAndAi,
+    BridgeModal,
+    GlobalSearch,
+}
+
+/// Top-level route inside the single `AtriumShell` binary (Screens 1–18).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShellRoute {
     Greeter,
+    CreateProfile,
     Onboarding,
     Home,
+    GameDetail(usize),
     Store(StoreTab),
+    Library(LibraryFilter),
     Settings(SettingsCategory),
+    EacMode,
+    Downloads,
+    MediaHub(MediaTab),
     Overlay,
 }
 
-/// Owns the active route, back stack, and single motion state machine per surface.
+/// Owns the active route, back stack, overlay mode, and interruptible motion springs.
 pub struct ShellRouter {
     route: ShellRoute,
     history: Vec<ShellRoute>,
+    pub overlay: OverlayMode,
     pub panel_spring: Spring,
     pub focus_spring: Spring,
     pub policy: MotionPolicy,
@@ -103,6 +235,7 @@ impl ShellRouter {
         Self {
             route: initial,
             history: Vec::new(),
+            overlay: OverlayMode::None,
             panel_spring,
             focus_spring,
             policy: MotionPolicy { reduced_motion },
@@ -114,7 +247,6 @@ impl ShellRouter {
         self.route
     }
 
-    /// Transitions smoothly to `next` using the single `PANEL_TRANSITION` spring.
     pub fn navigate(&mut self, next: ShellRoute, now: Instant) {
         if self.route == next {
             return;
@@ -125,7 +257,6 @@ impl ShellRouter {
         self.panel_spring.set_target(1.0, now);
     }
 
-    /// Pops back one route if history exists.
     pub fn back(&mut self, now: Instant) -> bool {
         let Some(prev) = self.history.pop() else {
             return false;
@@ -142,13 +273,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fake_app_store_navigation_and_back_stack() {
+    fn route_navigation_and_back_stack() {
         let now = Instant::now();
         let mut router = ShellRouter::new(ShellRoute::Home, false);
         router.navigate(ShellRoute::Store(StoreTab::Apps), now);
         assert_eq!(router.current(), ShellRoute::Store(StoreTab::Apps));
-        router.navigate(ShellRoute::Overlay, now);
-        assert_eq!(router.current(), ShellRoute::Overlay);
+        router.navigate(ShellRoute::Library(LibraryFilter::Steam), now);
+        assert_eq!(router.current(), ShellRoute::Library(LibraryFilter::Steam));
+        router.navigate(ShellRoute::EacMode, now);
+        assert_eq!(router.current(), ShellRoute::EacMode);
+        assert!(router.back(now));
+        assert_eq!(router.current(), ShellRoute::Library(LibraryFilter::Steam));
         assert!(router.back(now));
         assert_eq!(router.current(), ShellRoute::Store(StoreTab::Apps));
         assert!(router.back(now));

@@ -1,10 +1,18 @@
-//! Shared UI modules for `atrium-shell`.
-
+pub mod bridge_modal;
 pub mod catalog;
+pub mod components;
+pub mod downloads;
+pub mod eac;
+pub mod game_detail;
 pub mod greeter;
 pub mod home;
+pub mod library;
+pub mod media_hub;
 pub mod onboarding;
 pub mod overlay;
+pub mod overlay_sidebar;
+pub mod search_osk;
 pub mod settings;
+pub mod social_ai;
 pub mod store;
 pub mod theme;

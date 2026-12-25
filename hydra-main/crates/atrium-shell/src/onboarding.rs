@@ -1,7 +1,7 @@
 //! Modular First-Boot Onboarding Wizard matching Spec §4.3 defaults.
 //!
-//! Includes a one-button **"Use Recommended Defaults"** fast path. Every toggle is
-//! mirrored in *Settings -> Extensions & Features* and persisted via `org.atrium.System`.
+//! Consumer-clean copy with zero internal plumbing jargon. Every toggle mirrors
+//! Settings and persists via `org.atrium.System`.
 
 use atrium_ipc::FeatureFlags;
 use serde::{Deserialize, Serialize};
@@ -12,6 +12,7 @@ pub struct OnboardingCard {
     pub id: String,
     pub title: String,
     pub description: String,
+    pub icon_name: String,
     pub default_label: String,
     pub enabled: bool,
 }
@@ -28,12 +29,10 @@ impl OnboardingWizard {
         Self::default()
     }
 
-    /// Resets all toggles to Spec §4.3 recommended defaults.
     pub fn apply_recommended_defaults(&mut self) {
         self.flags = FeatureFlags::default();
     }
 
-    /// Toggles a card by canonical ID (`storefronts`, `auto_upscaling`, etc.).
     pub fn toggle(&mut self, id: &str) -> bool {
         match id {
             "storefronts" => {
@@ -72,77 +71,79 @@ impl OnboardingWizard {
         }
     }
 
-    /// Returns all 9 onboarding feature cards matching Spec §4.3 verbatim.
+    /// Returns all 9 consumer-clean onboarding cards matching Reference 10.
     #[must_use]
     pub fn cards(&self) -> Vec<OnboardingCard> {
         vec![
             OnboardingCard {
                 id: "storefronts".into(),
-                title: "Storefronts (Steam + Epic Checkout)".into(),
-                description: "Warm Steam client & per-user WebKitGTK Epic checkout.".into(),
+                title: "Game Storefronts".into(),
+                description: "Steam Big Picture, Epic checkout, and Flathub apps.".into(),
+                icon_name: "store".into(),
                 default_label: "ON".into(),
                 enabled: self.flags.storefronts,
             },
             OnboardingCard {
                 id: "auto_upscaling".into(),
-                title: "Auto Upscaling & Safe Mode".into(),
-                description: "GPU-detected DLSS / FSR 4 / XeSS defaults + anti-cheat guard.".into(),
+                title: "Smart Upscaling".into(),
+                description: "Hardware-detected FSR 4, XeSS, and DLSS with Safe Mode.".into(),
+                icon_name: "cpu".into(),
                 default_label: "ON".into(),
                 enabled: self.flags.auto_upscaling,
             },
             OnboardingCard {
                 id: "aio_media_hub".into(),
-                title: "AIO Media Hub (Jellyfin + Moonfin + Legal IPTV)".into(),
-                description: "VA-API/QSV/NVENC transcoding & cached Free-TV/iptv-org playlists."
-                    .into(),
+                title: "Media Hub".into(),
+                description: "Jellyfin, Moonfin, and legal free Live TV built in.".into(),
+                icon_name: "tv".into(),
                 default_label: "ON".into(),
                 enabled: self.flags.aio_media_hub,
             },
             OnboardingCard {
                 id: "couch_ai".into(),
-                title: "Couch AI (Hermes + Ternary Bonsai 2)".into(),
-                description: "4B/2B ternary local assistant with auto-VRAM unload on game launch."
-                    .into(),
+                title: "Couch AI Assistant".into(),
+                description: "Local voice control with automatic VRAM unload.".into(),
+                icon_name: "mic".into(),
                 default_label: "ON".into(),
                 enabled: self.flags.couch_ai,
             },
             OnboardingCard {
                 id: "holyarrs".into(),
-                title: "Media Automation (HolyArrs)".into(),
-                description: "Opt-in rootless Podman container bound strictly to 127.0.0.1:6262."
-                    .into(),
+                title: "Media Automation".into(),
+                description: "Optional sandboxed library automation with zero API keys.".into(),
+                icon_name: "automation".into(),
                 default_label: "OFF".into(),
                 enabled: self.flags.holyarrs,
             },
             OnboardingCard {
                 id: "guided_eac_v2".into(),
-                title: "Guided EAC Linux v2".into(),
-                description: "Hardware pre-check + one-click signed kernel & BootNext setup."
-                    .into(),
+                title: "Anti-Cheat Mode".into(),
+                description: "Guided EAC Linux v2 setup with automatic boot switching.".into(),
+                icon_name: "shield".into(),
                 default_label: "OFF".into(),
                 enabled: self.flags.guided_eac_v2,
             },
             OnboardingCard {
                 id: "desktop_mode".into(),
-                title: "Desktop Mode (atrium-desktop)".into(),
-                description: "1-click Hyprland + Quickshell couch desktop via greetd switch."
-                    .into(),
+                title: "Desktop Mode".into(),
+                description: "One-click switch to Atrium Desktop without rebooting.".into(),
+                icon_name: "desktop".into(),
                 default_label: "OFF".into(),
                 enabled: self.flags.desktop_mode,
             },
             OnboardingCard {
                 id: "windows_mode".into(),
-                title: "Windows Mode (4K DRM VFIO)".into(),
-                description: "Guided Win11 KVM + VFIO + matching Atrium .exe streaming shell."
-                    .into(),
+                title: "Windows Mode".into(),
+                description: "On-demand Windows VM for 4K DRM streaming apps.".into(),
+                icon_name: "windows".into(),
                 default_label: "OFF".into(),
                 enabled: self.flags.windows_mode,
             },
             OnboardingCard {
                 id: "atrium_bridge".into(),
-                title: "Atrium Bridge (ESP32)".into(),
-                description: "Silent until an ESP32 is plugged in; prompts espflash module picker."
-                    .into(),
+                title: "Atrium Bridge".into(),
+                description: "Auto-detect and flash ESP32 HDMI-CEC and IR modules.".into(),
+                icon_name: "bridge".into(),
                 default_label: "Auto".into(),
                 enabled: true,
             },

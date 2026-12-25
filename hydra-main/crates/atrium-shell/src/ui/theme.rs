@@ -1,204 +1,414 @@
-//! Atrium Liquid Glass console design tokens and reusable GPUI primitives.
+//! Authoritative Smoked Liquid-Glass Design System (`src/ui/theme.rs`).
+//!
+//! Sole location in `atrium-shell/src/ui/` allowed to contain raw hex color literals.
+//! Strictly zero neon, zero cyan/magenta/purple accents, zero rainbow rings, zero glare dots.
+
+use std::sync::Arc;
 
 use atrium_shell::assets;
 use gpui::{
-    FontWeight, ImageSource, IntoElement, ObjectFit, ParentElement, Rgba, Styled, StyledImage, div,
-    img, linear_color_stop, linear_gradient, px, rgb, rgba, svg,
+    BoxShadow, Div, Filter, FontFeatures, FontWeight, ImageSource, IntoElement, ObjectFit,
+    ParentElement, Pixels, Rgba, Styled, StyledImage, div, img, linear_color_stop, linear_gradient,
+    px, rgb, rgba, svg,
 };
 
-pub const FONT_FAMILY: &str = "Space Grotesk";
+pub const FONT_FAMILY: &str = "Inter";
 
-// Core atmospheric palette (PS5 / tvOS inspired, restrained accents — no wireframe neon spam)
-pub const BG_VOID: u32 = 0x05060a;
-pub const TEXT_PRIMARY: u32 = 0xf5f7fc;
-pub const TEXT_SECONDARY: u32 = 0xb8c2d9;
-pub const TEXT_MUTED: u32 = 0x7f8ba6;
-pub const ACCENT_CYAN: u32 = 0x38bdf8;
-pub const ACCENT_VIOLET: u32 = 0x8b5cf6;
-pub const STATUS_OK: u32 = 0x34d399;
-pub const STATUS_WARN: u32 = 0xfbbf24;
-pub const STATUS_ERR: u32 = 0xf87171;
+// Optical Smoked Liquid-Glass Tokens
+pub const BG_BASE: u32 = 0x0b0e13;
+pub const TEXT_PRIMARY: u32 = 0xf4f6f9;
+pub const FOCUS_WHITE: u32 = 0xffffff;
+pub const CTA_TEXT_DARK: u32 = 0x0b0e13;
 
-/// Translucent dark glass surface fill (alpha in 0..=255).
+// Glass surface alpha fills
 #[must_use]
-pub fn glass_fill(alpha: u8) -> Rgba {
-    let hex = (0x0c101a_u32 << 8) | u32::from(alpha);
-    rgba(hex)
+pub fn transparent() -> Rgba {
+    rgba(0x00000000)
 }
 
-/// Subtle light specular hairline (alpha in 0..=255).
 #[must_use]
-pub fn white_alpha(alpha: u8) -> Rgba {
-    let hex = (0xffffff_u32 << 8) | u32::from(alpha);
-    rgba(hex)
-}
-
-/// Dark vignette scrim color (alpha in 0..=255).
-#[must_use]
-pub fn black_alpha(alpha: u8) -> Rgba {
-    let hex = (0x05060a_u32 << 8) | u32::from(alpha);
-    rgba(hex)
-}
-
-/// Renders a crisp tinted SVG icon from `AtriumAssets`.
-#[must_use]
-pub fn icon_svg(name: &str, size_px: f32, color_hex: u32) -> impl IntoElement {
-    svg()
-        .path(assets::icon(name))
-        .size(px(size_px))
-        .flex_none()
-        .text_color(rgb(color_hex))
-}
-
-/// Renders an embedded JPEG asset covering its parent container.
-#[must_use]
-pub fn cover_img(path: &str) -> impl IntoElement {
-    match assets::cached_image(path) {
-        Some(image) => img(ImageSource::Image(image))
-            .absolute()
-            .inset_0()
-            .size_full()
-            .object_fit(ObjectFit::Cover)
-            .into_any_element(),
-        None => div().absolute().inset_0().into_any_element(),
+pub fn surface_chrome(opaque_fallback: bool) -> Rgba {
+    if opaque_fallback {
+        rgba(0x13171eff)
+    } else {
+        rgba(0x10141ac2)
     }
 }
 
-/// Renders the full-color faceted Atrium `A` emblem via `ImageFormat::Svg` (`resvg`).
 #[must_use]
-pub fn atrium_logo(size_px: f32) -> impl IntoElement {
+pub fn surface_card(opaque_fallback: bool) -> Rgba {
+    if opaque_fallback {
+        rgba(0x1b2029ff)
+    } else {
+        rgba(0x191f28ad)
+    }
+}
+
+#[must_use]
+pub fn surface_panel(opaque_fallback: bool) -> Rgba {
+    if opaque_fallback {
+        rgba(0x151a22ff)
+    } else {
+        rgba(0x141920c8)
+    }
+}
+
+#[must_use]
+pub fn surface_elevated(opaque_fallback: bool) -> Rgba {
+    if opaque_fallback {
+        rgba(0x262d38ff)
+    } else {
+        rgba(0xffffff21)
+    }
+}
+
+#[must_use]
+pub fn surface_inset() -> Rgba {
+    rgba(0xffffff0f)
+}
+
+#[must_use]
+pub fn surface_cta_primary() -> Rgba {
+    rgb(TEXT_PRIMARY)
+}
+
+#[must_use]
+pub fn text_primary() -> Rgba {
+    rgb(TEXT_PRIMARY)
+}
+
+#[must_use]
+pub fn text_secondary() -> Rgba {
+    rgba(0xf4f6f9a3)
+}
+
+#[must_use]
+pub fn text_muted() -> Rgba {
+    rgba(0xf4f6f970)
+}
+
+#[must_use]
+pub fn border_chrome() -> Rgba {
+    rgba(0xffffff1a)
+}
+
+#[must_use]
+pub fn border_card() -> Rgba {
+    rgba(0xffffff1f)
+}
+
+#[must_use]
+pub fn border_sheen() -> Rgba {
+    rgba(0xffffff2e)
+}
+
+#[must_use]
+pub fn border_focus() -> Rgba {
+    rgb(FOCUS_WHITE)
+}
+
+#[must_use]
+pub fn toggle_on_track() -> Rgba {
+    rgba(0xffffff57)
+}
+
+#[must_use]
+pub fn toggle_off_track() -> Rgba {
+    rgba(0xffffff1f)
+}
+
+#[must_use]
+pub fn toggle_off_thumb() -> Rgba {
+    rgba(0xf4f6f9b3)
+}
+
+#[must_use]
+pub fn slider_track() -> Rgba {
+    rgba(0xffffff29)
+}
+
+#[must_use]
+pub fn slider_fill() -> Rgba {
+    rgba(0xffffffd9)
+}
+
+#[must_use]
+pub fn scrim_top() -> Rgba {
+    rgba(0x0b0e138c)
+}
+
+#[must_use]
+pub fn scrim_mid() -> Rgba {
+    rgba(0x0b0e13b0)
+}
+
+#[must_use]
+pub fn scrim_bottom() -> Rgba {
+    rgba(0x0b0e13e0)
+}
+
+#[must_use]
+pub fn scrim_deep() -> Rgba {
+    rgba(0x0b0e13eb)
+}
+
+#[must_use]
+pub fn scrim_overlay_vignette() -> Rgba {
+    rgba(0x0b0e13e6)
+}
+
+#[must_use]
+pub fn card_shadow() -> Vec<BoxShadow> {
+    vec![BoxShadow::new(px(0.0), px(12.0), rgba(0x0000006b)).blur_radius(px(16.0))]
+}
+
+#[must_use]
+pub fn focus_shadow() -> Vec<BoxShadow> {
+    vec![BoxShadow::new(px(0.0), px(10.0), rgba(0x00000080)).blur_radius(px(18.0))]
+}
+
+#[must_use]
+pub fn bar_segment_light() -> Rgba {
+    rgba(0xf4f6f9b8)
+}
+
+#[must_use]
+pub fn bar_segment_mid() -> Rgba {
+    rgba(0xffffff38)
+}
+
+#[must_use]
+pub fn bar_segment_dark() -> Rgba {
+    rgba(0xffffff14)
+}
+
+// Viewport-proportional 10-foot scaling (720p/800p handheld -> 4K TV)
+#[derive(Debug, Clone, Copy)]
+pub struct Scale {
+    pub factor: f32,
+}
+
+impl Scale {
+    #[must_use]
+    pub fn from_viewport_height(height_px: f32) -> Self {
+        let factor = (height_px / 1080.0).clamp(0.68, 2.0);
+        Self { factor }
+    }
+
+    #[must_use]
+    pub fn px(self, base_1080: f32) -> Pixels {
+        px((base_1080 * self.factor).round())
+    }
+
+    #[must_use]
+    pub fn val(self, base_1080: f32) -> f32 {
+        (base_1080 * self.factor).round()
+    }
+
+    // 8px baseline grid & concentric radii helpers
+    #[must_use]
+    pub fn margin_x(self) -> Pixels {
+        self.px(48.0)
+    }
+    #[must_use]
+    pub fn margin_top(self) -> Pixels {
+        self.px(32.0)
+    }
+    #[must_use]
+    pub fn gutter_sm(self) -> Pixels {
+        self.px(16.0)
+    }
+    #[must_use]
+    pub fn gutter_lg(self) -> Pixels {
+        self.px(24.0)
+    }
+    #[must_use]
+    pub fn r_panel(self) -> Pixels {
+        self.px(20.0)
+    }
+    #[must_use]
+    pub fn r_card(self) -> Pixels {
+        self.px(14.0)
+    }
+    #[must_use]
+    pub fn r_cover(self) -> Pixels {
+        self.px(16.0)
+    }
+    #[must_use]
+    pub fn r_tag(self) -> Pixels {
+        self.px(8.0)
+    }
+    #[must_use]
+    pub fn r_pill(self) -> Pixels {
+        px(999.0)
+    }
+
+    // Typography hierarchy (Inter)
+    #[must_use]
+    pub fn display_hero(self, el: Div) -> Div {
+        el.text_size(self.px(42.0))
+            .line_height(self.px(48.0))
+            .font_weight(FontWeight::BOLD)
+            .letter_spacing(self.px(-0.8))
+            .text_color(text_primary())
+    }
+
+    #[must_use]
+    pub fn title_page(self, el: Div) -> Div {
+        el.text_size(self.px(26.0))
+            .line_height(self.px(32.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .letter_spacing(self.px(-0.3))
+            .text_color(text_primary())
+    }
+
+    #[must_use]
+    pub fn title_card(self, el: Div) -> Div {
+        el.text_size(self.px(18.0))
+            .line_height(self.px(24.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(text_primary())
+    }
+
+    #[must_use]
+    pub fn body(self, el: Div) -> Div {
+        el.text_size(self.px(15.0))
+            .line_height(self.px(21.0))
+            .font_weight(FontWeight::NORMAL)
+            .text_color(text_secondary())
+    }
+
+    #[must_use]
+    pub fn caption_meta(self, el: Div) -> Div {
+        el.text_size(self.px(13.0))
+            .line_height(self.px(18.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(text_secondary())
+    }
+
+    #[must_use]
+    pub fn micro_label(self, el: Div) -> Div {
+        el.text_size(self.px(11.0))
+            .line_height(self.px(14.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .letter_spacing(self.px(0.9))
+            .text_color(text_muted())
+    }
+}
+
+/// OpenType tabular lining numerals for zero-jitter live telemetry.
+#[must_use]
+pub fn tabular_nums() -> FontFeatures {
+    FontFeatures(Arc::new(vec![("tnum".to_string(), 1)]))
+}
+
+/// Renders a crisp single-weight monochrome SVG icon.
+#[must_use]
+pub fn icon_svg(name: &str, size_px: Pixels, active: bool) -> impl IntoElement {
+    svg()
+        .path(assets::icon(name))
+        .size(size_px)
+        .flex_none()
+        .text_color(if active {
+            text_primary()
+        } else {
+            text_secondary()
+        })
+}
+
+/// Renders a monochrome SVG icon tinted dark (for solid white primary CTAs).
+#[must_use]
+pub fn icon_svg_dark(name: &str, size_px: Pixels) -> impl IntoElement {
+    svg()
+        .path(assets::icon(name))
+        .size(size_px)
+        .flex_none()
+        .text_color(rgb(CTA_TEXT_DARK))
+}
+
+/// Renders the Atrium brand mark strictly as a crisp white equilateral triangle (`#F4F6F9`).
+#[must_use]
+pub fn atrium_triangle(size_px: Pixels) -> impl IntoElement {
     match assets::cached_image("branding/atrium-mark.svg") {
         Some(image) => img(ImageSource::Image(image))
-            .size(px(size_px))
+            .size(size_px)
             .flex_none()
             .object_fit(ObjectFit::Contain)
             .into_any_element(),
-        None => div().size(px(size_px)).flex_none().into_any_element(),
+        None => div().size(size_px).flex_none().into_any_element(),
     }
 }
 
-/// Multi-stop cinematic scrim layered over full-bleed hero photography.
+/// Renders an embedded monochrome vector diagram (Settings upscalers, InputPlumber gamepad).
 #[must_use]
-pub fn hero_scrim() -> impl IntoElement {
-    div()
+pub fn diagram_svg(path: &str, w: Pixels, h: Pixels) -> impl IntoElement {
+    match assets::cached_image(path) {
+        Some(image) => img(ImageSource::Image(image))
+            .w(w)
+            .h(h)
+            .flex_none()
+            .object_fit(ObjectFit::Contain)
+            .into_any_element(),
+        None => div().w(w).h(h).flex_none().into_any_element(),
+    }
+}
+
+/// Ambient full-bleed backdrop with optional blur and guaranteed `>= 7:1` charcoal scrim.
+#[must_use]
+pub fn ambient_backdrop(
+    path_opt: Option<&str>,
+    blur_radius: f32,
+    deep_scrim: bool,
+    opaque_fallback: bool,
+) -> impl IntoElement {
+    let mut layer = div()
         .absolute()
         .inset_0()
-        // Bottom-to-top obsidian ramp for dock & hero title legibility
-        .child(div().absolute().inset_0().bg(linear_gradient(
-            0.0,
-            linear_color_stop(black_alpha(0xf2), 0.0),
-            linear_color_stop(black_alpha(0x18), 0.65),
-        )))
-        // Left-to-right directional scrim framing hero copy
-        .child(div().absolute().inset_0().bg(linear_gradient(
-            90.0,
-            linear_color_stop(black_alpha(0xd8), 0.0),
-            linear_color_stop(black_alpha(0x00), 0.68),
-        )))
-        // Subtle top gradient for crisp top status bar contrast
-        .child(div().absolute().inset_0().bg(linear_gradient(
-            180.0,
-            linear_color_stop(black_alpha(0x9a), 0.0),
-            linear_color_stop(black_alpha(0x00), 0.24),
-        )))
+        .overflow_hidden()
+        .bg(rgb(BG_BASE));
+    if !opaque_fallback
+        && let Some(path) = path_opt
+        && let Some(image) = assets::cached_image(path)
+    {
+        let mut art = img(ImageSource::Image(image))
+            .absolute()
+            .inset_0()
+            .size_full()
+            .object_fit(ObjectFit::Cover);
+        if blur_radius > 0.0 {
+            art = art.filter(vec![Filter::Blur(px(blur_radius))]);
+        }
+        layer = layer.child(art.opacity(if deep_scrim { 0.42 } else { 0.65 }));
+    }
+    let scrim = if deep_scrim {
+        div()
+            .absolute()
+            .inset_0()
+            .bg(scrim_mid())
+            .child(div().absolute().inset_0().bg(linear_gradient(
+                180.0,
+                linear_color_stop(scrim_top(), 0.0),
+                linear_color_stop(scrim_deep(), 1.0),
+            )))
+    } else {
+        div()
+            .absolute()
+            .inset_0()
+            .child(div().absolute().inset_0().bg(linear_gradient(
+                180.0,
+                linear_color_stop(scrim_top(), 0.0),
+                linear_color_stop(scrim_bottom(), 1.0),
+            )))
+            .child(div().absolute().inset_0().bg(linear_gradient(
+                90.0,
+                linear_color_stop(rgba(0x0b0e13cc), 0.0),
+                linear_color_stop(rgba(0x0b0e1300), 0.62),
+            )))
+    };
+    layer.child(scrim)
 }
 
-/// Darker frosted atmospheric scrim for secondary routes (`Store`, `Settings`, `Onboarding`).
-#[must_use]
-pub fn page_scrim() -> impl IntoElement {
-    div()
-        .absolute()
-        .inset_0()
-        .bg(black_alpha(0xb8))
-        .child(div().absolute().inset_0().bg(linear_gradient(
-            180.0,
-            linear_color_stop(black_alpha(0xcc), 0.0),
-            linear_color_stop(black_alpha(0xe8), 1.0),
-        )))
-}
-
-/// Console toggle switch (`ON`/`OFF` capsule with sliding white thumb).
-#[must_use]
-pub fn toggle_switch(enabled: bool) -> impl IntoElement {
-    div()
-        .w(px(48.0))
-        .h(px(26.0))
-        .rounded(px(999.0))
-        .flex_none()
-        .p(px(3.0))
-        .bg(if enabled {
-            rgb(ACCENT_CYAN)
-        } else {
-            white_alpha(0x28)
-        })
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_end()
-        .when(!enabled, |d| d.justify_start())
-        .child(
-            div()
-                .size(px(20.0))
-                .rounded(px(999.0))
-                .bg(rgb(TEXT_PRIMARY)),
-        )
-}
-
-/// Small metadata pill badge (`4K`, `HDR10`, `STEAM`, `VERIFIED`, etc.).
-#[must_use]
-pub fn meta_badge(label: &str, accent: bool) -> impl IntoElement {
-    div()
-        .px(px(10.0))
-        .py(px(4.0))
-        .rounded(px(6.0))
-        .bg(if accent {
-            rgba(0x38bdf828)
-        } else {
-            white_alpha(0x18)
-        })
-        .border_1()
-        .border_color(if accent {
-            rgba(0x38bdf866)
-        } else {
-            white_alpha(0x1f)
-        })
-        .text_size(px(11.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(if accent { ACCENT_CYAN } else { TEXT_PRIMARY }))
-        .child(label.to_string())
-}
-
-/// Compact key/button glyph legend chip (`[A] Play`).
-#[must_use]
-pub fn glyph_hint(key: &str, action: &str) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
-        .child(
-            div()
-                .px(px(8.0))
-                .py(px(3.0))
-                .rounded(px(6.0))
-                .bg(white_alpha(0x1c))
-                .border_1()
-                .border_color(white_alpha(0x2a))
-                .text_size(px(11.0))
-                .font_weight(FontWeight::BOLD)
-                .text_color(rgb(TEXT_PRIMARY))
-                .child(key.to_string()),
-        )
-        .child(
-            div()
-                .text_size(px(12.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(TEXT_SECONDARY))
-                .child(action.to_string()),
-        )
-}
-
-/// Helper trait for concise conditional styling without importing `FluentBuilder` everywhere.
+/// Conditional builder helper.
 pub trait WhenExt: Sized {
     fn when(self, cond: bool, f: impl FnOnce(Self) -> Self) -> Self {
         if cond { f(self) } else { self }

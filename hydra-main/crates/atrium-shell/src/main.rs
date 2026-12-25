@@ -1,8 +1,11 @@
-//! `atrium-shell` — Unified pure-Rust `gpui-ce` console shell for Atrium TVOS.
+//! `atrium-shell` — Unified pure-Rust `gpui-ce` console shell for Atrium TVOS V1.
 //!
-//! Single binary hosting `Greeter`, `Onboarding`, PS5-grade full-bleed `Home`,
-//! "Fake App" `Store` (`Games` / live `Flathub` API v2 / `Essentials`), two-column
-//! `Settings` wired live to `atrium-tvd`, and a floating Layer 3 Liquid Glass `Overlay`.
+//! Smoked Liquid-Glass design system covering all 18 console screens:
+//! Home, Game Detail, Storefront, Library Grid, Settings, Quick Overlay,
+//! Expanded Sidebar + InputPlumber Mapping, Party Voice + Hermes Couch AI,
+//! Greeter Sign-In, Create Console Profile, First-Boot Onboarding, EAC Linux v2,
+//! ESP32 Atrium Bridge modal, Downloads & Shared Storage, Global Search + OSK,
+//! and Media Hub + Live TV EPG.
 
 mod ui;
 
@@ -11,7 +14,8 @@ use std::time::{Duration, Instant};
 
 use atrium_ipc::{EacDiagnostic, FeatureFlags, GpuInfo};
 use atrium_shell::{
-    assets, audio_haptics, eac_wizard, flathub, greetd, onboarding, router, tvd_client,
+    assets, audio_haptics, eac_wizard, flathub, focus, greetd, onboarding, router, telemetry,
+    tvd_client,
 };
 use clap::Parser;
 use gpui::{
@@ -23,9 +27,16 @@ use hydra_bp_nav::FocusDirection;
 
 use audio_haptics::UiCue;
 use flathub::FlathubApp;
-use router::{SettingsCategory, ShellRoute, ShellRouter, StoreTab};
-use ui::catalog::{GAME_TILES, HomeSection, MEDIA_TILES, STORE_GAMES};
-use ui::theme::{self, ACCENT_CYAN, TEXT_PRIMARY};
+use focus::FocusCoordinator;
+use router::{
+    DisplaySubTab, LibraryFilter, MediaTab, OverlayMode, SettingsCategory, ShellRoute, ShellRouter,
+    StoreTab,
+};
+use telemetry::SystemTelemetry;
+use ui::catalog::{DownloadItem, EpgProgram, LIBRARY_ITEMS};
+use ui::greeter::ConsoleProfile;
+use ui::social_ai::PartyMember;
+use ui::theme;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -42,79 +53,144 @@ struct Cli {
     #[arg(long)]
     onboarding: bool,
 
-    /// Launch straight into Layer 3 floating Overlay over Home.
+    /// Launch straight into Quick In-Game Overlay over Home.
     #[arg(long)]
     overlay: bool,
 
-    /// Initial route (`home`, `store`, `settings`, `greeter`, `onboarding`, `overlay`).
+    /// Initial route or screen (`home`, `detail`, `store`, `library`, `settings`, `overlay`,
+    /// `sidebar`, `social`, `greeter`, `onboarding`, `create_profile`, `eac`, `bridge`,
+    /// `downloads`, `search`, `media`).
     #[arg(long, default_value = "home")]
     route: String,
 
-    /// Start on a specific store tab (`games`, `apps`, `essentials`).
+    /// Alias for `--route` covering all shell screens.
+    #[arg(long)]
+    screen: Option<String>,
+
+    /// Start on a specific store tab (`featured`, `steam`, `epic`, `apps`, `free`).
     #[arg(long)]
     store_tab: Option<String>,
 
-    /// Start on a specific settings category (`display`, `audio`, `library`, `eac`, `extensions`, `profiles`).
+    /// Start on a specific settings category (`display`, `audio`, `controllers`, `accounts`,
+    /// `media`, `eac`, `ai`, `system`).
     #[arg(long)]
     settings_tab: Option<String>,
 
-    /// Start on the Media section of Home.
+    /// Start on the Media Hub screen.
     #[arg(long)]
     media: bool,
 
-    /// Initial focused Home tile index.
+    /// Initial Hero / Game Detail item index.
     #[arg(long, default_value_t = 0)]
     tile: usize,
+
+    /// Window width override (default 1280).
+    #[arg(long, default_value_t = 1280.0)]
+    width: f32,
+
+    /// Window height override (default 720).
+    #[arg(long, default_value_t = 720.0)]
+    height: f32,
 
     /// Replace spatial slides/zooms with fast opacity crossfades.
     #[arg(long)]
     reduced_motion: bool,
 
-    /// Run non-GUI diagnostics (identity, Flathub shelf, EAC wizard, motion, audio cues) and exit 0.
+    /// Run non-GUI diagnostics and exit 0.
     #[arg(long)]
     smoke_test: bool,
 }
 
-fn parse_route(cli: &Cli) -> (ShellRoute, bool) {
+fn parse_route(cli: &Cli) -> (ShellRoute, OverlayMode) {
     if cli.greeter {
-        return (ShellRoute::Greeter, false);
+        return (ShellRoute::Greeter, OverlayMode::None);
     }
     if cli.onboarding {
-        return (ShellRoute::Onboarding, false);
+        return (ShellRoute::Onboarding, OverlayMode::None);
     }
     if cli.overlay {
-        return (ShellRoute::Home, true);
+        return (ShellRoute::Home, OverlayMode::QuickOverlay);
+    }
+    if cli.media {
+        return (ShellRoute::MediaHub(MediaTab::LiveTv), OverlayMode::None);
     }
     if let Some(tab) = cli.store_tab.as_deref() {
         let parsed = match tab.trim().to_ascii_lowercase().as_str() {
+            "steam" => StoreTab::Steam,
+            "epic" => StoreTab::Epic,
             "apps" | "flathub" => StoreTab::Apps,
-            "essentials" => StoreTab::Essentials,
-            _ => StoreTab::Games,
+            "free" => StoreTab::Free,
+            _ => StoreTab::Featured,
         };
-        return (ShellRoute::Store(parsed), false);
+        return (ShellRoute::Store(parsed), OverlayMode::None);
     }
     if let Some(cat) = cli.settings_tab.as_deref() {
         let parsed = match cat.trim().to_ascii_lowercase().as_str() {
-            "audio" => SettingsCategory::AudioAndControllers,
-            "library" => SettingsCategory::LibraryAndSources,
-            "eac" | "eacv2" => SettingsCategory::EacLinuxV2,
-            "extensions" | "modes" => SettingsCategory::ExtensionsAndModes,
-            "profiles" | "pin" => SettingsCategory::ProfilesAndPin,
+            "audio" | "tv" => SettingsCategory::AudioAndTvControl,
+            "controllers" => SettingsCategory::Controllers,
+            "accounts" => SettingsCategory::Accounts,
+            "media" => SettingsCategory::MediaHub,
+            "eac" | "eacv2" => SettingsCategory::AntiCheat,
+            "ai" => SettingsCategory::CouchAi,
+            "system" => SettingsCategory::System,
             _ => SettingsCategory::DisplayAndUpscaling,
         };
-        return (ShellRoute::Settings(parsed), false);
+        return (ShellRoute::Settings(parsed), OverlayMode::None);
     }
-    match cli.route.trim().to_ascii_lowercase().as_str() {
-        "greeter" => (ShellRoute::Greeter, false),
-        "onboarding" => (ShellRoute::Onboarding, false),
-        "store" => (ShellRoute::Store(StoreTab::Games), false),
+    let key = cli
+        .screen
+        .as_deref()
+        .unwrap_or(&cli.route)
+        .trim()
+        .to_ascii_lowercase();
+    match key.as_str() {
+        "greeter" => (ShellRoute::Greeter, OverlayMode::None),
+        "create_profile" | "create-profile" => (ShellRoute::CreateProfile, OverlayMode::None),
+        "onboarding" => (ShellRoute::Onboarding, OverlayMode::None),
+        "detail" | "game_detail" => (ShellRoute::GameDetail(cli.tile), OverlayMode::None),
+        "store" => (ShellRoute::Store(StoreTab::Featured), OverlayMode::None),
+        "library" => (ShellRoute::Library(LibraryFilter::All), OverlayMode::None),
         "settings" => (
             ShellRoute::Settings(SettingsCategory::DisplayAndUpscaling),
-            false,
+            OverlayMode::None,
         ),
-        "overlay" => (ShellRoute::Home, true),
-        _ => (ShellRoute::Home, false),
+        "overlay" => (ShellRoute::Home, OverlayMode::QuickOverlay),
+        "sidebar" => (ShellRoute::Home, OverlayMode::ExpandedSidebar),
+        "social" | "party" | "ai" => (ShellRoute::Home, OverlayMode::PartyVoiceAndAi),
+        "bridge" => (ShellRoute::Home, OverlayMode::BridgeModal),
+        "search" => (ShellRoute::Home, OverlayMode::GlobalSearch),
+        "eac" => (ShellRoute::EacMode, OverlayMode::None),
+        "downloads" => (ShellRoute::Downloads, OverlayMode::None),
+        "media" => (ShellRoute::MediaHub(MediaTab::LiveTv), OverlayMode::None),
+        _ => (ShellRoute::Home, OverlayMode::None),
     }
+}
+
+fn initial_focus_for(route: ShellRoute, overlay: OverlayMode) -> &'static str {
+    match overlay {
+        OverlayMode::QuickOverlay => "overlay:dock:1",
+        OverlayMode::ExpandedSidebar => "sidebar:nav:2",
+        OverlayMode::PartyVoiceAndAi => "ai:input",
+        OverlayMode::BridgeModal => "bridge:flash",
+        OverlayMode::GlobalSearch => "search:input",
+        OverlayMode::None => match route {
+            ShellRoute::Greeter => "greeter:profile:0",
+            ShellRoute::CreateProfile => "create:0",
+            ShellRoute::Onboarding => "onboarding:0",
+            ShellRoute::Home | ShellRoute::Overlay => "home:hero",
+            ShellRoute::GameDetail(_) => "detail:play",
+            ShellRoute::Store(_) => "store:spotlight",
+            ShellRoute::Library(_) => "library:item:0",
+            ShellRoute::Settings(_) => "settings:cat:0",
+            ShellRoute::EacMode => "eac:enable",
+            ShellRoute::Downloads => "downloads:pause",
+            ShellRoute::MediaHub(_) => "media:0",
+        },
+    }
+}
+
+fn detect_opaque_glass_fallback() -> bool {
+    std::env::var("ATRIUM_OPAQUE_GLASS").is_ok_and(|v| v == "1")
 }
 
 struct TvdSnapshot {
@@ -122,49 +198,66 @@ struct TvdSnapshot {
     gpu: Option<GpuInfo>,
     eac: Option<EacDiagnostic>,
     features: FeatureFlags,
+    hwaccel: Option<String>,
+    ai_tier: Option<String>,
 }
 
 enum ShellEvent {
     TvdHydrated(Box<TvdSnapshot>),
     FlathubLoaded(Vec<FlathubApp>),
+    Telemetry(Box<SystemTelemetry>),
     Toast(String),
-}
-
-fn read_local_clock() -> String {
-    std::process::Command::new("date")
-        .arg("+%H:%M")
-        .output()
-        .ok()
-        .and_then(|out| String::from_utf8(out.stdout).ok())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "12:00".to_string())
 }
 
 pub(crate) struct AtriumShellView {
     pub(crate) router: ShellRouter,
+    pub(crate) focus: FocusCoordinator,
     pub(crate) focus_handle: FocusHandle,
-    pub(crate) home_section: HomeSection,
-    pub(crate) focused_tile: usize,
+    pub(crate) viewport_h: f32,
+    pub(crate) opaque_glass: bool,
+    pub(crate) telemetry: SystemTelemetry,
+    pub(crate) hero_index: usize,
     pub(crate) store_focus: usize,
-    pub(crate) overlay_open: bool,
+    pub(crate) library_focus: usize,
+    pub(crate) display_sub_tab: DisplaySubTab,
+    pub(crate) overlay_dock_idx: usize,
+    pub(crate) sidebar_nav_idx: usize,
+    pub(crate) active_input_profile: &'static str,
+    pub(crate) tdp_watts: u8,
     pub(crate) tv_shelf: Vec<FlathubApp>,
     pub(crate) flathub_live: bool,
     pub(crate) wizard: onboarding::OnboardingWizard,
     pub(crate) tvd_connected: bool,
     pub(crate) gpu_info: Option<GpuInfo>,
     pub(crate) eac_diag: Option<EacDiagnostic>,
+    pub(crate) hwaccel_label: Option<String>,
+    pub(crate) couch_ai_tier_label: Option<String>,
+    pub(crate) profiles: Vec<ConsoleProfile>,
     pub(crate) active_profile: String,
     pub(crate) selected_profile_idx: usize,
     pub(crate) pin_entry: Vec<&'static str>,
+    pub(crate) party_members: Vec<PartyMember>,
+    pub(crate) mic_muted: bool,
+    pub(crate) ai_transcript: String,
+    pub(crate) ai_summary: String,
+    pub(crate) bridge_fw_idx: usize,
+    pub(crate) bridge_flashing: bool,
+    pub(crate) bridge_progress: f32,
+    pub(crate) downloads: Vec<DownloadItem>,
+    pub(crate) epg_programs: Vec<EpgProgram>,
+    pub(crate) search_query: String,
+    pub(crate) search_filter_idx: usize,
+    pub(crate) osk_row: usize,
+    pub(crate) osk_col: usize,
     pub(crate) upscaler_idx: usize,
     pub(crate) fps_cap_idx: usize,
-    pub(crate) vrr_enabled: bool,
     pub(crate) anticheat_safe_mode: bool,
     pub(crate) power_profile: &'static str,
     pub(crate) volume_pct: u8,
-    pub(crate) brightness_pct: u8,
-    pub(crate) clock_label: String,
+    pub(crate) party_volume_pct: u8,
+    pub(crate) mic_volume_pct: u8,
+    pub(crate) audio_outputs: [&'static str; 3],
+    pub(crate) audio_output_idx: usize,
     pub(crate) toast: Option<(String, Instant)>,
     pub(crate) last_cue: Option<UiCue>,
     event_tx: mpsc::Sender<ShellEvent>,
@@ -173,17 +266,19 @@ pub(crate) struct AtriumShellView {
 impl AtriumShellView {
     fn new(
         initial: ShellRoute,
-        overlay_open: bool,
-        media: bool,
+        initial_overlay: OverlayMode,
         initial_tile: usize,
+        initial_h: f32,
         reduced_motion: bool,
         cx: &mut Context<Self>,
     ) -> Self {
+        let initial_telemetry = telemetry::sample_telemetry();
+        let active_user = initial_telemetry.active_user.clone();
         let tv_shelf = flathub::filter_tv_controller_ready(&flathub::builtin_tv_shelf_seed());
         let focus_handle = cx.focus_handle();
         let (event_tx, event_rx) = mpsc::channel::<ShellEvent>();
 
-        // Hydrate live D-Bus telemetry and Flathub API v2 on a dedicated Tokio thread.
+        let ram_gib = initial_telemetry.ram_total_gib.unwrap_or(16.0).round() as u32;
         let tx_tvd = event_tx.clone();
         std::thread::spawn(move || {
             let _ = rustls::crypto::ring::default_provider().install_default();
@@ -198,12 +293,19 @@ impl AtriumShellView {
                     let gpu = client.probe_gpu().await;
                     let eac = client.eac_status().await;
                     let features = client.get_features().await;
+                    let hwaccel = client.recommended_jellyfin_hwaccel().await;
+                    let has_dgpu = gpu
+                        .as_ref()
+                        .is_some_and(|g| !format!("{:?}", g.vendor).contains("Unknown"));
+                    let ai_tier = client.couch_ai_tier(ram_gib, has_dgpu).await;
                     let connected = gpu.is_some() || eac.is_some();
                     let _ = tx_tvd.send(ShellEvent::TvdHydrated(Box::new(TvdSnapshot {
                         connected,
                         gpu,
                         eac,
                         features,
+                        hwaccel,
+                        ai_tier,
                     })));
                 }
                 let live = flathub::fetch_tv_shelf_live().await;
@@ -213,14 +315,22 @@ impl AtriumShellView {
             });
         });
 
-        // Poll events & refresh clock cleanly on GPUI's foreground executor.
+        let tx_tel = event_tx.clone();
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_secs(3));
+                let snap = telemetry::sample_telemetry();
+                if tx_tel.send(ShellEvent::Telemetry(Box::new(snap))).is_err() {
+                    break;
+                }
+            }
+        });
+
         cx.spawn(async move |this, cx| {
-            let mut ticks: u32 = 0;
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(120))
                     .await;
-                ticks = ticks.wrapping_add(1);
                 let update = this.update(cx, |view, cx| {
                     let mut changed = false;
                     while let Ok(ev) = event_rx.try_recv() {
@@ -230,11 +340,17 @@ impl AtriumShellView {
                                 view.gpu_info = snap.gpu;
                                 view.eac_diag = snap.eac;
                                 view.wizard.flags = snap.features;
+                                view.hwaccel_label = snap.hwaccel;
+                                view.couch_ai_tier_label = snap.ai_tier;
                                 changed = true;
                             }
                             ShellEvent::FlathubLoaded(apps) => {
                                 view.tv_shelf = apps;
                                 view.flathub_live = true;
+                                changed = true;
+                            }
+                            ShellEvent::Telemetry(snap) => {
+                                view.telemetry = *snap;
                                 changed = true;
                             }
                             ShellEvent::Toast(msg) => {
@@ -249,13 +365,6 @@ impl AtriumShellView {
                         view.toast = None;
                         changed = true;
                     }
-                    if ticks.is_multiple_of(250) {
-                        let now_clock = read_local_clock();
-                        if view.clock_label != now_clock {
-                            view.clock_label = now_clock;
-                            changed = true;
-                        }
-                    }
                     if changed {
                         cx.notify();
                     }
@@ -267,40 +376,73 @@ impl AtriumShellView {
         })
         .detach();
 
-        let home_section = if media {
-            HomeSection::Media
-        } else {
-            HomeSection::Games
-        };
-        let max_tiles = match home_section {
-            HomeSection::Games => GAME_TILES.len(),
-            HomeSection::Media => MEDIA_TILES.len(),
-        };
+        let mut router = ShellRouter::new(initial, reduced_motion);
+        router.overlay = initial_overlay;
+        let focus = FocusCoordinator::new(initial_focus_for(initial, initial_overlay));
+
+        // Seed only real local user + clean default profiles (zero mockup names).
+        let profiles = vec![
+            ConsoleProfile {
+                name: active_user.clone(),
+                provider_pill: "Atrium ID",
+                has_pin: true,
+            },
+            ConsoleProfile {
+                name: "Guest".to_string(),
+                provider_pill: "Local",
+                has_pin: false,
+            },
+        ];
 
         Self {
-            router: ShellRouter::new(initial, reduced_motion),
+            router,
+            focus,
             focus_handle,
-            home_section,
-            focused_tile: initial_tile.min(max_tiles.saturating_sub(1)),
+            viewport_h: initial_h,
+            opaque_glass: detect_opaque_glass_fallback(),
+            telemetry: initial_telemetry,
+            hero_index: initial_tile.min(LIBRARY_ITEMS.len().saturating_sub(1)),
             store_focus: 0,
-            overlay_open,
+            library_focus: 0,
+            display_sub_tab: DisplaySubTab::Upscaler,
+            overlay_dock_idx: 1,
+            sidebar_nav_idx: 2,
+            active_input_profile: "Standard Console",
+            tdp_watts: 25,
             tv_shelf,
             flathub_live: false,
             wizard: onboarding::OnboardingWizard::new(),
             tvd_connected: false,
             gpu_info: None,
             eac_diag: None,
-            active_profile: "Local Profile".to_string(),
+            hwaccel_label: None,
+            couch_ai_tier_label: None,
+            profiles,
+            active_profile: active_user,
             selected_profile_idx: 0,
             pin_entry: Vec::new(),
+            party_members: Vec::new(),
+            mic_muted: false,
+            ai_transcript: String::new(),
+            ai_summary: String::new(),
+            bridge_fw_idx: 0,
+            bridge_flashing: false,
+            bridge_progress: 0.0,
+            downloads: Vec::new(),
+            epg_programs: Vec::new(),
+            search_query: String::new(),
+            search_filter_idx: 0,
+            osk_row: 1,
+            osk_col: 0,
             upscaler_idx: 0,
-            fps_cap_idx: 2,
-            vrr_enabled: true,
+            fps_cap_idx: 0,
             anticheat_safe_mode: true,
             power_profile: "balanced",
             volume_pct: 70,
-            brightness_pct: 80,
-            clock_label: read_local_clock(),
+            party_volume_pct: 80,
+            mic_volume_pct: 65,
+            audio_outputs: ["HDMI Audio", "Headset (USB)", "Built-in Speakers"],
+            audio_output_idx: 0,
             toast: None,
             last_cue: None,
             event_tx,
@@ -309,6 +451,76 @@ impl AtriumShellView {
 
     pub(crate) fn set_toast(&mut self, msg: impl Into<String>) {
         self.toast = Some((msg.into(), Instant::now()));
+    }
+
+    pub(crate) fn active_upscaler_label(&self) -> &'static str {
+        match self.upscaler_idx {
+            1 => "FSR 4",
+            2 => "XeSS",
+            _ => "Auto",
+        }
+    }
+
+    pub(crate) fn open_overlay(
+        &mut self,
+        mode: OverlayMode,
+        initial_focus: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        self.router.overlay = mode;
+        self.focus.push_modal(initial_focus);
+        self.last_cue = Some(UiCue::FocusTick);
+        cx.notify();
+    }
+
+    pub(crate) fn close_overlay(&mut self, cx: &mut Context<Self>) {
+        self.router.overlay = OverlayMode::None;
+        let _ = self.focus.pop_modal();
+        self.last_cue = Some(UiCue::BackThud);
+        cx.notify();
+    }
+
+    pub(crate) fn activate_quick_app(&mut self, id: &str, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        match id {
+            "jellyfin" | "moonfin" => {
+                self.router
+                    .navigate(ShellRoute::MediaHub(MediaTab::LiveTv), now);
+                self.focus.reset_to("media:0");
+            }
+            "steam" => {
+                self.router
+                    .navigate(ShellRoute::Store(StoreTab::Steam), now);
+                self.focus.reset_to("store:spotlight");
+            }
+            "epic" => {
+                self.router.navigate(ShellRoute::Store(StoreTab::Epic), now);
+                self.focus.reset_to("store:spotlight");
+            }
+            _ => {}
+        }
+        self.last_cue = Some(UiCue::ConfirmChime);
+        cx.notify();
+    }
+
+    pub(crate) fn create_console_profile(&mut self, provider: &str, cx: &mut Context<Self>) {
+        let pill = match provider {
+            "Atrium ID" => "Atrium ID",
+            "Hydra Account" => "Hydra",
+            "Atrium + Hydra" => "Atrium + Hydra",
+            _ => "Local",
+        };
+        let label = format!("Player {}", self.profiles.len() + 1);
+        self.profiles.push(ConsoleProfile {
+            name: label.clone(),
+            provider_pill: pill,
+            has_pin: pill != "Local",
+        });
+        self.active_profile = label;
+        self.set_toast(format!("Created {pill} profile"));
+        self.router.navigate(ShellRoute::Greeter, Instant::now());
+        self.focus.reset_to("greeter:profile:0");
+        cx.notify();
     }
 
     pub(crate) fn toggle_feature_flag(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -325,8 +537,7 @@ impl AtriumShellView {
                     rt.block_on(async move {
                         if let Some(client) = tvd_client::TvdClient::connect().await {
                             let _ = client.set_features(&flags).await;
-                            let _ =
-                                tx.send(ShellEvent::Toast(format!("Saved {label} to atrium-tvd")));
+                            let _ = tx.send(ShellEvent::Toast(format!("Saved {label}")));
                         }
                     });
                 }
@@ -360,36 +571,70 @@ impl AtriumShellView {
 
     fn handle_direction(&mut self, dir: FocusDirection, cx: &mut Context<Self>) {
         let now = Instant::now();
+        if self.router.overlay == OverlayMode::GlobalSearch {
+            match dir {
+                FocusDirection::Left => self.osk_col = self.osk_col.saturating_sub(1),
+                FocusDirection::Right => self.osk_col = (self.osk_col + 1).min(9),
+                FocusDirection::Up => self.osk_row = self.osk_row.saturating_sub(1),
+                FocusDirection::Down => self.osk_row = (self.osk_row + 1).min(3),
+            }
+            cx.notify();
+            return;
+        }
+        if self.router.overlay == OverlayMode::QuickOverlay {
+            match dir {
+                FocusDirection::Right => self.overlay_dock_idx = (self.overlay_dock_idx + 1) % 6,
+                FocusDirection::Left => {
+                    self.overlay_dock_idx = self.overlay_dock_idx.checked_sub(1).unwrap_or(5);
+                }
+                _ => {}
+            }
+            cx.notify();
+            return;
+        }
+        if self.router.overlay == OverlayMode::ExpandedSidebar {
+            match dir {
+                FocusDirection::Down => self.sidebar_nav_idx = (self.sidebar_nav_idx + 1) % 6,
+                FocusDirection::Up => {
+                    self.sidebar_nav_idx = self.sidebar_nav_idx.checked_sub(1).unwrap_or(5);
+                }
+                _ => {}
+            }
+            cx.notify();
+            return;
+        }
+
         match self.router.current() {
             ShellRoute::Home => {
-                let len = self.active_home_tiles().len();
-                if matches!(dir, FocusDirection::Right) {
-                    self.focused_tile = (self.focused_tile + 1) % len;
-                } else if matches!(dir, FocusDirection::Left) {
-                    self.focused_tile = self.focused_tile.checked_sub(1).unwrap_or(len - 1);
-                } else if matches!(dir, FocusDirection::Up | FocusDirection::Down) {
-                    self.home_section = match self.home_section {
-                        HomeSection::Games => HomeSection::Media,
-                        HomeSection::Media => HomeSection::Games,
-                    };
-                    self.focused_tile = 0;
-                }
-                self.router
-                    .focus_spring
-                    .set_target(self.focused_tile as f32, now);
-            }
-            ShellRoute::Store(tab) => {
-                if tab == StoreTab::Games {
-                    let len = STORE_GAMES.len();
-                    match dir {
-                        FocusDirection::Right => self.store_focus = (self.store_focus + 1) % len,
-                        FocusDirection::Left => {
-                            self.store_focus = self.store_focus.checked_sub(1).unwrap_or(len - 1)
-                        }
-                        FocusDirection::Down => self.store_focus = (self.store_focus + 4) % len,
-                        FocusDirection::Up => self.store_focus = self.store_focus.saturating_sub(4),
+                let order = [
+                    "home:store",
+                    "home:hero",
+                    "home:quick:0",
+                    "home:quick:1",
+                    "home:quick:2",
+                    "home:quick:3",
+                    "home:library",
+                ];
+                let cur = order
+                    .iter()
+                    .position(|id| self.focus.is_focused(id))
+                    .unwrap_or(1);
+                let next = match dir {
+                    FocusDirection::Right => (cur + 1) % order.len(),
+                    FocusDirection::Left => cur.checked_sub(1).unwrap_or(order.len() - 1),
+                    FocusDirection::Down => {
+                        self.hero_index = (self.hero_index + 1) % LIBRARY_ITEMS.len();
+                        cur
                     }
-                }
+                    FocusDirection::Up => {
+                        self.hero_index = self
+                            .hero_index
+                            .checked_sub(1)
+                            .unwrap_or(LIBRARY_ITEMS.len() - 1);
+                        cur
+                    }
+                };
+                self.focus.set(order[next]);
             }
             ShellRoute::Settings(cat) => {
                 let all = SettingsCategory::ALL;
@@ -402,16 +647,58 @@ impl AtriumShellView {
                 };
                 self.router
                     .navigate(ShellRoute::Settings(all[next_idx]), now);
+                self.focus.reset_to(format!("settings:cat:{next_idx}"));
             }
-            ShellRoute::Greeter => match dir {
-                FocusDirection::Right | FocusDirection::Down => {
-                    self.selected_profile_idx = (self.selected_profile_idx + 1) % 4;
+            ShellRoute::Greeter => {
+                let total = self.profiles.len() + 1;
+                match dir {
+                    FocusDirection::Right | FocusDirection::Down => {
+                        self.selected_profile_idx = (self.selected_profile_idx + 1) % total;
+                    }
+                    FocusDirection::Left | FocusDirection::Up => {
+                        self.selected_profile_idx = self
+                            .selected_profile_idx
+                            .checked_sub(1)
+                            .unwrap_or(total - 1);
+                    }
                 }
-                FocusDirection::Left | FocusDirection::Up => {
-                    self.selected_profile_idx =
-                        self.selected_profile_idx.checked_sub(1).unwrap_or(3);
+            }
+            ShellRoute::Library(filter) => match dir {
+                FocusDirection::Right => self.library_focus = (self.library_focus + 1) % 10,
+                FocusDirection::Left => {
+                    self.library_focus = self.library_focus.checked_sub(1).unwrap_or(9);
+                }
+                FocusDirection::Down => {
+                    let all = LibraryFilter::ALL;
+                    let i = all.iter().position(|f| *f == filter).unwrap_or(0);
+                    self.router
+                        .navigate(ShellRoute::Library(all[(i + 1) % all.len()]), now);
+                }
+                FocusDirection::Up => {
+                    let all = LibraryFilter::ALL;
+                    let i = all.iter().position(|f| *f == filter).unwrap_or(0);
+                    self.router.navigate(
+                        ShellRoute::Library(all[i.checked_sub(1).unwrap_or(all.len() - 1)]),
+                        now,
+                    );
                 }
             },
+            ShellRoute::Store(tab) => {
+                if matches!(dir, FocusDirection::Right | FocusDirection::Down) {
+                    self.store_focus = (self.store_focus + 1) % 5;
+                    let fid = if self.store_focus == 0 {
+                        "store:spotlight".to_string()
+                    } else {
+                        format!("store:card:{}", self.store_focus - 1)
+                    };
+                    self.focus.set(fid);
+                } else {
+                    let all = StoreTab::ALL;
+                    let i = all.iter().position(|t| *t == tab).unwrap_or(0);
+                    self.router
+                        .navigate(ShellRoute::Store(all[(i + 1) % all.len()]), now);
+                }
+            }
             _ => {}
         }
         self.last_cue = Some(UiCue::FocusTick);
@@ -420,63 +707,111 @@ impl AtriumShellView {
 
     fn handle_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let now = Instant::now();
-        match ev.keystroke.key.as_str() {
+        let key = ev.keystroke.key.as_str();
+        match key {
             "left" => self.handle_direction(FocusDirection::Left, cx),
             "right" => self.handle_direction(FocusDirection::Right, cx),
             "up" => self.handle_direction(FocusDirection::Up, cx),
             "down" => self.handle_direction(FocusDirection::Down, cx),
-            "tab" => {
-                self.overlay_open = false;
+            "tab" | "]" => {
                 let next = match self.router.current() {
-                    ShellRoute::Home => ShellRoute::Store(StoreTab::Games),
-                    ShellRoute::Store(StoreTab::Games) => ShellRoute::Store(StoreTab::Apps),
-                    ShellRoute::Store(StoreTab::Apps) => ShellRoute::Store(StoreTab::Essentials),
-                    ShellRoute::Store(StoreTab::Essentials) => {
+                    ShellRoute::Store(tab) => {
+                        let all = StoreTab::ALL;
+                        let i = all.iter().position(|t| *t == tab).unwrap_or(0);
+                        ShellRoute::Store(all[(i + 1) % all.len()])
+                    }
+                    ShellRoute::Library(filter) => {
+                        let all = LibraryFilter::ALL;
+                        let i = all.iter().position(|f| *f == filter).unwrap_or(0);
+                        ShellRoute::Library(all[(i + 1) % all.len()])
+                    }
+                    ShellRoute::MediaHub(tab) => {
+                        let all = MediaTab::ALL;
+                        let i = all.iter().position(|t| *t == tab).unwrap_or(0);
+                        ShellRoute::MediaHub(all[(i + 1) % all.len()])
+                    }
+                    ShellRoute::Settings(SettingsCategory::DisplayAndUpscaling) => {
+                        let all = DisplaySubTab::ALL;
+                        let i = all
+                            .iter()
+                            .position(|t| *t == self.display_sub_tab)
+                            .unwrap_or(0);
+                        self.display_sub_tab = all[(i + 1) % all.len()];
                         ShellRoute::Settings(SettingsCategory::DisplayAndUpscaling)
                     }
-                    ShellRoute::Settings(_) => ShellRoute::Home,
+                    ShellRoute::Home => ShellRoute::Store(StoreTab::Featured),
                     _ => ShellRoute::Home,
                 };
                 self.router.navigate(next, now);
-                self.last_cue = Some(UiCue::FocusTick);
                 cx.notify();
             }
             "f12" | "m" => {
-                self.overlay_open = !self.overlay_open;
-                self.last_cue = Some(UiCue::FocusTick);
-                cx.notify();
+                if self.router.overlay == OverlayMode::QuickOverlay {
+                    self.close_overlay(cx);
+                } else {
+                    self.open_overlay(OverlayMode::QuickOverlay, "overlay:dock:1", cx);
+                }
+            }
+            "s" if self.router.overlay == OverlayMode::None => {
+                self.open_overlay(OverlayMode::ExpandedSidebar, "sidebar:nav:2", cx);
+            }
+            "p" if self.router.overlay == OverlayMode::None => {
+                self.open_overlay(OverlayMode::PartyVoiceAndAi, "ai:input", cx);
+            }
+            "y" | "/" if self.router.overlay == OverlayMode::None => {
+                self.open_overlay(OverlayMode::GlobalSearch, "search:input", cx);
             }
             "escape" | "backspace" => {
-                if self.overlay_open {
-                    self.overlay_open = false;
-                    self.last_cue = Some(UiCue::BackThud);
+                if self.router.overlay == OverlayMode::GlobalSearch
+                    && key == "backspace"
+                    && !self.search_query.is_empty()
+                {
+                    self.search_query.pop();
                     cx.notify();
+                } else if self.router.overlay != OverlayMode::None {
+                    self.close_overlay(cx);
                 } else if self.router.back(now) {
+                    self.focus
+                        .reset_to(initial_focus_for(self.router.current(), OverlayMode::None));
                     self.last_cue = Some(UiCue::BackThud);
                     cx.notify();
                 }
             }
             "enter" | "space" => {
-                if self.overlay_open {
-                    self.overlay_open = false;
-                    cx.notify();
+                if self.router.overlay != OverlayMode::None {
+                    self.close_overlay(cx);
                     return;
                 }
                 match self.router.current() {
                     ShellRoute::Home => {
-                        let tiles = self.active_home_tiles();
-                        let tile = tiles[self.focused_tile.min(tiles.len().saturating_sub(1))];
+                        if self.focus.is_focused("home:store") {
+                            self.router
+                                .navigate(ShellRoute::Store(StoreTab::Featured), now);
+                            self.focus.reset_to("store:spotlight");
+                        } else if self.focus.is_focused("home:library") {
+                            self.router
+                                .navigate(ShellRoute::Library(LibraryFilter::All), now);
+                            self.focus.reset_to("library:item:0");
+                        } else {
+                            self.router
+                                .navigate(ShellRoute::GameDetail(self.hero_index), now);
+                            self.focus.reset_to("detail:play");
+                        }
                         self.last_cue = Some(UiCue::ConfirmChime);
-                        self.router.navigate(tile.route, now);
                         cx.notify();
                     }
                     ShellRoute::Greeter | ShellRoute::Onboarding => {
-                        self.last_cue = Some(UiCue::ConfirmChime);
                         self.router.navigate(ShellRoute::Home, now);
+                        self.focus.reset_to("home:hero");
+                        self.last_cue = Some(UiCue::ConfirmChime);
                         cx.notify();
                     }
                     _ => {}
                 }
+            }
+            ch if self.router.overlay == OverlayMode::GlobalSearch && ch.len() == 1 => {
+                self.search_query.push_str(&ch.to_ascii_uppercase());
+                cx.notify();
             }
             _ => {}
         }
@@ -484,14 +819,28 @@ impl AtriumShellView {
 }
 
 impl Render for AtriumShellView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let vp = window.viewport_size();
+        let vw: f32 = vp.width.into();
+        let vh: f32 = vp.height.into();
+        if vh > 100.0 && vw > 100.0 {
+            self.viewport_h = vh.min(vw * 9.0 / 16.0);
+        }
+        let s = theme::Scale::from_viewport_height(self.viewport_h);
+
         let route = self.router.current();
         let base_view = match route {
             ShellRoute::Greeter => self.render_greeter(cx).into_any_element(),
+            ShellRoute::CreateProfile => self.render_create_profile(cx).into_any_element(),
             ShellRoute::Onboarding => self.render_onboarding(cx).into_any_element(),
             ShellRoute::Home | ShellRoute::Overlay => self.render_home(cx).into_any_element(),
+            ShellRoute::GameDetail(idx) => self.render_game_detail(idx, cx).into_any_element(),
             ShellRoute::Store(tab) => self.render_store(tab, cx).into_any_element(),
+            ShellRoute::Library(filter) => self.render_library(filter, cx).into_any_element(),
             ShellRoute::Settings(cat) => self.render_settings(cat, cx).into_any_element(),
+            ShellRoute::EacMode => self.render_eac_mode(cx).into_any_element(),
+            ShellRoute::Downloads => self.render_downloads(cx).into_any_element(),
+            ShellRoute::MediaHub(tab) => self.render_media_hub(tab, cx).into_any_element(),
         };
 
         let mut root = div()
@@ -500,35 +849,45 @@ impl Render for AtriumShellView {
             .on_key_down(cx.listener(Self::handle_key_down))
             .font_family(theme::FONT_FAMILY)
             .size_full()
-            .bg(rgb(theme::BG_VOID))
+            .bg(rgb(theme::BG_BASE))
             .child(base_view);
 
-        if self.overlay_open {
-            root = root.child(self.render_floating_overlay(cx));
+        match self.router.overlay {
+            OverlayMode::QuickOverlay => root = root.child(self.render_quick_overlay(cx)),
+            OverlayMode::ExpandedSidebar => root = root.child(self.render_expanded_sidebar(cx)),
+            OverlayMode::PartyVoiceAndAi => root = root.child(self.render_party_and_ai(cx)),
+            OverlayMode::BridgeModal => root = root.child(self.render_bridge_modal(cx)),
+            OverlayMode::GlobalSearch => root = root.child(self.render_global_search(cx)),
+            OverlayMode::None => {}
         }
 
         if let Some((msg, _)) = &self.toast {
             root = root.child(
                 div()
                     .absolute()
-                    .top(px(86.0))
-                    .right(px(56.0))
-                    .px(px(18.0))
-                    .py(px(10.0))
-                    .rounded(px(999.0))
-                    .bg(theme::glass_fill(0xe8))
+                    .top(s.px(82.0))
+                    .right(s.margin_x())
+                    .px(s.px(18.0))
+                    .py(s.px(10.0))
+                    .rounded(s.r_pill())
+                    .bg(theme::surface_chrome(self.opaque_glass))
                     .border_1()
-                    .border_color(theme::white_alpha(0x28))
+                    .border_color(theme::border_sheen())
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(8.0))
-                    .child(div().size(px(7.0)).rounded(px(999.0)).bg(rgb(ACCENT_CYAN)))
+                    .gap(s.px(8.0))
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .size(s.px(6.0))
+                            .rounded(s.r_pill())
+                            .bg(theme::text_primary()),
+                    )
+                    .child(
+                        div()
+                            .text_size(s.px(13.0))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(TEXT_PRIMARY))
+                            .text_color(theme::text_primary())
                             .child(msg.clone()),
                     ),
             );
@@ -540,7 +899,7 @@ impl Render for AtriumShellView {
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    let (initial, overlay_open) = parse_route(&cli);
+    let (initial, initial_overlay) = parse_route(&cli);
 
     if cli.smoke_test {
         let identity = greetd::generate_atrium_identity();
@@ -561,10 +920,11 @@ fn main() -> anyhow::Result<()> {
         let tick_samples = UiCue::FocusTick.synthesize_pcm(48_000).len();
         let wizard = onboarding::OnboardingWizard::new();
         let tvd_features = tvd_client::parse_features_or_default("{}");
+        let tel = telemetry::sample_telemetry();
         let summary = serde_json::json!({
             "ok": true,
             "initial_route": format!("{initial:?}"),
-            "overlay_open": overlay_open,
+            "initial_overlay": format!("{initial_overlay:?}"),
             "reduced_motion": cli.reduced_motion,
             "atrium_id_iroh_len": identity.iroh_endpoint_id_hex.len(),
             "tv_ready_shelf_count": shelf.len(),
@@ -572,6 +932,9 @@ fn main() -> anyhow::Result<()> {
             "default_storefronts": tvd_features.storefronts,
             "eac_wizard_sample": eac_step,
             "focus_tick_pcm_samples_48khz": tick_samples,
+            "telemetry_temp_c": tel.temp_celsius,
+            "telemetry_controllers": tel.controller_count,
+            "telemetry_free_gb": tel.storage_free_gb,
         });
         println!("{}", serde_json::to_string_pretty(&summary)?);
         return Ok(());
@@ -579,11 +942,12 @@ fn main() -> anyhow::Result<()> {
 
     let app = gpui_platform::application().with_assets(assets::AtriumAssets);
     let reduced = cli.reduced_motion;
-    let media = cli.media;
     let initial_tile = cli.tile;
+    let win_w = cli.width;
+    let win_h = cli.height;
     app.run(move |cx: &mut App| {
         assets::register_fonts(cx);
-        let bounds = Bounds::centered(None, size(px(1280.0), px(720.0)), cx);
+        let bounds = Bounds::centered(None, size(px(win_w), px(win_h)), cx);
         let _ = cx.open_window(
             WindowOptions {
                 titlebar: None,
@@ -595,9 +959,9 @@ fn main() -> anyhow::Result<()> {
                 cx.new(|cx| {
                     let view = AtriumShellView::new(
                         initial,
-                        overlay_open,
-                        media,
+                        initial_overlay,
                         initial_tile,
+                        win_h,
                         reduced,
                         cx,
                     );

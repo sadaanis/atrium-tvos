@@ -1,968 +1,946 @@
-//! PlayStation-grade two-column console Settings wired live to `atrium-tvd`.
+//! Screen 5 — Settings (Match Reference 5).
+//!
+//! 2-column Smoked Liquid-Glass layout:
+//! - Header: Home & Store icons | `SETTINGS` left; `[Y] Search Settings` pill + gear right.
+//! - Left rail (~22%): 8 stacked floating rounded category pills.
+//! - Right pane: `[LB]` sub-tabs `[RB]`, 3 equal-width wireframe preview cards (`Auto`, `FSR 4`,
+//!   `XeSS` dynamically reflecting `gpu_info`), and wide `68px` full-row setting bars below.
 
 use std::time::Instant;
 
-use atrium_shell::audio_haptics::UiCue;
-use atrium_shell::eac_wizard::{self, EacWizardStep};
-use atrium_shell::router::{SettingsCategory, ShellRoute};
-use gpui::{
-    Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled, div,
-    px, rgb, rgba,
-};
+use atrium_shell::router::{DisplaySubTab, OverlayMode, SettingsCategory, ShellRoute, StoreTab};
+use gpui::{Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div};
 
-use super::theme::{
-    self, ACCENT_CYAN, BG_VOID, STATUS_OK, STATUS_WARN, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-    WhenExt,
-};
+use super::components::{self, GlassVariant};
+use super::theme::{self, Scale, WhenExt};
 use crate::AtriumShellView;
-
-pub const UPSCALER_OPTIONS: &[&str] = &["Auto", "DLSS", "FSR 4", "XeSS", "ANR"];
-pub const FPS_OPTIONS: &[&str] = &["30 Hz", "40 Hz", "60 Hz", "90 Hz", "120 Hz"];
-pub const POWER_OPTIONS: &[(&str, &str)] = &[
-    ("powersave", "Silent"),
-    ("balanced", "Balanced"),
-    ("performance", "Performance"),
-];
 
 impl AtriumShellView {
     pub(crate) fn render_settings(
-        &self,
-        cat: SettingsCategory,
+        &mut self,
+        category: SettingsCategory,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let sidebar_items: Vec<_> = SettingsCategory::ALL
-            .into_iter()
-            .map(|c| {
-                let active = c == cat;
-                div()
-                    .w_full()
-                    .px(px(16.0))
-                    .py(px(13.0))
-                    .rounded(px(14.0))
-                    .bg(if active {
-                        theme::white_alpha(0x1f)
-                    } else {
-                        rgba(0x00000000)
-                    })
-                    .when(active, |d| {
-                        d.border_1().border_color(theme::white_alpha(0x28))
-                    })
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(12.0))
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            this.router
-                                .navigate(ShellRoute::Settings(c), Instant::now());
-                            this.last_cue = Some(UiCue::FocusTick);
-                            cx.notify();
-                        }),
-                    )
-                    .child(theme::icon_svg(
-                        c.icon_name(),
-                        18.0,
-                        if active { TEXT_PRIMARY } else { TEXT_MUTED },
-                    ))
-                    .child(
-                        div()
-                            .text_size(px(15.0))
-                            .font_weight(if active {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::MEDIUM
-                            })
-                            .text_color(rgb(if active { TEXT_PRIMARY } else { TEXT_SECONDARY }))
-                            .child(c.label()),
-                    )
-            })
-            .collect();
-
-        let panel_body = match cat {
-            SettingsCategory::DisplayAndUpscaling => {
-                self.render_display_settings(cx).into_any_element()
-            }
-            SettingsCategory::AudioAndControllers => {
-                self.render_audio_settings(cx).into_any_element()
-            }
-            SettingsCategory::LibraryAndSources => {
-                self.render_library_settings().into_any_element()
-            }
-            SettingsCategory::EacLinuxV2 => self.render_eac_settings().into_any_element(),
-            SettingsCategory::ExtensionsAndModes => {
-                self.render_extensions_settings(cx).into_any_element()
-            }
-            SettingsCategory::ProfilesAndPin => {
-                self.render_profiles_settings(cx).into_any_element()
-            }
-        };
+        let s = Scale::from_viewport_height(self.viewport_h);
+        let opaque = self.opaque_glass;
 
         div()
             .relative()
             .size_full()
+            .flex()
+            .flex_col()
+            .justify_between()
             .overflow_hidden()
-            .bg(rgb(BG_VOID))
-            .child(theme::cover_img("backdrops/hero-glass.webp"))
-            .child(theme::page_scrim())
+            .child(theme::ambient_backdrop(
+                Some("backdrops/hero-glass.webp"),
+                22.0,
+                true,
+                opaque,
+            ))
+            // Header
             .child(
                 div()
                     .relative()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .child(self.render_top_bar(cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .px(px(56.0))
-                            .pt(px(12.0))
-                            .pb(px(30.0))
-                            .flex()
-                            .flex_row()
-                            .gap(px(28.0))
-                            // Left frosted category sidebar
-                            .child(
-                                div()
-                                    .w(px(296.0))
-                                    .p(px(16.0))
-                                    .rounded(px(22.0))
-                                    .bg(theme::glass_fill(0xbd))
-                                    .border_1()
-                                    .border_color(theme::white_alpha(0x16))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(6.0))
-                                    .child(
-                                        div()
-                                            .px(px(14.0))
-                                            .pt(px(6.0))
-                                            .pb(px(12.0))
-                                            .text_size(px(24.0))
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(rgb(TEXT_PRIMARY))
-                                            .child("Settings"),
-                                    )
-                                    .children(sidebar_items),
-                            )
-                            // Right content panel
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .p(px(32.0))
-                                    .rounded(px(22.0))
-                                    .bg(theme::glass_fill(0xc4))
-                                    .border_1()
-                                    .border_color(theme::white_alpha(0x16))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(20.0))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(4.0))
-                                            .pb(px(12.0))
-                                            .border_b_1()
-                                            .border_color(theme::white_alpha(0x14))
-                                            .child(
-                                                div()
-                                                    .text_size(px(28.0))
-                                                    .font_weight(FontWeight::BOLD)
-                                                    .text_color(rgb(TEXT_PRIMARY))
-                                                    .child(cat.label()),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(14.0))
-                                                    .text_color(rgb(TEXT_SECONDARY))
-                                                    .child(cat.subtitle()),
-                                            ),
-                                    )
-                                    .child(panel_body),
-                            ),
-                    ),
-            )
-    }
-
-    fn render_display_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let gpu_card = match &self.gpu_info {
-            Some(gpu) => div()
-                .p(px(18.0))
-                .rounded(px(16.0))
-                .bg(theme::white_alpha(0x0f))
-                .border_1()
-                .border_color(theme::white_alpha(0x18))
-                .flex()
-                .flex_row()
-                .justify_between()
-                .items_center()
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(14.0))
-                        .child(
-                            div()
-                                .size(px(44.0))
-                                .rounded(px(12.0))
-                                .bg(rgba(0x38bdf824))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(theme::icon_svg("cpu", 22.0, ACCENT_CYAN)),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .child(
-                                    div()
-                                        .text_size(px(16.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(TEXT_PRIMARY))
-                                        .child(format!(
-                                            "{:?} GPU  ·  {}:{}",
-                                            gpu.vendor, gpu.vendor_id, gpu.device_id
-                                        )),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(13.0))
-                                        .text_color(rgb(TEXT_SECONDARY))
-                                        .child(format!(
-                                            "Driver: {}  ·  VA-API / HW Encode ready",
-                                            gpu.recommended_driver_pkg
-                                        )),
-                                ),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap(px(6.0))
-                        .when(gpu.supports_dlss, |d| {
-                            d.child(theme::meta_badge("DLSS", true))
-                        })
-                        .when(gpu.supports_fsr4, |d| {
-                            d.child(theme::meta_badge("FSR 4", true))
-                        })
-                        .when(gpu.supports_xess, |d| {
-                            d.child(theme::meta_badge("XeSS", true))
-                        })
-                        .when(gpu.supports_vrs_2x2, |d| {
-                            d.child(theme::meta_badge("VRS 2x2", false))
-                        }),
-                ),
-            None => div()
-                .p(px(18.0))
-                .rounded(px(16.0))
-                .bg(theme::white_alpha(0x0f))
-                .border_1()
-                .border_color(theme::white_alpha(0x16))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(12.0))
-                .child(theme::icon_svg("cpu", 20.0, TEXT_MUTED))
-                .child(
-                    div()
-                        .text_size(px(14.0))
-                        .text_color(rgb(TEXT_SECONDARY))
-                        .child("Start atrium-tvd to inspect live GPU capabilities via D-Bus."),
-                ),
-        };
-
-        let upscaler_row =
-            setting_row(
-                "Spatial & Temporal Upscaler",
-                "Automatically matches GPU vendor; falls back safely for anti-cheat titles.",
-                div().flex().flex_row().gap(px(6.0)).children(
-                    UPSCALER_OPTIONS.iter().enumerate().map(|(i, label)| {
-                        let active = self.upscaler_idx == i;
-                        div()
-                            .px(px(13.0))
-                            .py(px(7.0))
-                            .rounded(px(999.0))
-                            .bg(if active {
-                                rgb(TEXT_PRIMARY)
-                            } else {
-                                theme::white_alpha(0x14)
-                            })
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(if active { BG_VOID } else { TEXT_PRIMARY }))
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.upscaler_idx = i;
-                                    this.last_cue = Some(UiCue::FocusTick);
-                                    this.set_toast(format!("Upscaler set to {label}"));
-                                    cx.notify();
-                                }),
-                            )
-                            .child(*label)
-                    }),
-                ),
-            );
-
-        let fps_row = setting_row(
-            "Display Refresh Target",
-            "Sets Wayland compositor frame-pacer budget and Gamescope cap.",
-            div()
-                .flex()
-                .flex_row()
-                .gap(px(6.0))
-                .children(FPS_OPTIONS.iter().enumerate().map(|(i, label)| {
-                    let active = self.fps_cap_idx == i;
-                    div()
-                        .px(px(12.0))
-                        .py(px(7.0))
-                        .rounded(px(999.0))
-                        .bg(if active {
-                            rgb(TEXT_PRIMARY)
-                        } else {
-                            theme::white_alpha(0x14)
-                        })
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(if active { BG_VOID } else { TEXT_PRIMARY }))
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                this.fps_cap_idx = i;
-                                this.last_cue = Some(UiCue::FocusTick);
-                                this.set_toast(format!("Target refresh set to {label}"));
-                                cx.notify();
-                            }),
-                        )
-                        .child(*label)
-                })),
-        );
-
-        let power_row = setting_row(
-            "Console Power Profile",
-            "Applied live via org.atrium.System.SetPowerProfile.",
-            div()
-                .flex()
-                .flex_row()
-                .gap(px(6.0))
-                .children(POWER_OPTIONS.iter().map(|(key, label)| {
-                    let active = self.power_profile == *key;
-                    let key_str = *key;
-                    div()
-                        .px(px(13.0))
-                        .py(px(7.0))
-                        .rounded(px(999.0))
-                        .bg(if active {
-                            rgb(ACCENT_CYAN)
-                        } else {
-                            theme::white_alpha(0x14)
-                        })
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(if active { BG_VOID } else { TEXT_PRIMARY }))
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                this.set_power_profile(key_str, cx);
-                            }),
-                        )
-                        .child(*label)
-                })),
-        );
-
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(14.0))
-            .child(gpu_card)
-            .child(upscaler_row)
-            .child(fps_row)
-            .child(power_row)
-            .child(clickable_toggle_row(
-                "Variable Refresh Rate (VRR)",
-                "Matches panel refresh directly to game frame output.",
-                self.vrr_enabled,
-                cx,
-                |this| {
-                    this.vrr_enabled = !this.vrr_enabled;
-                    let state = if this.vrr_enabled { "on" } else { "off" };
-                    this.set_toast(format!("VRR turned {state}"));
-                },
-            ))
-            .child(clickable_toggle_row(
-                "Anti-Cheat Safe Mode",
-                "Disables DLL injection and upscaler hooks for protected online games.",
-                self.anticheat_safe_mode,
-                cx,
-                |this| {
-                    this.anticheat_safe_mode = !this.anticheat_safe_mode;
-                    let state = if this.anticheat_safe_mode {
-                        "on"
-                    } else {
-                        "off"
-                    };
-                    this.set_toast(format!("Anti-Cheat Safe Mode {state}"));
-                },
-            ))
-    }
-
-    fn render_audio_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(14.0))
-            .child(setting_row(
-                "Master Volume (PipeWire)",
-                "Controls living-room HDMI / optical / headset output.",
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(stepper_button("-", cx, |this| {
-                        this.volume_pct = this.volume_pct.saturating_sub(5);
-                    }))
-                    .child(
-                        div()
-                            .w(px(56.0))
-                            .text_size(px(15.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .child(format!("{}%", self.volume_pct)),
-                    )
-                    .child(stepper_button("+", cx, |this| {
-                        this.volume_pct = (this.volume_pct + 5).min(100);
-                    })),
-            ))
-            .child(setting_row(
-                "Display Brightness",
-                "Adjusts DDC/CI TV backlight or internal eDP panel brightness.",
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(stepper_button("-", cx, |this| {
-                        this.brightness_pct = this.brightness_pct.saturating_sub(5);
-                    }))
-                    .child(
-                        div()
-                            .w(px(56.0))
-                            .text_size(px(15.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .child(format!("{}%", self.brightness_pct)),
-                    )
-                    .child(stepper_button("+", cx, |this| {
-                        this.brightness_pct = (this.brightness_pct + 5).min(100);
-                    })),
-            ))
-            .child(clickable_toggle_row(
-                "Wake-on-Controller (BlueZ)",
-                "Keeps paired DualSense / Xbox / Switch controllers armed for console wake.",
-                true,
-                cx,
-                |this| this.set_toast("Wake-on-Controller udev rule active (90-atrium-wakeup)"),
-            ))
-            .child(clickable_toggle_row(
-                "HDMI-CEC & Smart TV Control",
-                "Supports Samsung Tizen, LG webOS, Roku ECP, Sony Bravia, and DDC/CI.",
-                true,
-                cx,
-                |this| this.set_toast("atrium-tv-control backend ready"),
-            ))
-    }
-
-    fn render_library_settings(&self) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(14.0))
-            .child(info_row(
-                "Shared Game Library",
-                "/var/lib/atrium/games  (setgid gamers, Btrfs zstd:1)",
-                "Active",
-                true,
-            ))
-            .child(info_row(
-                "Hydra Neo Core",
-                "Pinned v5.0.4 native GPUI CE Big Picture engine",
-                "Zero Electron",
-                true,
-            ))
-            .child(info_row(
-                "Steam & Epic Integration",
-                "Games launch via Steam/Proton or sandboxed Epic WebKitGTK checkout",
-                "Ready",
-                true,
-            ))
-            .child(info_row(
-                "Media Slice Isolation",
-                "Jellyfin + Legal IPTV restricted inside atrium-media.slice",
-                "Protected",
-                true,
-            ))
-    }
-
-    fn render_eac_settings(&self) -> impl IntoElement {
-        let diag = self.eac_diag.as_ref();
-        let (banner_title, banner_sub, badge, ok, checklist, tpm, iommu, sb) = match diag {
-            Some(d) => {
-                let step = eac_wizard::evaluate_eac_wizard(d, Some("fortnite"));
-                match step {
-                    EacWizardStep::Ready => (
-                        "System Ready for EAC Linux v2".to_string(),
-                        "All firmware checks passed and signed kernel attestation is ready."
-                            .to_string(),
-                        "READY",
-                        true,
-                        Vec::new(),
-                        d.tpm2_present,
-                        d.iommu_active,
-                        d.secure_boot_enabled,
-                    ),
-                    EacWizardStep::NeedsBiosSetup {
-                        checklist,
-                        reboot_cmd,
-                    } => (
-                        "Firmware Prerequisites Needed".to_string(),
-                        format!(
-                            "Complete the steps below in UEFI/BIOS (reboot command: {reboot_cmd})."
-                        ),
-                        "BIOS SETUP",
-                        false,
-                        checklist,
-                        d.tpm2_present,
-                        d.iommu_active,
-                        d.secure_boot_enabled,
-                    ),
-                    EacWizardStep::NeedsProvisioning { command, .. } => (
-                        "Signed Kernel Setup Required".to_string(),
-                        format!("Hardware is ready. Run '{command}' to enroll CachyOS EAC keys."),
-                        "SETUP",
-                        false,
-                        Vec::new(),
-                        d.tpm2_present,
-                        d.iommu_active,
-                        d.secure_boot_enabled,
-                    ),
-                    EacWizardStep::PromptBootNext {
-                        message, command, ..
-                    } => (
-                        "EACv2 BootNext Switch Available".to_string(),
-                        format!("{message}  ({command})"),
-                        "BOOTNEXT",
-                        true,
-                        Vec::new(),
-                        d.tpm2_present,
-                        d.iommu_active,
-                        d.secure_boot_enabled,
-                    ),
-                }
-            }
-            None => (
-                "Guided Firmware Pre-Check".to_string(),
-                "Start atrium-tvd to evaluate TPM 2.0, IOMMU, and Secure Boot status.".to_string(),
-                "PENDING",
-                false,
-                Vec::new(),
-                false,
-                false,
-                false,
-            ),
-        };
-
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(14.0))
-            .child(
-                div()
-                    .p(px(18.0))
-                    .rounded(px(16.0))
-                    .bg(if ok {
-                        rgba(0x34d3991a)
-                    } else {
-                        rgba(0xfbbf241a)
-                    })
-                    .border_1()
-                    .border_color(if ok {
-                        rgba(0x34d39955)
-                    } else {
-                        rgba(0xfbbf2455)
-                    })
+                    .w_full()
+                    .px(s.margin_x())
+                    .pt(s.margin_top())
                     .flex()
                     .flex_row()
                     .justify_between()
                     .items_center()
-                    .gap(px(16.0))
+                    .flex_none()
                     .child(
                         div()
-                            .min_w_0()
-                            .flex_1()
                             .flex()
-                            .flex_col()
-                            .gap(px(4.0))
+                            .flex_row()
+                            .items_center()
+                            .gap(s.px(18.0))
                             .child(
                                 div()
-                                    .text_size(px(16.0))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb(TEXT_PRIMARY))
-                                    .child(banner_title),
+                                    .p(s.px(4.0))
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(|v, _, _, cx| {
+                                            v.router.navigate(ShellRoute::Home, Instant::now());
+                                            v.focus.reset_to("home:hero");
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(theme::icon_svg("home", s.px(22.0), false)),
                             )
                             .child(
                                 div()
-                                    .text_size(px(13.0))
-                                    .text_color(rgb(TEXT_SECONDARY))
-                                    .child(banner_sub),
-                            ),
+                                    .p(s.px(4.0))
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(|v, _, _, cx| {
+                                            v.router.navigate(
+                                                ShellRoute::Store(StoreTab::Featured),
+                                                Instant::now(),
+                                            );
+                                            v.focus.reset_to("store:spotlight");
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(theme::icon_svg("store", s.px(22.0), false)),
+                            )
+                            .child(div().w(s.px(1.0)).h(s.px(22.0)).bg(theme::border_sheen()))
+                            .child(s.title_page(div()).child("SETTINGS")),
                     )
-                    .child(div().flex_none().child(theme::meta_badge(badge, ok))),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(s.px(18.0))
+                            .child(
+                                components::glass_surface(GlassVariant::Pill, s, opaque)
+                                    .px(s.px(16.0))
+                                    .py(s.px(8.0))
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(s.px(10.0))
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(|v, _, _, cx| {
+                                            v.open_overlay(
+                                                OverlayMode::GlobalSearch,
+                                                "search:input",
+                                                cx,
+                                            );
+                                        }),
+                                    )
+                                    .child(components::controller_badge("Y", s))
+                                    .child(
+                                        s.caption_meta(div())
+                                            .text_color(theme::text_secondary())
+                                            .child("Search Settings"),
+                                    )
+                                    .child(theme::icon_svg("search", s.px(16.0), false)),
+                            )
+                            .child(theme::icon_svg("settings", s.px(22.0), true)),
+                    ),
             )
-            .when(!checklist.is_empty(), |d| {
-                d.child(
-                    div()
-                        .p(px(16.0))
-                        .rounded(px(14.0))
-                        .bg(theme::white_alpha(0x0c))
-                        .border_1()
-                        .border_color(theme::white_alpha(0x14))
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.0))
-                        .children(checklist.into_iter().map(|item| {
-                            div()
-                                .text_size(px(13.0))
-                                .text_color(rgb(TEXT_PRIMARY))
-                                .child(item)
-                        })),
-                )
-            })
-            .child(info_row(
-                "TPM 2.0 Hardware Module",
-                "Required for signed kernel attestation",
-                if tpm { "Detected" } else { "Missing" },
-                tpm,
-            ))
-            .child(info_row(
-                "IOMMU / VT-d / AMD-Vi",
-                "Enables both EACv2 verification and Windows VFIO passthrough",
-                if iommu { "Active" } else { "Disabled" },
-                iommu,
-            ))
-            .child(info_row(
-                "Secure Boot & BootNext",
-                "Automatically boots the signed CachyOS kernel when required",
-                if sb { "Enabled" } else { "Disabled" },
-                sb,
+            // 2-Column Body
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .flex_1()
+                    .px(s.margin_x())
+                    .py(s.px(24.0))
+                    .flex()
+                    .flex_row()
+                    .gap(s.gutter_lg())
+                    // Left Category Rail (~22%)
+                    .child(
+                        div()
+                            .w(s.px(264.0))
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .gap(s.px(10.0))
+                            .children(SettingsCategory::ALL.into_iter().enumerate().map(
+                                |(idx, cat)| {
+                                    let active = cat == category;
+                                    let fid = format!("settings:cat:{idx}");
+                                    let focused = active || self.focus.is_focused(&fid);
+                                    components::apply_focus_border(
+                                        components::glass_surface(GlassVariant::Card, s, opaque)
+                                            .w_full()
+                                            .h(s.px(54.0))
+                                            .px(s.px(18.0))
+                                            .when(active, |d| d.bg(theme::surface_elevated(opaque)))
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(s.px(12.0))
+                                            .cursor_pointer()
+                                            .on_mouse_down(
+                                                gpui::MouseButton::Left,
+                                                cx.listener(move |v, _, _, cx| {
+                                                    v.router.navigate(
+                                                        ShellRoute::Settings(cat),
+                                                        Instant::now(),
+                                                    );
+                                                    v.focus.reset_to(format!("settings:cat:{idx}"));
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .child(theme::icon_svg(
+                                                cat.icon_name(),
+                                                s.px(19.0),
+                                                active,
+                                            ))
+                                            .child(
+                                                div()
+                                                    .text_size(s.px(15.0))
+                                                    .font_weight(if active {
+                                                        FontWeight::SEMIBOLD
+                                                    } else {
+                                                        FontWeight::MEDIUM
+                                                    })
+                                                    .text_color(if active {
+                                                        theme::text_primary()
+                                                    } else {
+                                                        theme::text_secondary()
+                                                    })
+                                                    .child(cat.label()),
+                                            ),
+                                        focused,
+                                    )
+                                },
+                            )),
+                    )
+                    // Right Content Pane
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .gap(s.px(18.0))
+                            .child(match category {
+                                SettingsCategory::DisplayAndUpscaling => self
+                                    .render_settings_display(s, opaque, cx)
+                                    .into_any_element(),
+                                SettingsCategory::AudioAndTvControl => {
+                                    self.render_settings_audio(s, opaque, cx).into_any_element()
+                                }
+                                SettingsCategory::Controllers => self
+                                    .render_settings_controllers(s, opaque, cx)
+                                    .into_any_element(),
+                                SettingsCategory::Accounts => self
+                                    .render_settings_accounts(s, opaque, cx)
+                                    .into_any_element(),
+                                SettingsCategory::MediaHub => {
+                                    self.render_settings_media(s, opaque, cx).into_any_element()
+                                }
+                                SettingsCategory::AntiCheat => self
+                                    .render_settings_anticheat(s, opaque, cx)
+                                    .into_any_element(),
+                                SettingsCategory::CouchAi => {
+                                    self.render_settings_ai(s, opaque, cx).into_any_element()
+                                }
+                                SettingsCategory::System => self
+                                    .render_settings_system(s, opaque, cx)
+                                    .into_any_element(),
+                            }),
+                    ),
+            )
+            .child(components::bottom_telemetry_bar(
+                &self.telemetry,
+                &[
+                    ("A", "Select"),
+                    ("B", "Back"),
+                    ("X", "Reset"),
+                    ("Y", "Search"),
+                ],
+                s,
+                opaque,
             ))
     }
 
-    fn render_extensions_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let flags = &self.wizard.flags;
-        let items = [
+    fn render_settings_display(
+        &self,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let gpu_vendor = self
+            .gpu_info
+            .as_ref()
+            .map(|g| format!("{:?}", g.vendor))
+            .unwrap_or_else(|| "Auto-Detected".to_string());
+        let fps_labels = ["60 Hz", "90 Hz", "120 Hz", "144 Hz"];
+        let refresh = fps_labels[self.fps_cap_idx.min(fps_labels.len() - 1)];
+
+        let cards = [
             (
-                "storefronts",
-                "Storefronts (Steam + Epic)",
-                "Warm client & sandboxed checkout",
-                flags.storefronts,
+                "Auto",
+                "Dynamically balances image quality and performance based on GPU load.",
+                "diagrams/wireframe-auto.svg",
             ),
             (
-                "auto_upscaling",
-                "Auto Upscaling & Safe Mode",
-                "GPU-aware DLSS / FSR 4 / XeSS",
-                flags.auto_upscaling,
+                "FSR 4",
+                "Temporal upscaling with crisp motion stability and edge recovery.",
+                "diagrams/wireframe-fsr4.svg",
             ),
             (
-                "aio_media_hub",
-                "AIO Media Hub (Jellyfin + Moonfin)",
-                "Hardware transcoding & legal IPTV",
-                flags.aio_media_hub,
-            ),
-            (
-                "couch_ai",
-                "Couch AI (Hermes + Bonsai 2)",
-                "Local assistant, unloads VRAM on game launch",
-                flags.couch_ai,
-            ),
-            (
-                "holyarrs",
-                "HolyArrs Automation",
-                "Rootless Podman bound to 127.0.0.1:6262",
-                flags.holyarrs,
-            ),
-            (
-                "desktop_mode",
-                "Desktop Mode (Hyprland)",
-                "One-shot greetd switch to desktop",
-                flags.desktop_mode,
-            ),
-            (
-                "windows_mode",
-                "Windows Mode (4K DRM VFIO)",
-                "Isolated Win11 VM with Atrium .exe shell",
-                flags.windows_mode,
+                "XeSS",
+                "Hardware-accelerated super sampling with sharp fine detail.",
+                "diagrams/wireframe-xess.svg",
             ),
         ];
 
         div()
             .flex()
             .flex_col()
-            .gap(px(10.0))
-            .children(items.into_iter().map(|(id, title, desc, enabled)| {
+            .gap(s.px(18.0))
+            // [LB] sub-tabs [RB]
+            .child(
                 div()
-                    .px(px(18.0))
-                    .py(px(13.0))
-                    .rounded(px(14.0))
-                    .bg(theme::white_alpha(0x0c))
-                    .border_1()
-                    .border_color(theme::white_alpha(0x14))
                     .flex()
                     .flex_row()
-                    .justify_between()
                     .items_center()
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            this.toggle_feature_flag(id, cx);
+                    .gap(s.px(10.0))
+                    .child(components::controller_badge("LB", s))
+                    .children(DisplaySubTab::ALL.into_iter().map(|tab| {
+                        let active = tab == self.display_sub_tab;
+                        components::apply_focus_border(
+                            components::glass_surface(GlassVariant::Pill, s, opaque)
+                                .px(s.px(20.0))
+                                .py(s.px(8.0))
+                                .when(active, |d| d.bg(theme::surface_elevated(opaque)))
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(move |v, _, _, cx| {
+                                        v.display_sub_tab = tab;
+                                        cx.notify();
+                                    }),
+                                )
+                                .text_size(s.px(14.0))
+                                .font_weight(if active {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(if active {
+                                    theme::text_primary()
+                                } else {
+                                    theme::text_secondary()
+                                })
+                                .child(tab.label()),
+                            active,
+                        )
+                    }))
+                    .child(components::controller_badge("RB", s)),
+            )
+            // 3 Wireframe Preview Cards
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_row()
+                    .gap(s.gutter_sm())
+                    .children(cards.into_iter().enumerate().map(
+                        |(idx, (title, desc, diagram))| {
+                            let selected = self.upscaler_idx == idx;
+                            components::apply_focus_border(
+                                components::glass_surface(GlassVariant::Card, s, opaque)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h(s.px(244.0))
+                                    .overflow_hidden()
+                                    .flex()
+                                    .flex_col()
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(move |v, _, _, cx| {
+                                            v.upscaler_idx = idx;
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .h(s.px(144.0))
+                                            .overflow_hidden()
+                                            .bg(theme::surface_inset())
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(theme::diagram_svg(
+                                                diagram,
+                                                s.px(190.0),
+                                                s.px(108.0),
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .p(s.px(16.0))
+                                            .flex()
+                                            .flex_col()
+                                            .gap(s.px(6.0))
+                                            .child(s.title_card(div()).child(title))
+                                            .child(
+                                                div()
+                                                    .text_size(s.px(13.0))
+                                                    .line_height(s.px(18.0))
+                                                    .text_color(theme::text_secondary())
+                                                    .child(desc),
+                                            ),
+                                    ),
+                                selected,
+                            )
+                        },
+                    )),
+            )
+            // Wide 68px Setting Rows
+            .child(self.setting_toggle_row(
+                "shield",
+                "Anti-Cheat Safe Mode",
+                Some(&format!("Active GPU profile: {gpu_vendor}")),
+                self.anticheat_safe_mode,
+                s,
+                opaque,
+                cx,
+                |v, cx| {
+                    v.anticheat_safe_mode = !v.anticheat_safe_mode;
+                    cx.notify();
+                },
+            ))
+            .child(self.setting_value_row(
+                "refresh",
+                "Refresh Rate",
+                refresh,
+                s,
+                opaque,
+                cx,
+                |v, cx| {
+                    v.fps_cap_idx = (v.fps_cap_idx + 1) % 4;
+                    cx.notify();
+                },
+            ))
+            .child(self.setting_toggle_row(
+                "motion",
+                "Reduced Motion",
+                None,
+                self.router.policy.reduced_motion,
+                s,
+                opaque,
+                cx,
+                |v, cx| {
+                    v.router.policy.reduced_motion = !v.router.policy.reduced_motion;
+                    v.wizard.flags.reduced_motion = v.router.policy.reduced_motion;
+                    cx.notify();
+                },
+            ))
+    }
+
+    fn render_settings_audio(
+        &self,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap(s.px(14.0))
+            .child(s.title_card(div()).child("Audio & TV Control"))
+            .child(self.setting_value_row(
+                "volume",
+                "Master Output Volume",
+                &format!("{}%", self.volume_pct),
+                s,
+                opaque,
+                cx,
+                |v, cx| {
+                    v.volume_pct = (v.volume_pct + 10) % 110;
+                    cx.notify();
+                },
+            ))
+            .child(self.setting_value_row(
+                "headphones",
+                "Active Audio Output",
+                self.audio_outputs[self.audio_output_idx % self.audio_outputs.len()],
+                s,
+                opaque,
+                cx,
+                |v, cx| {
+                    v.audio_output_idx = (v.audio_output_idx + 1) % v.audio_outputs.len();
+                    cx.notify();
+                },
+            ))
+            .child(
+                self.setting_action_row(
+                    "bridge",
+                    "Atrium Bridge (ESP32)",
+                    self.telemetry
+                        .esp32_device
+                        .as_ref()
+                        .map(|d| format!("Detected: {}", d.board_label))
+                        .unwrap_or_else(|| {
+                            "Plug in an ESP32 over USB-C to flash firmware".to_string()
                         }),
-                    )
+                    "Open Flasher",
+                    s,
+                    opaque,
+                    cx,
+                    |v, cx| {
+                        v.open_overlay(OverlayMode::BridgeModal, "bridge:flash", cx);
+                    },
+                ),
+            )
+    }
+
+    fn render_settings_controllers(
+        &self,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let controller_name = self
+            .telemetry
+            .primary_controller_name
+            .clone()
+            .unwrap_or_else(|| "No Controller Connected".to_string());
+        div()
+            .flex()
+            .flex_col()
+            .gap(s.px(14.0))
+            .child(s.title_card(div()).child("Controllers & Input Mapping"))
+            .child(self.setting_action_row(
+                "gamepad",
+                &controller_name,
+                format!("Connected devices: {}", self.telemetry.controller_count),
+                "Edit Mapping",
+                s,
+                opaque,
+                cx,
+                |v, cx| {
+                    v.open_overlay(OverlayMode::ExpandedSidebar, "sidebar:nav:2", cx);
+                },
+            ))
+            .child(self.setting_value_row(
+                "sliders",
+                "Active Mapping Profile",
+                self.active_input_profile,
+                s,
+                opaque,
+                cx,
+                |v, cx| {
+                    v.active_input_profile = match v.active_input_profile {
+                        "Standard Console" => "Dual-Stick Shooter",
+                        "Dual-Stick Shooter" => "Media Remote",
+                        _ => "Standard Console",
+                    };
+                    cx.notify();
+                },
+            ))
+    }
+
+    fn render_settings_accounts(
+        &self,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap(s.px(14.0))
+            .child(
+                s.title_card(div())
+                    .child("Console Profiles & Store Accounts"),
+            )
+            .child(self.setting_action_row(
+                "user",
+                "Active Console Profile",
+                self.active_profile.clone(),
+                "Switch Profile",
+                s,
+                opaque,
+                cx,
+                |v, cx| {
+                    v.router.navigate(ShellRoute::Greeter, Instant::now());
+                    v.focus.reset_to("greeter:profile:0");
+                    cx.notify();
+                },
+            ))
+            .child(self.setting_action_row(
+                "steam",
+                "Steam Account",
+                "Linked inside your session after sign-in".to_string(),
+                "Manage",
+                s,
+                opaque,
+                cx,
+                |v, cx| {
+                    v.set_toast("Steam linking opens inside your active profile");
+                    cx.notify();
+                },
+            ))
+            .child(self.setting_action_row(
+                "epic",
+                "Epic Games Account",
+                "Linked inside your session after sign-in".to_string(),
+                "Manage",
+                s,
+                opaque,
+                cx,
+                |v, cx| {
+                    v.set_toast("Epic linking opens inside your active profile");
+                    cx.notify();
+                },
+            ))
+    }
+
+    fn render_settings_media(
+        &self,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap(s.px(14.0))
+            .child(s.title_card(div()).child("Media Hub & Live TV"))
+            .child(self.setting_toggle_row(
+                "tv",
+                "All-in-One Media Hub",
+                Some("Jellyfin, Moonfin, and Live TV EPG"),
+                self.wizard.flags.aio_media_hub,
+                s,
+                opaque,
+                cx,
+                |v, cx| v.toggle_feature_flag("aio_media_hub", cx),
+            ))
+            .child(self.setting_toggle_row(
+                "automation",
+                "Media Automation Stack",
+                Some("Optional local library automation"),
+                self.wizard.flags.holyarrs,
+                s,
+                opaque,
+                cx,
+                |v, cx| v.toggle_feature_flag("holyarrs", cx),
+            ))
+            .child(
+                self.setting_value_row(
+                    "cpu",
+                    "Hardware Video Decode",
+                    self.hwaccel_label
+                        .as_deref()
+                        .unwrap_or("Auto (VA-API / QSV / NVDEC)"),
+                    s,
+                    opaque,
+                    cx,
+                    |_v, _cx| {},
+                ),
+            )
+    }
+
+    fn render_settings_anticheat(
+        &self,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let readiness = self
+            .eac_diag
+            .as_ref()
+            .map(|d| {
+                if d.ready {
+                    "Hardware Ready".to_string()
+                } else {
+                    format!("{} check(s) require attention", d.failed_count)
+                }
+            })
+            .unwrap_or_else(|| "Run check to inspect Secure Boot, TPM 2.0, and IOMMU".to_string());
+        div()
+            .flex()
+            .flex_col()
+            .gap(s.px(14.0))
+            .child(s.title_card(div()).child("Anti-Cheat Mode (EAC Linux v2)"))
+            .child(self.setting_action_row(
+                "shield",
+                "Guided Anti-Cheat Setup",
+                readiness,
+                "Open Wizard",
+                s,
+                opaque,
+                cx,
+                |v, cx| {
+                    v.router.navigate(ShellRoute::EacMode, Instant::now());
+                    v.focus.reset_to("eac:enable");
+                    cx.notify();
+                },
+            ))
+            .child(self.setting_toggle_row(
+                "shield",
+                "Auto-Switch on Protected Games",
+                None,
+                self.wizard.flags.guided_eac_v2,
+                s,
+                opaque,
+                cx,
+                |v, cx| v.toggle_feature_flag("guided_eac_v2", cx),
+            ))
+    }
+
+    fn render_settings_ai(
+        &self,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let tier = self
+            .couch_ai_tier_label
+            .clone()
+            .unwrap_or_else(|| "Auto-detected by RAM".to_string());
+        div()
+            .flex()
+            .flex_col()
+            .gap(s.px(14.0))
+            .child(s.title_card(div()).child("Couch AI Assistant"))
+            .child(self.setting_toggle_row(
+                "mic",
+                "Enable Local Voice Control",
+                Some("Automatically unloads VRAM when a game launches"),
+                self.wizard.flags.couch_ai,
+                s,
+                opaque,
+                cx,
+                |v, cx| v.toggle_feature_flag("couch_ai", cx),
+            ))
+            .child(self.setting_value_row(
+                "waveform",
+                "Selected Model Tier",
+                &tier,
+                s,
+                opaque,
+                cx,
+                |_v, _cx| {},
+            ))
+    }
+
+    fn render_settings_system(
+        &self,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap(s.px(14.0))
+            .child(s.title_card(div()).child("System & Storage"))
+            .child(self.setting_action_row(
+                "download",
+                "Downloads & Shared Storage",
+                format!("{} GB free", self.telemetry.storage_free_gb),
+                "Open Manager",
+                s,
+                opaque,
+                cx,
+                |v, cx| {
+                    v.router.navigate(ShellRoute::Downloads, Instant::now());
+                    v.focus.reset_to("downloads:pause");
+                    cx.notify();
+                },
+            ))
+            .child(self.setting_toggle_row(
+                "desktop",
+                "Desktop Mode",
+                Some("One-click switch to Atrium Desktop"),
+                self.wizard.flags.desktop_mode,
+                s,
+                opaque,
+                cx,
+                |v, cx| v.toggle_feature_flag("desktop_mode", cx),
+            ))
+            .child(self.setting_toggle_row(
+                "windows",
+                "Windows Mode",
+                Some("On-demand Windows VM for 4K DRM streaming"),
+                self.wizard.flags.windows_mode,
+                s,
+                opaque,
+                cx,
+                |v, cx| v.toggle_feature_flag("windows_mode", cx),
+            ))
+            .child(self.setting_value_row(
+                "gauge",
+                "Power Profile",
+                self.power_profile,
+                s,
+                opaque,
+                cx,
+                |v, cx| {
+                    let next = match v.power_profile {
+                        "quiet" => "balanced",
+                        "balanced" => "performance",
+                        _ => "quiet",
+                    };
+                    v.set_power_profile(next, cx);
+                },
+            ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn setting_toggle_row(
+        &self,
+        icon: &str,
+        title: &str,
+        subtitle: Option<&str>,
+        enabled: bool,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+        on_toggle: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> impl IntoElement {
+        components::glass_surface(GlassVariant::Card, s, opaque)
+            .w_full()
+            .min_h(s.px(66.0))
+            .px(s.px(22.0))
+            .py(s.px(14.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .cursor_pointer()
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |v, _, _, cx| on_toggle(v, cx)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(s.px(14.0))
+                    .child(theme::icon_svg(icon, s.px(20.0), false))
                     .child(
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(2.0))
+                            .gap(s.px(2.0))
                             .child(
                                 div()
-                                    .text_size(px(15.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(TEXT_PRIMARY))
-                                    .child(title),
+                                    .text_size(s.px(16.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme::text_primary())
+                                    .child(title.to_string()),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(rgb(TEXT_SECONDARY))
-                                    .child(desc),
-                            ),
-                    )
-                    .child(theme::toggle_switch(enabled))
-            }))
+                            .when(subtitle.is_some(), |d| {
+                                d.child(
+                                    s.caption_meta(div())
+                                        .child(subtitle.unwrap_or_default().to_string()),
+                                )
+                            }),
+                    ),
+            )
+            .child(components::monochrome_toggle(enabled, false, s))
     }
 
-    fn render_profiles_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+    #[allow(clippy::too_many_arguments)]
+    fn setting_value_row(
+        &self,
+        icon: &str,
+        title: &str,
+        value: &str,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+        on_click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> impl IntoElement {
+        components::glass_surface(GlassVariant::Card, s, opaque)
+            .w_full()
+            .h(s.px(66.0))
+            .px(s.px(22.0))
             .flex()
-            .flex_col()
-            .gap(px(14.0))
-            .child(info_row(
-                "Active Profile",
-                "1:1 isolated Linux home directory & PipeWire session",
-                &self.active_profile,
-                true,
-            ))
-            .child(info_row(
-                "Controller PIN (PAM)",
-                "4-button Argon2id sequence with 5-attempt lockout",
-                "libpam_atrium_pin.so",
-                true,
-            ))
-            .child(info_row(
-                "OS Login Policy",
-                "Steam and Epic are strictly blocked from OS authentication",
-                "Enforced",
-                true,
-            ))
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .cursor_pointer()
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |v, _, _, cx| on_click(v, cx)),
+            )
             .child(
                 div()
-                    .pt(px(8.0))
                     .flex()
                     .flex_row()
-                    .gap(px(12.0))
+                    .items_center()
+                    .gap(s.px(14.0))
+                    .child(theme::icon_svg(icon, s.px(20.0), false))
                     .child(
                         div()
-                            .px(px(20.0))
-                            .py(px(11.0))
-                            .rounded(px(999.0))
-                            .bg(rgb(TEXT_PRIMARY))
-                            .text_size(px(14.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(BG_VOID))
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    this.router.navigate(ShellRoute::Greeter, Instant::now());
-                                    cx.notify();
-                                }),
-                            )
-                            .child("Switch Profile"),
+                            .text_size(s.px(16.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme::text_primary())
+                            .child(title.to_string()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(s.px(8.0))
+                    .child(
+                        div()
+                            .text_size(s.px(15.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .font_features(theme::tabular_nums())
+                            .text_color(theme::text_primary())
+                            .child(value.to_string()),
                     )
+                    .child(theme::icon_svg("chevron-down", s.px(16.0), false)),
+            )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn setting_action_row(
+        &self,
+        icon: &str,
+        title: &str,
+        subtitle: String,
+        action_label: &str,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+        on_click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> impl IntoElement {
+        components::glass_surface(GlassVariant::Card, s, opaque)
+            .w_full()
+            .min_h(s.px(68.0))
+            .px(s.px(22.0))
+            .py(s.px(14.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(s.px(14.0))
+                    .child(theme::icon_svg(icon, s.px(20.0), false))
                     .child(
                         div()
-                            .px(px(20.0))
-                            .py(px(11.0))
-                            .rounded(px(999.0))
-                            .bg(theme::white_alpha(0x16))
-                            .text_size(px(14.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    this.router.navigate(ShellRoute::Onboarding, Instant::now());
-                                    cx.notify();
-                                }),
+                            .flex()
+                            .flex_col()
+                            .gap(s.px(2.0))
+                            .child(
+                                div()
+                                    .text_size(s.px(16.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme::text_primary())
+                                    .child(title.to_string()),
                             )
-                            .child("Re-run First-Boot Setup"),
+                            .child(s.caption_meta(div()).child(subtitle)),
+                    ),
+            )
+            .child(
+                components::glass_pill_button(action_label, None, false, s, opaque)
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(move |v, _, _, cx| on_click(v, cx)),
                     ),
             )
     }
-}
-
-fn setting_row(title: &str, subtitle: &str, control: impl IntoElement) -> impl IntoElement {
-    div()
-        .w_full()
-        .px(px(18.0))
-        .py(px(14.0))
-        .rounded(px(14.0))
-        .bg(theme::white_alpha(0x0c))
-        .border_1()
-        .border_color(theme::white_alpha(0x14))
-        .flex()
-        .flex_row()
-        .justify_between()
-        .items_center()
-        .gap(px(16.0))
-        .child(
-            div()
-                .min_w_0()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(
-                    div()
-                        .text_size(px(15.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(TEXT_PRIMARY))
-                        .child(title.to_string()),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(rgb(TEXT_SECONDARY))
-                        .child(subtitle.to_string()),
-                ),
-        )
-        .child(div().flex_none().child(control))
-}
-
-fn info_row(title: &str, subtitle: &str, badge: &str, ok: bool) -> impl IntoElement {
-    setting_row(
-        title,
-        subtitle,
-        div()
-            .px(px(12.0))
-            .py(px(5.0))
-            .rounded(px(999.0))
-            .bg(if ok {
-                rgba(0x34d39922)
-            } else {
-                rgba(0xfbbf2422)
-            })
-            .text_size(px(12.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(rgb(if ok { STATUS_OK } else { STATUS_WARN }))
-            .child(badge.to_string()),
-    )
-}
-
-fn clickable_toggle_row(
-    title: &str,
-    subtitle: &str,
-    enabled: bool,
-    cx: &mut Context<AtriumShellView>,
-    on_toggle: impl Fn(&mut AtriumShellView) + 'static,
-) -> impl IntoElement {
-    div()
-        .px(px(18.0))
-        .py(px(14.0))
-        .rounded(px(14.0))
-        .bg(theme::white_alpha(0x0c))
-        .border_1()
-        .border_color(theme::white_alpha(0x14))
-        .flex()
-        .flex_row()
-        .justify_between()
-        .items_center()
-        .cursor_pointer()
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
-                on_toggle(this);
-                this.last_cue = Some(UiCue::FocusTick);
-                cx.notify();
-            }),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(
-                    div()
-                        .text_size(px(15.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(TEXT_PRIMARY))
-                        .child(title.to_string()),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(rgb(TEXT_SECONDARY))
-                        .child(subtitle.to_string()),
-                ),
-        )
-        .child(theme::toggle_switch(enabled))
-}
-
-fn stepper_button(
-    label: &'static str,
-    cx: &mut Context<AtriumShellView>,
-    on_step: impl Fn(&mut AtriumShellView) + 'static,
-) -> impl IntoElement {
-    div()
-        .size(px(34.0))
-        .rounded(px(999.0))
-        .bg(theme::white_alpha(0x18))
-        .border_1()
-        .border_color(theme::white_alpha(0x22))
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(px(18.0))
-        .font_weight(FontWeight::BOLD)
-        .text_color(rgb(TEXT_PRIMARY))
-        .cursor_pointer()
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
-                on_step(this);
-                this.last_cue = Some(UiCue::FocusTick);
-                cx.notify();
-            }),
-        )
-        .child(label)
 }

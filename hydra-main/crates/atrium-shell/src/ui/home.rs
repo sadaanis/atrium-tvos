@@ -1,582 +1,395 @@
-//! PS5-grade full-bleed Hero Home dashboard with dynamic backdrop switching & tile rail.
+//! Screen 1 — Home Screen: Original Console Layout 1 (Match Reference 1).
+//!
+//! Asymmetric centered stage:
+//! - Far left: tall vertical smoked-glass `STORE` anchor card.
+//! - Center-left: tall focused Hero Card (`2px` solid white border, title + meta below).
+//! - Center-right: compact `2x2` square quick-app grid (Jellyfin, Moonfin, Steam, Epic Games).
+//! - Far right: tall vertical smoked-glass `LIBRARY` anchor card.
 
 use std::time::Instant;
 
-use atrium_shell::audio_haptics::UiCue;
-use atrium_shell::router::{SettingsCategory, ShellRoute, StoreTab};
-use gpui::{
-    Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled, div,
-    px, rgb, rgba,
-};
+use atrium_shell::router::{LibraryFilter, OverlayMode, SettingsCategory, ShellRoute, StoreTab};
+use gpui::{Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div};
 
-use super::catalog::{ConsoleTile, GAME_TILES, HomeSection, MEDIA_TILES};
-use super::theme::{
-    self, ACCENT_CYAN, BG_VOID, STATUS_OK, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, WhenExt,
-};
+use super::catalog::{LIBRARY_ITEMS, QUICK_APP_TILES};
+use super::components::{self, GlassVariant};
+use super::theme::{self, Scale, WhenExt};
 use crate::AtriumShellView;
 
 impl AtriumShellView {
-    pub(crate) fn active_home_tiles(&self) -> &'static [ConsoleTile] {
-        match self.home_section {
-            HomeSection::Games => GAME_TILES,
-            HomeSection::Media => MEDIA_TILES,
-        }
-    }
-
-    pub(crate) fn render_top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let route = self.router.current();
-        let active_games = route == ShellRoute::Home && self.home_section == HomeSection::Games;
-        let active_media = route == ShellRoute::Home && self.home_section == HomeSection::Media;
-        let active_store = matches!(route, ShellRoute::Store(_));
-        let active_settings = matches!(route, ShellRoute::Settings(_));
-
-        let nav_item = |label: &'static str, active: bool, action: TopNavAction| {
-            let color = if active { TEXT_PRIMARY } else { TEXT_SECONDARY };
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(6.0))
-                .cursor_pointer()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        this.apply_top_nav(action);
-                        this.last_cue = Some(UiCue::FocusTick);
-                        cx.notify();
-                    }),
-                )
-                .child(
-                    div()
-                        .text_size(px(19.0))
-                        .font_weight(if active {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
-                        .text_color(rgb(color))
-                        .child(label),
-                )
-                .child(
-                    div()
-                        .w(px(if active { 24.0 } else { 0.0 }))
-                        .h(px(3.0))
-                        .rounded(px(999.0))
-                        .bg(rgb(TEXT_PRIMARY)),
-                )
+    pub(crate) fn render_home(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let s = Scale::from_viewport_height(self.viewport_h);
+        let opaque = self.opaque_glass;
+        let hero_idx = self.hero_index.min(LIBRARY_ITEMS.len().saturating_sub(1));
+        let hero = &LIBRARY_ITEMS[hero_idx];
+        let active_user = if self.active_profile.is_empty() {
+            self.telemetry.active_user.clone()
+        } else {
+            self.active_profile.clone()
         };
 
-        let gpu_label = self
-            .gpu_info
-            .as_ref()
-            .map(|g| format!("{:?}", g.vendor))
-            .unwrap_or_else(|| "TVOS".to_string());
+        let store_focused = self.focus.is_focused("home:store");
+        let hero_focused = self.focus.is_focused("home:hero");
+        let lib_focused = self.focus.is_focused("home:library");
 
-        div()
-            .w_full()
-            .h(px(76.0))
-            .px(px(56.0))
+        // Rating glyphs rendered strictly with monochrome `star` SVGs.
+        let stars = div()
             .flex()
             .flex_row()
-            .justify_between()
             .items_center()
-            // Left: Brand emblem + PS5-style section tabs
-            .child(
+            .gap(s.px(3.0))
+            .children((0..5u8).map(|i| {
                 div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(34.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(10.0))
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    this.overlay_open = false;
-                                    this.home_section = HomeSection::Games;
-                                    this.focused_tile = 0;
-                                    this.router.navigate(ShellRoute::Home, Instant::now());
-                                    cx.notify();
-                                }),
-                            )
-                            .child(theme::atrium_logo(30.0))
-                            .child(
-                                div()
-                                    .text_size(px(16.0))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb(TEXT_PRIMARY))
-                                    .child("ATRIUM"),
-                            ),
-                    )
-                    .child(nav_item("Games", active_games, TopNavAction::Games))
-                    .child(nav_item("Media", active_media, TopNavAction::Media))
-                    .child(nav_item("Store", active_store, TopNavAction::Store))
-                    .child(nav_item(
-                        "Settings",
-                        active_settings,
-                        TopNavAction::Settings,
-                    )),
-            )
-            // Right: subtle console status cluster
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(14.0))
-                    .when(self.tvd_connected, |d| {
-                        d.child(
-                            div()
-                                .px(px(12.0))
-                                .py(px(6.0))
-                                .rounded(px(999.0))
-                                .bg(theme::glass_fill(0xaa))
-                                .border_1()
-                                .border_color(theme::white_alpha(0x18))
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(7.0))
-                                .child(div().size(px(7.0)).rounded(px(999.0)).bg(rgb(STATUS_OK)))
-                                .child(
-                                    div()
-                                        .text_size(px(12.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(TEXT_SECONDARY))
-                                        .child(gpu_label),
-                                ),
-                        )
-                    })
-                    .child(
-                        div()
-                            .size(px(36.0))
-                            .rounded(px(999.0))
-                            .bg(theme::white_alpha(0x12))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    this.router.navigate(
-                                        ShellRoute::Store(StoreTab::Apps),
-                                        Instant::now(),
-                                    );
-                                    cx.notify();
-                                }),
-                            )
-                            .child(theme::icon_svg("search", 17.0, TEXT_PRIMARY)),
-                    )
-                    .child(
-                        div()
-                            .size(px(36.0))
-                            .rounded(px(999.0))
-                            .bg(if self.overlay_open {
-                                rgba(0x38bdf840)
-                            } else {
-                                theme::white_alpha(0x12)
-                            })
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    this.overlay_open = !this.overlay_open;
-                                    this.last_cue = Some(UiCue::FocusTick);
-                                    cx.notify();
-                                }),
-                            )
-                            .child(theme::icon_svg("sliders", 17.0, TEXT_PRIMARY)),
-                    )
-                    .child(
-                        div()
-                            .pl(px(5.0))
-                            .pr(px(12.0))
-                            .py(px(4.0))
-                            .rounded(px(999.0))
-                            .bg(theme::white_alpha(0x14))
-                            .border_1()
-                            .border_color(theme::white_alpha(0x18))
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(8.0))
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    this.overlay_open = false;
-                                    this.router.navigate(ShellRoute::Greeter, Instant::now());
-                                    cx.notify();
-                                }),
-                            )
-                            .child(
-                                div()
-                                    .size(px(26.0))
-                                    .rounded(px(999.0))
-                                    .bg(rgb(ACCENT_CYAN))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb(BG_VOID))
-                                    .child(
-                                        self.active_profile
-                                            .chars()
-                                            .next()
-                                            .unwrap_or('L')
-                                            .to_string(),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(13.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(TEXT_PRIMARY))
-                                    .child(self.active_profile.clone()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(17.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .child(self.clock_label.clone()),
-                    ),
-            )
-    }
-
-    pub(crate) fn render_home(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let tiles = self.active_home_tiles();
-        let active_idx = self.focused_tile.min(tiles.len().saturating_sub(1));
-        let active = tiles[active_idx];
-
-        let primary_route = active.route;
-        let active_title = active.title;
+                    .when(i >= hero.rating_stars, |d| d.opacity(0.28))
+                    .child(theme::icon_svg("star", s.px(13.0), i < hero.rating_stars))
+            }));
 
         div()
             .relative()
             .size_full()
+            .flex()
+            .flex_col()
+            .justify_between()
             .overflow_hidden()
-            .bg(rgb(BG_VOID))
-            // Full-bleed edge-to-edge hero photography
-            .child(theme::cover_img(active.backdrop))
-            // Multi-stop cinematic dark scrim
-            .child(theme::hero_scrim())
-            // Foreground console layout
+            .child(theme::ambient_backdrop(
+                Some(hero.backdrop),
+                18.0,
+                false,
+                opaque,
+            ))
+            // Top bar
             .child(
                 div()
                     .relative()
-                    .size_full()
+                    .w_full()
+                    .px(s.margin_x())
+                    .pt(s.margin_top())
                     .flex()
-                    .flex_col()
+                    .flex_row()
                     .justify_between()
-                    .child(self.render_top_bar(cx))
+                    .items_center()
+                    .flex_none()
+                    // Left: Home icon + active user pill
                     .child(
                         div()
-                            .w_full()
-                            .px(px(56.0))
-                            .pb(px(30.0))
                             .flex()
-                            .flex_col()
-                            .gap(px(28.0))
-                            // Hero copy & primary PlayStation-style white CTA
-                            .child(
-                                div()
-                                    .max_w(px(680.0))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(14.0))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_row()
-                                            .items_center()
-                                            .gap(px(10.0))
-                                            .child(
-                                                div()
-                                                    .w(px(3.0))
-                                                    .h(px(14.0))
-                                                    .rounded(px(999.0))
-                                                    .bg(rgb(active.accent_hex)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(12.0))
-                                                    .font_weight(FontWeight::BOLD)
-                                                    .text_color(rgb(TEXT_SECONDARY))
-                                                    .child(active.eyebrow),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(52.0))
-                                            .line_height(px(56.0))
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(rgb(TEXT_PRIMARY))
-                                            .child(active.title),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(17.0))
-                                            .line_height(px(25.0))
-                                            .font_weight(FontWeight::NORMAL)
-                                            .text_color(rgb(TEXT_SECONDARY))
-                                            .child(active.subtitle),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_row()
-                                            .items_center()
-                                            .gap(px(8.0))
-                                            .children(
-                                                active
-                                                    .meta
-                                                    .iter()
-                                                    .enumerate()
-                                                    .map(|(i, m)| theme::meta_badge(m, i == 0)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .pl(px(8.0))
-                                                    .text_size(px(13.0))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(rgb(TEXT_MUTED))
-                                                    .child(active.status_line),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .pt(px(6.0))
-                                            .flex()
-                                            .flex_row()
-                                            .items_center()
-                                            .gap(px(14.0))
-                                            .child(
-                                                div()
-                                                    .px(px(28.0))
-                                                    .py(px(13.0))
-                                                    .rounded(px(999.0))
-                                                    .bg(rgb(TEXT_PRIMARY))
-                                                    .flex()
-                                                    .flex_row()
-                                                    .items_center()
-                                                    .gap(px(10.0))
-                                                    .cursor_pointer()
-                                                    .on_mouse_down(
-                                                        MouseButton::Left,
-                                                        cx.listener(move |this, _, _, cx| {
-                                                            this.last_cue =
-                                                                Some(UiCue::ConfirmChime);
-                                                            this.set_toast(format!(
-                                                                "Opening {active_title}"
-                                                            ));
-                                                            this.router.navigate(
-                                                                primary_route,
-                                                                Instant::now(),
-                                                            );
-                                                            cx.notify();
-                                                        }),
-                                                    )
-                                                    .child(theme::icon_svg("play", 16.0, BG_VOID))
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(16.0))
-                                                            .font_weight(FontWeight::BOLD)
-                                                            .text_color(rgb(BG_VOID))
-                                                            .child(active.cta_label),
-                                                    ),
-                                            )
-                                            .child(
-                                                div()
-                                                    .px(px(22.0))
-                                                    .py(px(13.0))
-                                                    .rounded(px(999.0))
-                                                    .bg(theme::white_alpha(0x1e))
-                                                    .border_1()
-                                                    .border_color(theme::white_alpha(0x28))
-                                                    .flex()
-                                                    .flex_row()
-                                                    .items_center()
-                                                    .gap(px(8.0))
-                                                    .cursor_pointer()
-                                                    .on_mouse_down(
-                                                        MouseButton::Left,
-                                                        cx.listener(|this, _, _, cx| {
-                                                            this.overlay_open = true;
-                                                            this.last_cue = Some(UiCue::FocusTick);
-                                                            cx.notify();
-                                                        }),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(15.0))
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .text_color(rgb(TEXT_PRIMARY))
-                                                            .child(active.secondary_label),
-                                                    ),
-                                            ),
-                                    ),
-                            )
-                            // PlayStation-style horizontal artwork tile rail
-                            .child(
-                                div()
-                                    .w_full()
+                            .flex_row()
+                            .items_center()
+                            .gap(s.px(18.0))
+                            .child(theme::icon_svg("home", s.px(24.0), true))
+                            .child(components::apply_focus_border(
+                                components::glass_surface(GlassVariant::Pill, s, opaque)
+                                    .px(s.px(14.0))
+                                    .py(s.px(7.0))
                                     .flex()
                                     .flex_row()
-                                    .items_end()
-                                    .gap(px(16.0))
-                                    .children(tiles.iter().enumerate().map(|(idx, tile)| {
-                                        let focused = idx == active_idx;
-                                        let tile_route = tile.route;
-                                        let card_h = if focused { 142.0 } else { 120.0 };
-                                        let card_w = if focused { 252.0 } else { 206.0 };
-
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(8.0))
-                                            .cursor_pointer()
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(move |this, _, _, cx| {
-                                                    if this.focused_tile == idx {
-                                                        this.last_cue = Some(UiCue::ConfirmChime);
-                                                        this.router
-                                                            .navigate(tile_route, Instant::now());
-                                                    } else {
-                                                        this.focused_tile = idx;
-                                                        this.router
-                                                            .focus_spring
-                                                            .set_target(idx as f32, Instant::now());
-                                                        this.last_cue = Some(UiCue::FocusTick);
-                                                    }
-                                                    cx.notify();
-                                                }),
-                                            )
-                                            .child(
-                                                div()
-                                                    .relative()
-                                                    .w(px(card_w))
-                                                    .h(px(card_h))
-                                                    .rounded(px(16.0))
-                                                    .overflow_hidden()
-                                                    .bg(theme::glass_fill(0xcc))
-                                                    .when(focused, |d| {
-                                                        d.border_2().border_color(rgb(TEXT_PRIMARY))
-                                                    })
-                                                    .when(!focused, |d| {
-                                                        d.border_1()
-                                                            .border_color(theme::white_alpha(0x1f))
-                                                            .opacity(0.78)
-                                                    })
-                                                    .child(theme::cover_img(tile.thumb))
-                                                    .child(div().absolute().inset_0().bg(
-                                                        gpui::linear_gradient(
-                                                            0.0,
-                                                            gpui::linear_color_stop(
-                                                                theme::black_alpha(0xc8),
-                                                                0.0,
-                                                            ),
-                                                            gpui::linear_color_stop(
-                                                                theme::black_alpha(0x00),
-                                                                0.55,
-                                                            ),
-                                                        ),
-                                                    ))
-                                                    .child(
-                                                        div()
-                                                            .absolute()
-                                                            .bottom(px(10.0))
-                                                            .left(px(12.0))
-                                                            .right(px(12.0))
-                                                            .text_size(px(if focused {
-                                                                15.0
-                                                            } else {
-                                                                13.0
-                                                            }))
-                                                            .font_weight(if focused {
-                                                                FontWeight::BOLD
-                                                            } else {
-                                                                FontWeight::MEDIUM
-                                                            })
-                                                            .text_color(rgb(TEXT_PRIMARY))
-                                                            .child(tile.short_title),
-                                                    ),
-                                            )
-                                    })),
-                            )
-                            // Clean bottom controller legend
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .justify_between()
                                     .items_center()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_row()
-                                            .gap(px(18.0))
-                                            .child(theme::glyph_hint("A / Enter", "Select"))
-                                            .child(theme::glyph_hint("← →", "Browse"))
-                                            .child(theme::glyph_hint("Tab", "Section"))
-                                            .child(theme::glyph_hint("F12", "Quick Menu")),
+                                    .gap(s.px(8.0))
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(|v, _, _, cx| {
+                                            v.router.navigate(ShellRoute::Greeter, Instant::now());
+                                            v.focus.reset_to("greeter:profile:0");
+                                            cx.notify();
+                                        }),
                                     )
+                                    .child(theme::icon_svg("user", s.px(16.0), false))
                                     .child(
                                         div()
-                                            .text_size(px(12.0))
+                                            .text_size(s.px(14.0))
                                             .font_weight(FontWeight::MEDIUM)
-                                            .text_color(rgb(TEXT_MUTED))
-                                            .child("Atrium TVOS 1.0  ·  Wayland 4-Plane"),
+                                            .text_color(theme::text_primary())
+                                            .child(active_user),
                                     ),
+                                self.focus.is_focused("home:profile"),
+                            )),
+                    )
+                    // Right: Search, Settings, Power
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(s.px(22.0))
+                            .child(
+                                div()
+                                    .p(s.px(6.0))
+                                    .rounded(s.r_pill())
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(|v, _, _, cx| {
+                                            v.open_overlay(
+                                                OverlayMode::GlobalSearch,
+                                                "search:input",
+                                                cx,
+                                            );
+                                        }),
+                                    )
+                                    .child(theme::icon_svg("search", s.px(22.0), false)),
+                            )
+                            .child(
+                                div()
+                                    .p(s.px(6.0))
+                                    .rounded(s.r_pill())
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(|v, _, _, cx| {
+                                            v.router.navigate(
+                                                ShellRoute::Settings(
+                                                    SettingsCategory::DisplayAndUpscaling,
+                                                ),
+                                                Instant::now(),
+                                            );
+                                            v.focus.reset_to("settings:cat:0");
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(theme::icon_svg("settings", s.px(22.0), false)),
+                            )
+                            .child(
+                                div()
+                                    .p(s.px(6.0))
+                                    .rounded(s.r_pill())
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(|v, _, _, cx| {
+                                            v.open_overlay(
+                                                OverlayMode::QuickOverlay,
+                                                "overlay:dock:1",
+                                                cx,
+                                            );
+                                        }),
+                                    )
+                                    .child(theme::icon_svg("power", s.px(22.0), false)),
                             ),
                     ),
             )
+            // Centered Asymmetric Console Stage
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .flex_1()
+                    .px(s.margin_x())
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .items_center()
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(s.px(1180.0))
+                            .flex()
+                            .flex_row()
+                            .items_start()
+                            .justify_center()
+                            .gap(s.px(20.0))
+                            // Far-left tall vertical STORE card
+                            .child(components::apply_focus_border(
+                                components::glass_surface(GlassVariant::Panel, s, opaque)
+                                    .w(s.px(184.0))
+                                    .h(s.px(368.0))
+                                    .flex_none()
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap(s.px(14.0))
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(|v, _, _, cx| {
+                                            v.router.navigate(
+                                                ShellRoute::Store(StoreTab::Featured),
+                                                Instant::now(),
+                                            );
+                                            v.focus.reset_to("store:spotlight");
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(theme::icon_svg("store", s.px(42.0), store_focused))
+                                    .child(
+                                        div()
+                                            .text_size(s.px(17.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .letter_spacing(s.px(1.2))
+                                            .text_color(theme::text_primary())
+                                            .child("STORE"),
+                                    ),
+                                store_focused,
+                            ))
+                            // Center-left tall focused Hero Card + title/meta directly below
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_none()
+                                    .gap(s.px(14.0))
+                                    .child(components::apply_focus_border(
+                                        div()
+                                            .relative()
+                                            .w(s.px(368.0))
+                                            .h(s.px(368.0))
+                                            .rounded(s.r_panel())
+                                            .overflow_hidden()
+                                            .border_1()
+                                            .border_color(theme::border_card())
+                                            .shadow(theme::card_shadow())
+                                            .cursor_pointer()
+                                            .on_mouse_down(
+                                                gpui::MouseButton::Left,
+                                                cx.listener(move |v, _, _, cx| {
+                                                    v.router.navigate(
+                                                        ShellRoute::GameDetail(hero_idx),
+                                                        Instant::now(),
+                                                    );
+                                                    v.focus.reset_to("detail:play");
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .child(components::cover_image(
+                                                hero.thumb,
+                                                s.r_panel(),
+                                            )),
+                                        hero_focused,
+                                    ))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(s.px(4.0))
+                                            .child(
+                                                div()
+                                                    .text_size(s.px(24.0))
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .letter_spacing(s.px(-0.4))
+                                                    .text_color(theme::text_primary())
+                                                    .child(hero.title.to_uppercase()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap(s.px(8.0))
+                                                    .child(
+                                                        s.caption_meta(div())
+                                                            .text_color(theme::text_secondary())
+                                                            .child(format!(
+                                                                "{}  •  {}  •",
+                                                                hero.source.label(),
+                                                                hero.playtime
+                                                            )),
+                                                    )
+                                                    .child(stars),
+                                            ),
+                                    ),
+                            )
+                            // Center-right compact 2x2 square quick-app grid
+                            .child(
+                                div()
+                                    .w(s.px(368.0))
+                                    .h(s.px(368.0))
+                                    .flex_none()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(s.gutter_sm())
+                                    .child(self.render_quick_row(0..2, s, opaque, cx))
+                                    .child(self.render_quick_row(2..4, s, opaque, cx)),
+                            )
+                            // Far-right tall vertical LIBRARY card
+                            .child(components::apply_focus_border(
+                                components::glass_surface(GlassVariant::Panel, s, opaque)
+                                    .w(s.px(184.0))
+                                    .h(s.px(368.0))
+                                    .flex_none()
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap(s.px(14.0))
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(|v, _, _, cx| {
+                                            v.router.navigate(
+                                                ShellRoute::Library(LibraryFilter::All),
+                                                Instant::now(),
+                                            );
+                                            v.focus.reset_to("library:item:0");
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(theme::icon_svg("library", s.px(40.0), lib_focused))
+                                    .child(
+                                        div()
+                                            .text_size(s.px(17.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .letter_spacing(s.px(1.2))
+                                            .text_color(theme::text_primary())
+                                            .child("LIBRARY"),
+                                    ),
+                                lib_focused,
+                            )),
+                    ),
+            )
+            // Bottom telemetry bar
+            .child(components::bottom_telemetry_bar(
+                &self.telemetry,
+                &[("A", "Launch"), ("X", "Options"), ("Y", "Search")],
+                s,
+                opaque,
+            ))
     }
 
-    fn apply_top_nav(&mut self, action: TopNavAction) {
-        self.overlay_open = false;
-        let now = Instant::now();
-        match action {
-            TopNavAction::Games => {
-                self.home_section = HomeSection::Games;
-                self.focused_tile = 0;
-                self.router.navigate(ShellRoute::Home, now);
-            }
-            TopNavAction::Media => {
-                self.home_section = HomeSection::Media;
-                self.focused_tile = 0;
-                self.router.navigate(ShellRoute::Home, now);
-            }
-            TopNavAction::Store => {
-                self.router
-                    .navigate(ShellRoute::Store(StoreTab::Games), now);
-            }
-            TopNavAction::Settings => {
-                self.router.navigate(
-                    ShellRoute::Settings(SettingsCategory::DisplayAndUpscaling),
-                    now,
-                );
-            }
-        }
+    fn render_quick_row(
+        &self,
+        range: std::ops::Range<usize>,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .flex_1()
+            .w_full()
+            .flex()
+            .flex_row()
+            .gap(s.gutter_sm())
+            .children(range.map(|idx| {
+                let tile = &QUICK_APP_TILES[idx];
+                let fid = format!("home:quick:{idx}");
+                let focused = self.focus.is_focused(&fid);
+                let id_str = tile.id;
+                components::apply_focus_border(
+                    components::glass_surface(GlassVariant::Panel, s, opaque)
+                        .flex_1()
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap(s.px(12.0))
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(move |v, _, _, cx| {
+                                v.activate_quick_app(id_str, cx);
+                            }),
+                        )
+                        .child(theme::icon_svg(tile.icon_name, s.px(42.0), focused))
+                        .child(
+                            div()
+                                .text_size(s.px(15.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme::text_primary())
+                                .child(tile.label),
+                        ),
+                    focused,
+                )
+            }))
     }
-}
-
-#[derive(Debug, Clone, Copy)]
-enum TopNavAction {
-    Games,
-    Media,
-    Store,
-    Settings,
 }

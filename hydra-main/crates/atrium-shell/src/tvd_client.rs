@@ -1,11 +1,11 @@
 //! Async D-Bus client connecting `AtriumShell` to `atrium-tvd` (`org.atrium.Tvd`).
 //!
-//! Automatically tries the system bus first, then the session bus (non-root dev mode),
-//! and gracefully falls back to local defaults if `atrium-tvd` is not running.
+//! Tries the system bus first, then the session bus (non-root dev mode),
+//! and gracefully falls back to clean offline defaults if `atrium-tvd` is not running.
 
 use atrium_ipc::dbus::{
-    BUS_TVD, IFACE_GAME_LAUNCHER, IFACE_HARDWARE, IFACE_SYSTEM, PATH_GAME_LAUNCHER, PATH_HARDWARE,
-    PATH_SYSTEM,
+    BUS_TVD, IFACE_GAME_LAUNCHER, IFACE_HARDWARE, IFACE_MEDIA, IFACE_SYSTEM, PATH_GAME_LAUNCHER,
+    PATH_HARDWARE, PATH_MEDIA, PATH_SYSTEM,
 };
 use atrium_ipc::{EacDiagnostic, FeatureFlags, GpuInfo};
 use zbus::Connection;
@@ -100,7 +100,7 @@ impl TvdClient {
                 &(json,),
             )
             .await
-            .map_err(|e| format!("D-Bus SetFeaturesJson failed: {e}"))?;
+            .map_err(|e| format!("SetFeaturesJson failed: {e}"))?;
         Ok(())
     }
 
@@ -115,11 +115,60 @@ impl TvdClient {
                 &(profile,),
             )
             .await
-            .map_err(|e| format!("D-Bus SetPowerProfile failed: {e}"))?;
+            .map_err(|e| format!("SetPowerProfile failed: {e}"))?;
         reply
             .body()
             .deserialize::<String>()
             .map_err(|e| format!("decode error: {e}"))
+    }
+
+    pub async fn recommended_jellyfin_hwaccel(&self) -> Option<String> {
+        let reply = self
+            .conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_MEDIA,
+                Some(IFACE_MEDIA),
+                "RecommendedJellyfinHwaccel",
+                &(),
+            )
+            .await
+            .ok()?;
+        reply.body().deserialize::<String>().ok()
+    }
+
+    pub async fn couch_ai_tier(&self, ram_gib: u32, has_dgpu: bool) -> Option<String> {
+        let reply = self
+            .conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_MEDIA,
+                Some(IFACE_MEDIA),
+                "CouchAiConfigJson",
+                &(ram_gib, has_dgpu),
+            )
+            .await
+            .ok()?;
+        let raw: String = reply.body().deserialize().ok()?;
+        let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        val.get("tier")
+            .and_then(|v| v.as_str())
+            .map(ToString::to_string)
+    }
+
+    pub async fn set_input_routing(&self, mode: &str) -> Option<String> {
+        let reply = self
+            .conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_HARDWARE,
+                Some(IFACE_HARDWARE),
+                "SetInputRouting",
+                &(mode,),
+            )
+            .await
+            .ok()?;
+        reply.body().deserialize::<String>().ok()
     }
 }
 

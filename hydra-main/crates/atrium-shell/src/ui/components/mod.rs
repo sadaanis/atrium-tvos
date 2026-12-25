@@ -1,0 +1,588 @@
+//! Shared Smoked Liquid-Glass UI component primitives (`src/ui/components/`).
+//!
+//! Built strictly on `theme.rs` tokens with zero hardcoded hex literals or neon effects.
+
+use atrium_shell::assets;
+use atrium_shell::telemetry::SystemTelemetry;
+use gpui::{
+    Div, FontWeight, ImageSource, IntoElement, ObjectFit, ParentElement, Pixels, Styled,
+    StyledImage, div, img, px, rgb,
+};
+
+use super::theme::{self, Scale, WhenExt};
+
+/// Optical glass container elevation variants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GlassVariant {
+    Panel,
+    Card,
+    Pill,
+    Inset,
+}
+
+/// Returns a styled Smoked Liquid-Glass container with hairline border, sheen, and blur fallback.
+#[must_use]
+pub fn glass_surface(variant: GlassVariant, s: Scale, opaque_fallback: bool) -> Div {
+    let base = match variant {
+        GlassVariant::Panel => div()
+            .rounded(s.r_panel())
+            .bg(theme::surface_panel(opaque_fallback))
+            .border_1()
+            .border_color(theme::border_card())
+            .shadow(theme::card_shadow()),
+        GlassVariant::Card => div()
+            .rounded(s.r_card())
+            .bg(theme::surface_card(opaque_fallback))
+            .border_1()
+            .border_color(theme::border_card())
+            .shadow(theme::card_shadow()),
+        GlassVariant::Pill => div()
+            .rounded(s.r_pill())
+            .bg(theme::surface_chrome(opaque_fallback))
+            .border_1()
+            .border_color(theme::border_chrome()),
+        GlassVariant::Inset => div()
+            .rounded(s.r_tag())
+            .bg(theme::surface_inset())
+            .border_1()
+            .border_color(theme::border_chrome()),
+    };
+    if !opaque_fallback && !matches!(variant, GlassVariant::Inset) {
+        base.backdrop_blur(s.px(18.0))
+    } else {
+        base
+    }
+}
+
+/// Applies the single authoritative `2px` solid `#FFFFFF` focus frame on a glass card/pill.
+#[must_use]
+pub fn apply_focus_border(el: Div, focused: bool) -> Div {
+    if focused {
+        el.border_2()
+            .border_color(theme::border_focus())
+            .shadow(theme::focus_shadow())
+    } else {
+        el
+    }
+}
+
+/// Solid white primary action pill (`PLAY`, `INSTALL`, `Continue`, `Flash Firmware`).
+/// Supports a crisp `2px` outer offset focus ring so focus stays unmistakable on white pills.
+#[must_use]
+pub fn primary_pill_button(
+    label: &str,
+    icon_name: Option<&str>,
+    focused: bool,
+    disabled: bool,
+    s: Scale,
+) -> Div {
+    let pill = div()
+        .px(s.px(26.0))
+        .py(s.px(11.0))
+        .rounded(s.r_pill())
+        .bg(theme::surface_cta_primary())
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap(s.px(8.0))
+        .when(disabled, |d| d.opacity(0.45))
+        .when_some_icon(icon_name, s)
+        .child(
+            div()
+                .text_size(s.px(15.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(theme::CTA_TEXT_DARK))
+                .child(label.to_string()),
+        );
+
+    // Outer offset ring keeps focus crisp on solid-white CTAs.
+    div()
+        .p(s.px(3.0))
+        .rounded(s.r_pill())
+        .border_2()
+        .border_color(if focused {
+            theme::border_focus()
+        } else {
+            theme::transparent()
+        })
+        .flex_none()
+        .child(pill)
+}
+
+trait IconHelper: Sized {
+    fn when_some_icon(self, icon: Option<&str>, s: Scale) -> Self;
+}
+
+impl IconHelper for Div {
+    fn when_some_icon(self, icon: Option<&str>, s: Scale) -> Self {
+        match icon {
+            Some(name) => self.child(theme::icon_svg_dark(name, s.px(15.0))),
+            None => self,
+        }
+    }
+}
+
+/// Secondary translucent smoked-glass pill button.
+#[must_use]
+pub fn glass_pill_button(
+    label: &str,
+    icon_name: Option<&str>,
+    focused: bool,
+    s: Scale,
+    opaque: bool,
+) -> Div {
+    let mut d = glass_surface(GlassVariant::Pill, s, opaque)
+        .px(s.px(20.0))
+        .py(s.px(10.0))
+        .bg(theme::surface_elevated(opaque))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap(s.px(8.0))
+        .flex_none();
+    if let Some(name) = icon_name {
+        d = d.child(theme::icon_svg(name, s.px(15.0), true));
+    }
+    d = d.child(
+        div()
+            .text_size(s.px(14.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme::text_primary())
+            .child(label.to_string()),
+    );
+    apply_focus_border(d, focused)
+}
+
+/// Quiet frosted metadata tag (`Open Source`, `Steam`, `Proton`, `4K`, `AUTO-DETECTED`).
+#[must_use]
+pub fn badge_pill(label: &str, bordered: bool, s: Scale) -> impl IntoElement {
+    div()
+        .px(s.px(10.0))
+        .py(s.px(4.0))
+        .rounded(s.r_tag())
+        .bg(theme::surface_inset())
+        .when(bordered, |d| {
+            d.border_1().border_color(theme::border_sheen())
+        })
+        .flex_none()
+        .text_size(s.px(12.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme::text_secondary())
+        .child(label.to_string())
+}
+
+/// Outlined monochrome controller button glyph (`A`, `B`, `X`, `Y`, `LB`, `RB`, `Start`).
+#[must_use]
+pub fn controller_badge(glyph: &str, s: Scale) -> impl IntoElement {
+    let wide = glyph.len() > 1;
+    div()
+        .min_w(s.px(if wide { 32.0 } else { 24.0 }))
+        .h(s.px(24.0))
+        .px(s.px(if wide { 8.0 } else { 0.0 }))
+        .rounded(s.r_pill())
+        .border_1()
+        .border_color(theme::border_sheen())
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(s.px(11.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme::text_primary())
+        .child(glyph.to_string())
+}
+
+/// Prompt pair (`[A] Launch`).
+#[must_use]
+pub fn control_prompt(glyph: &str, label: &str, s: Scale) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(s.px(8.0))
+        .child(controller_badge(glyph, s))
+        .child(
+            div()
+                .text_size(s.px(13.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme::text_secondary())
+                .child(label.to_string()),
+        )
+}
+
+/// Monochrome pill toggle (`ON` / `OFF` track + white thumb).
+#[must_use]
+pub fn monochrome_toggle(enabled: bool, show_label: bool, s: Scale) -> impl IntoElement {
+    div()
+        .w(s.px(if show_label { 72.0 } else { 48.0 }))
+        .h(s.px(28.0))
+        .rounded(s.r_pill())
+        .bg(if enabled {
+            theme::toggle_on_track()
+        } else {
+            theme::toggle_off_track()
+        })
+        .border_1()
+        .border_color(if enabled {
+            theme::border_sheen()
+        } else {
+            theme::border_chrome()
+        })
+        .px(s.px(4.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .flex_none()
+        .when(enabled, |d| {
+            d.when(show_label, |d| {
+                d.child(
+                    div()
+                        .pl(s.px(6.0))
+                        .text_size(s.px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme::text_primary())
+                        .child("ON"),
+                )
+            })
+            .child(
+                div()
+                    .size(s.px(20.0))
+                    .rounded(s.r_pill())
+                    .bg(theme::text_primary()),
+            )
+        })
+        .when(!enabled, |d| {
+            d.child(
+                div()
+                    .size(s.px(20.0))
+                    .rounded(s.r_pill())
+                    .bg(theme::toggle_off_thumb()),
+            )
+            .when(show_label, |d| {
+                d.child(
+                    div()
+                        .pr(s.px(5.0))
+                        .text_size(s.px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme::text_muted())
+                        .child("OFF"),
+                )
+            })
+        })
+}
+
+/// Horizontal monochrome slider (`0.0..=1.0`).
+#[must_use]
+pub fn monochrome_slider_h(frac: f32, track_w: f32, s: Scale) -> impl IntoElement {
+    let clamped = frac.clamp(0.0, 1.0);
+    let w_px = s.val(track_w);
+    let fill_w = (w_px * clamped).max(0.0);
+    let thumb_x = (fill_w - s.val(7.0)).clamp(0.0, (w_px - s.val(14.0)).max(0.0));
+    div()
+        .relative()
+        .w(px(w_px))
+        .h(s.px(16.0))
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .w_full()
+                .h(s.px(4.0))
+                .rounded(s.r_pill())
+                .bg(theme::slider_track())
+                .child(
+                    div()
+                        .h_full()
+                        .w(px(fill_w))
+                        .rounded(s.r_pill())
+                        .bg(theme::slider_fill()),
+                ),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(px(thumb_x))
+                .size(s.px(14.0))
+                .rounded(s.r_pill())
+                .bg(theme::border_focus()),
+        )
+}
+
+/// Vertical monochrome slider (`0.0..=1.0`) for Screen 6 Audio Mixer.
+#[must_use]
+pub fn monochrome_slider_v(frac: f32, track_h: f32, s: Scale) -> impl IntoElement {
+    let clamped = frac.clamp(0.0, 1.0);
+    let h_px = s.val(track_h);
+    let fill_h = (h_px * clamped).max(0.0);
+    let thumb_bottom = (fill_h - s.val(6.0)).clamp(0.0, (h_px - s.val(12.0)).max(0.0));
+    div()
+        .relative()
+        .w(s.px(16.0))
+        .h(px(h_px))
+        .flex()
+        .justify_center()
+        .child(
+            div()
+                .w(s.px(4.0))
+                .h_full()
+                .rounded(s.r_pill())
+                .bg(theme::slider_track())
+                .flex()
+                .flex_col()
+                .justify_end()
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(fill_h))
+                        .rounded(s.r_pill())
+                        .bg(theme::slider_fill()),
+                ),
+        )
+        .child(
+            div()
+                .absolute()
+                .bottom(px(thumb_bottom))
+                .size(s.px(12.0))
+                .rounded(s.r_pill())
+                .bg(theme::border_focus()),
+        )
+}
+
+/// Ultra-thin monochrome progress bar.
+#[must_use]
+pub fn monochrome_progress_bar(frac: f32, height_1080: f32, s: Scale) -> impl IntoElement {
+    let pct = (frac.clamp(0.0, 1.0) * 100.0).max(0.0);
+    div()
+        .w_full()
+        .h(s.px(height_1080))
+        .rounded(s.r_pill())
+        .bg(theme::slider_track())
+        .overflow_hidden()
+        .child(
+            div()
+                .h_full()
+                .w(gpui::relative(pct / 100.0))
+                .rounded(s.r_pill())
+                .bg(theme::slider_fill()),
+        )
+}
+
+/// 3-segment monochrome shared console storage bar.
+#[must_use]
+pub fn storage_bar_3seg(
+    seg1: u64,
+    seg2: u64,
+    seg3: u64,
+    height_1080: f32,
+    s: Scale,
+) -> impl IntoElement {
+    let total = (seg1 + seg2 + seg3).max(1) as f32;
+    let f1 = (seg1 as f32 / total).clamp(0.02, 1.0);
+    let f2 = (seg2 as f32 / total).clamp(0.02, 1.0);
+    let f3 = (seg3 as f32 / total).clamp(0.02, 1.0);
+    div()
+        .w_full()
+        .h(s.px(height_1080))
+        .rounded(s.r_pill())
+        .overflow_hidden()
+        .bg(theme::bar_segment_dark())
+        .flex()
+        .flex_row()
+        .gap(s.px(2.0))
+        .child(
+            div()
+                .h_full()
+                .w(gpui::relative(f1))
+                .bg(theme::bar_segment_light()),
+        )
+        .child(
+            div()
+                .h_full()
+                .w(gpui::relative(f2))
+                .bg(theme::bar_segment_mid()),
+        )
+        .child(
+            div()
+                .h_full()
+                .w(gpui::relative(f3))
+                .bg(theme::bar_segment_dark()),
+        )
+}
+
+/// Clean cover artwork image with muted charcoal placeholder fallback (never black flash boxes).
+#[must_use]
+pub fn cover_image(path: &str, radius: Pixels) -> impl IntoElement {
+    let frame = div()
+        .relative()
+        .size_full()
+        .rounded(radius)
+        .overflow_hidden()
+        .bg(theme::surface_inset());
+    match assets::cached_image(path) {
+        Some(image) => frame.child(
+            img(ImageSource::Image(image))
+                .absolute()
+                .inset_0()
+                .size_full()
+                .object_fit(ObjectFit::Cover),
+        ),
+        None => frame,
+    }
+}
+
+/// Calm monochrome empty/offline state card inside `GlassSurface`.
+#[must_use]
+pub fn empty_state_card(
+    icon_name: &str,
+    title: &str,
+    guidance: &str,
+    s: Scale,
+    opaque: bool,
+) -> impl IntoElement {
+    glass_surface(GlassVariant::Card, s, opaque)
+        .w_full()
+        .p(s.px(28.0))
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(s.px(10.0))
+        .child(theme::icon_svg(icon_name, s.px(28.0), false))
+        .child(s.title_card(div()).child(title.to_string()))
+        .child(s.body(div()).child(guidance.to_string()))
+}
+
+/// Unified slim `52px` bottom telemetry bar with live °C, controller count, prompts, and clock.
+#[must_use]
+pub fn bottom_telemetry_bar(
+    telemetry: &SystemTelemetry,
+    prompts: &[(&str, &str)],
+    s: Scale,
+    opaque: bool,
+) -> impl IntoElement {
+    let temp_str = telemetry
+        .temp_celsius
+        .map_or_else(|| "—°C".to_string(), |t| format!("{t}°C"));
+    let pad_str = telemetry.controller_count.to_string();
+
+    div()
+        .w_full()
+        .h(s.px(52.0))
+        .px(s.margin_x())
+        .bg(theme::surface_chrome(opaque))
+        .border_t_1()
+        .border_color(theme::border_chrome())
+        .flex()
+        .flex_row()
+        .justify_between()
+        .items_center()
+        .flex_none()
+        // Left live telemetry
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(s.px(18.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(s.px(6.0))
+                        .child(theme::icon_svg("thermometer", s.px(15.0), false))
+                        .child(
+                            div()
+                                .text_size(s.px(13.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .font_features(theme::tabular_nums())
+                                .text_color(theme::text_primary())
+                                .child(temp_str),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(s.px(6.0))
+                        .child(theme::icon_svg("gamepad", s.px(16.0), false))
+                        .child(
+                            div()
+                                .text_size(s.px(13.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .font_features(theme::tabular_nums())
+                                .text_color(theme::text_primary())
+                                .child(pad_str),
+                        ),
+                ),
+        )
+        // Center context prompts
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(s.px(22.0))
+                .children(prompts.iter().map(|(g, l)| control_prompt(g, l, s))),
+        )
+        // Right tabular clock
+        .child(
+            div()
+                .text_size(s.px(14.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .font_features(theme::tabular_nums())
+                .text_color(theme::text_primary())
+                .child(telemetry.clock_label.clone()),
+        )
+}
+
+/// Alternate bottom bar for Pre-Session (`Greeter`, `Create Profile`, `Onboarding`).
+#[must_use]
+pub fn bottom_minimal_bar(
+    left_label: Option<&str>,
+    prompts: &[(&str, &str)],
+    show_power: bool,
+    s: Scale,
+    opaque: bool,
+) -> impl IntoElement {
+    div()
+        .w_full()
+        .h(s.px(52.0))
+        .px(s.margin_x())
+        .bg(theme::surface_chrome(opaque))
+        .border_t_1()
+        .border_color(theme::border_chrome())
+        .flex()
+        .flex_row()
+        .justify_between()
+        .items_center()
+        .flex_none()
+        .child(match left_label {
+            Some(txt) => div()
+                .text_size(s.px(13.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme::text_secondary())
+                .child(txt.to_string()),
+            None => div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(s.px(20.0))
+                .children(prompts.iter().map(|(g, l)| control_prompt(g, l, s))),
+        })
+        .child(if left_label.is_some() {
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(s.px(20.0))
+                .children(prompts.iter().map(|(g, l)| control_prompt(g, l, s)))
+        } else if show_power {
+            div().child(theme::icon_svg("power", s.px(18.0), false))
+        } else {
+            div()
+        })
+}
