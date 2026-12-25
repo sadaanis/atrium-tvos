@@ -1,0 +1,20 @@
+# Maintainer: Atrium TVOS <https://anid.sadaani.com>
+pkgname=atrium-compositor
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Purpose-built 4-plane 10-foot Wayland compositor for Atrium TVOS (Smithay 0.7)'
+arch=('x86_64')
+url='https://github.com/sadaanis/atrium-tvos'
+license=('GPL-3.0-or-later')
+depends=('wayland' 'libdrm' 'mesa' 'libinput' 'seatd' 'libxkbcommon' 'xorg-xwayland')
+makedepends=('cargo' 'pkgconf')
+
+build() {
+  cd "${startdir}/../../atrium-os"
+  cargo build --release --locked -p atrium-compositor
+}
+
+package() {
+  cd "${startdir}/../../atrium-os"
+  install -Dm755 "target/release/atrium-compositor" "${pkgdir}/usr/bin/atrium-compositor"
+}

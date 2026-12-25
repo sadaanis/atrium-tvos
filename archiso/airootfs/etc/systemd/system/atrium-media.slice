@@ -1,0 +1,7 @@
+[Unit]
+Description=Atrium TVOS Media Hub & Background Download Slice (throttled during gameplay)
+Before=slices.target
+
+[Slice]
+CPUWeight=100
+IOWeight=100

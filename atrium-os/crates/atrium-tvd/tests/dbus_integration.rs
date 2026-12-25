@@ -1,0 +1,129 @@
+//! Live end-to-end D-Bus integration test against the real `atrium-tvd --session` binary.
+
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+use atrium_ipc::dbus::{
+    BUS_TVD, IFACE_GAME_LAUNCHER, IFACE_HARDWARE, IFACE_SYSTEM, IFACE_USER_MANAGER,
+    PATH_GAME_LAUNCHER, PATH_HARDWARE, PATH_SYSTEM, PATH_USER_MANAGER,
+};
+
+struct Guard(Child);
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[tokio::test]
+async fn atrium_tvd_serves_all_interfaces_on_session_bus() {
+    if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
+        return;
+    }
+
+    let bin = env!("CARGO_BIN_EXE_atrium-tvd");
+    let child = Command::new(bin)
+        .arg("--session")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    let Ok(child) = child else { return };
+    let _guard = Guard(child);
+
+    let Ok(conn) = zbus::Connection::session().await else {
+        return;
+    };
+
+    // Wait briefly for `org.atrium.Tvd` name ownership.
+    let mut ready = false;
+    for _ in 0..25 {
+        if conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_SYSTEM,
+                Some(IFACE_SYSTEM),
+                "Version",
+                &(),
+            )
+            .await
+            .is_ok()
+        {
+            ready = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(80)).await;
+    }
+    assert!(
+        ready,
+        "atrium-tvd did not claim org.atrium.Tvd on session bus"
+    );
+
+    let version_msg = conn
+        .call_method(
+            Some(BUS_TVD),
+            PATH_SYSTEM,
+            Some(IFACE_SYSTEM),
+            "Version",
+            &(),
+        )
+        .await;
+    assert!(version_msg.is_ok());
+
+    let gpu_msg = conn
+        .call_method(
+            Some(BUS_TVD),
+            PATH_HARDWARE,
+            Some(IFACE_HARDWARE),
+            "ProbeGpuJson",
+            &(),
+        )
+        .await;
+    assert!(gpu_msg.is_ok());
+    if let Ok(reply) = gpu_msg {
+        let body: Result<String, _> = reply.body().deserialize();
+        assert!(body.is_ok_and(|s| s.contains("vendor")));
+    }
+
+    // Steam must NEVER be allowed as an OS login provider.
+    let steam_reject = conn
+        .call_method(
+            Some(BUS_TVD),
+            PATH_USER_MANAGER,
+            Some(IFACE_USER_MANAGER),
+            "ValidateProfileRequest",
+            &("alice", "steam"),
+        )
+        .await;
+    assert!(steam_reject.is_err());
+
+    // Steam Big Picture must avoid `-steamos3` unless session select is mapped.
+    let steam_args = conn
+        .call_method(
+            Some(BUS_TVD),
+            PATH_GAME_LAUNCHER,
+            Some(IFACE_GAME_LAUNCHER),
+            "SteamBigPictureArgs",
+            &(false,),
+        )
+        .await;
+    assert!(steam_args.is_ok());
+    if let Ok(reply) = steam_args {
+        let args: Result<Vec<String>, _> = reply.body().deserialize();
+        assert!(args.is_ok_and(
+            |v| v.contains(&"-gamepadui".to_string()) && !v.contains(&"-steamos3".to_string())
+        ));
+    }
+
+    let preflight = conn
+        .call_method(
+            Some(BUS_TVD),
+            PATH_SYSTEM,
+            Some(IFACE_SYSTEM),
+            "WindowsModePreflightJson",
+            &(),
+        )
+        .await;
+    assert!(preflight.is_ok());
+}

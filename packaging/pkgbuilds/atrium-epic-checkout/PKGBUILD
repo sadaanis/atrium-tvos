@@ -1,0 +1,20 @@
+# Maintainer: Atrium TVOS <https://anid.sadaani.com>
+pkgname=atrium-epic-checkout
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Per-user WebKitGTK Epic Games Store checkout modal with NVIDIA guards and QR escape hatch'
+arch=('x86_64')
+url='https://github.com/sadaanis/atrium-tvos'
+license=('GPL-3.0-or-later')
+depends=('webkit2gtk-4.1' 'gtk3' 'atrium-tvd')
+makedepends=('cargo' 'pkgconf')
+
+build() {
+  cd "${startdir}/../../atrium-os"
+  cargo build --release -p atrium-epic-checkout
+}
+
+package() {
+  cd "${startdir}/../../atrium-os"
+  install -Dm755 "target/release/atrium-epic-checkout" "${pkgdir}/usr/bin/atrium-epic-checkout"
+}

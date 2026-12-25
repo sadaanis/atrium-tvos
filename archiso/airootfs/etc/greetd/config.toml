@@ -1,0 +1,6 @@
+[terminal]
+vt = 1
+
+[default_session]
+command = "atrium-compositor --installer"
+user = "root"

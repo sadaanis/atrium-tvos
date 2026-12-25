@@ -1,0 +1,32 @@
+# Large ISO & extracted images (keep local only — never push to git)
+CachyOS.iso
+CachyOS-iso-extracted/
+*.iso
+*.img
+*.sfs
+
+# Rust build artifacts
+**/target/
+
+# archiso / packaging build outputs
+archiso/work/
+archiso/out/
+packaging/repo/
+packaging/pkgbuilds/*/pkg/
+packaging/pkgbuilds/*/src/
+*.pkg.tar.zst
+*.pkg.tar.zst.sig
+*.db
+*.db.tar.*
+*.files
+*.files.tar.*
+
+# Secrets & local state
+.env
+*.key
+*.pem
+r2-uploaded-manifest.json
+
+# JS / OS noise
+node_modules/
+.DS_Store

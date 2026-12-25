@@ -1,0 +1,15 @@
+# Maintainer: Atrium TVOS <https://anid.sadaani.com>
+pkgname=atrium-desktop
+pkgver=1.0
+pkgrel=1
+pkgdesc='Optional one-click Desktop Mode metapackage (Hyprland + Quickshell + AUR Store)'
+arch=('x86_64')
+url='https://github.com/sadaanis/atrium-tvos'
+license=('GPL-3.0-or-later')
+depends=('hyprland' 'kitty' 'xdg-desktop-portal-hyprland' 'network-manager-applet')
+
+package() {
+  install -dm755 "${pkgdir}/usr/share/doc/atrium-desktop"
+  echo "Atrium TVOS optional Desktop Mode metapackage." \
+    > "${pkgdir}/usr/share/doc/atrium-desktop/README"
+}

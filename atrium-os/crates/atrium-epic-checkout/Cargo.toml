@@ -1,0 +1,34 @@
+[package]
+name = "atrium-epic-checkout"
+description = "Per-user WebKitGTK Epic Games Store checkout modal with NVIDIA guards, QR escape hatch, and post-purchase sync hook"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "atrium-epic-checkout"
+path = "src/main.rs"
+
+[features]
+default = ["gtk-webview"]
+gtk-webview = ["dep:gtk", "dep:webkit2gtk"]
+
+[dependencies]
+atrium-ipc.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+zbus.workspace = true
+
+gtk = { version = "0.18", optional = true }
+webkit2gtk = { version = "=2.0.2", features = ["v2_38"], optional = true }
+
+[lints]
+workspace = true

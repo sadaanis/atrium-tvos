@@ -1,0 +1,32 @@
+name: Build Atrium TVOS ISO (GitHub Releases Only — Zero R2 Overage)
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  iso:
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install archiso and github-cli
+        run: pacman -Syu --noconfirm archiso github-cli
+      - name: Build ISO
+        run: bash archiso/build-iso.sh
+      - name: Publish ISO and SHA-256 checksum to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd archiso/out
+          sha256sum atrium-tvos-*.iso > SHA256SUMS.txt
+          gh release upload "${GITHUB_REF_NAME}" --clobber atrium-tvos-*.iso SHA256SUMS.txt || \
+            gh release create "${GITHUB_REF_NAME}" --title "Atrium TVOS ${GITHUB_REF_NAME}" \
+              --notes "Atrium TVOS ISO release (hosted exclusively on GitHub Releases)." \
+              atrium-tvos-*.iso SHA256SUMS.txt

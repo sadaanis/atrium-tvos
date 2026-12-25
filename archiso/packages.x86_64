@@ -1,0 +1,62 @@
+# Base OS & Boot
+base
+base-devel
+btrfs-progs
+dosfstools
+efibootmgr
+networkmanager
+iwd
+bluez
+bluez-utils
+pipewire
+pipewire-pulse
+pipewire-alsa
+wireplumber
+flatpak
+podman
+ddcutil
+polkit
+greetd
+inputplumber
+
+# Selective CachyOS Kernels, Schedulers, Boot & Signing (Zero ISO Forking)
+linux-cachyos
+linux-cachyos-headers
+scx-scheds
+ananicy-cpp
+cachyos-ananicy-rules
+systemd-boot-cachyos-signed
+cachyos-eac-signing-key
+cachyos-settings
+sbctl
+sbsigntools
+tpm2-tools
+
+# Gaming Runtime & Drivers
+proton-cachyos-slr
+proton-cachyos-native
+gamescope
+mangohud
+gamemode
+steam
+xorg-xwayland
+mesa
+vulkan-radeon
+vulkan-intel
+lib32-mesa
+lib32-vulkan-radeon
+lib32-vulkan-intel
+libva-intel-driver
+intel-media-driver
+
+# Media Stack (Opt-in/Toggleable)
+jellyfin-server
+jellyfin-ffmpeg
+
+# Atrium TVOS Native Rust Packages (from [atrium-tvos] repo)
+atrium-compositor
+atrium-tvd
+atrium-pam-pin
+atrium-installer
+atrium-shell
+atrium-epic-checkout

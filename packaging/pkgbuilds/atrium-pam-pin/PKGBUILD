@@ -1,0 +1,20 @@
+# Maintainer: Atrium TVOS <https://anid.sadaani.com>
+pkgname=atrium-pam-pin
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Pure-Rust PAM module for Atrium TVOS 4-button controller PIN login'
+arch=('x86_64')
+url='https://github.com/sadaanis/atrium-tvos'
+license=('GPL-3.0-or-later')
+depends=('pam')
+makedepends=('cargo')
+
+build() {
+  cd "${startdir}/../../atrium-os"
+  cargo build --release --locked -p atrium-pam-pin
+}
+
+package() {
+  cd "${startdir}/../../atrium-os"
+  install -Dm755 "target/release/libpam_atrium_pin.so" "${pkgdir}/usr/lib/security/pam_atrium_pin.so"
+}

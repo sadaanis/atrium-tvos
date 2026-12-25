@@ -1,0 +1,4 @@
+# Enable wake-on-controller for Bluetooth adapters and USB gamepads/2.4 GHz dongles
+ACTION=="add|change", SUBSYSTEM=="usb", ATTR{bDeviceClass}=="e0", ATTR{power/wakeup}="enabled"
+ACTION=="add|change", SUBSYSTEM=="usb", ENV{ID_INPUT_JOYSTICK}=="1", ATTR{power/wakeup}="enabled"
+ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="js*", ATTRS{power/wakeup}=="*", ATTR{power/wakeup}="enabled"

@@ -1,0 +1,40 @@
+[package]
+name = "atrium-compositor"
+description = "Purpose-built 10-foot 4-plane Wayland compositor for Atrium TVOS on Smithay 0.7"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "atrium-compositor"
+path = "src/main.rs"
+
+[dependencies]
+atrium-ipc.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+serde.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+zbus.workspace = true
+
+calloop = "0.14"
+smithay = { version = "0.7", default-features = false, features = [
+    "wayland_frontend",
+    "backend_winit",
+    "backend_drm",
+    "backend_gbm",
+    "backend_egl",
+    "backend_udev",
+    "backend_libinput",
+    "backend_session_libseat",
+    "renderer_gl",
+    "xwayland",
+    "desktop",
+] }
+
+[lints]
+workspace = true

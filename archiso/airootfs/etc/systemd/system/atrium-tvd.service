@@ -1,0 +1,14 @@
+[Unit]
+Description=Atrium TVOS Privileged System Daemon
+After=dbus.service NetworkManager.service bluetooth.service
+Wants=dbus.service
+
+[Service]
+Type=dbus
+BusName=org.atrium.Tvd
+ExecStart=/usr/bin/atrium-tvd
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

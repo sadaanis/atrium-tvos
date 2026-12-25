@@ -1,0 +1,20 @@
+[package]
+name = "atrium-installer"
+description = "Controller-navigable gpui-ce live ISO installer for Atrium TVOS"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "atrium-installer"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+gpui.workspace = true
+gpui_platform.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+atrium-ipc = { path = "../../../atrium-os/crates/atrium-ipc" }

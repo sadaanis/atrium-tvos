@@ -1,0 +1,71 @@
+//! `atrium-tvd` — Privileged headless Rust system daemon for Atrium TVOS.
+
+mod auth;
+mod flatpak;
+mod hardware;
+mod launcher;
+mod media;
+mod steam;
+mod system;
+mod users;
+mod windows_mode;
+
+use anyhow::{Context, Result};
+use atrium_ipc::dbus::{
+    BUS_TVD, PATH_GAME_LAUNCHER, PATH_HARDWARE, PATH_MEDIA, PATH_SYSTEM, PATH_USER_MANAGER,
+};
+use clap::Parser;
+use zbus::connection;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "atrium-tvd",
+    version,
+    about = "Atrium TVOS privileged system daemon"
+)]
+struct Cli {
+    /// Bind to the session D-Bus instead of the system bus (for non-root development/tests).
+    #[arg(long)]
+    session: bool,
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .init();
+
+    let cli = Cli::parse();
+    let builder = if cli.session {
+        connection::Builder::session().context("failed to open session D-Bus builder")?
+    } else {
+        connection::Builder::system().context("failed to open system D-Bus builder")?
+    };
+
+    let _conn = builder
+        .name(BUS_TVD)
+        .context("failed to request bus name org.atrium.Tvd")?
+        .serve_at(PATH_SYSTEM, system::SystemService::new())
+        .context("failed to serve org.atrium.System")?
+        .serve_at(PATH_USER_MANAGER, users::UserManagerService::new())
+        .context("failed to serve org.atrium.UserManager")?
+        .serve_at(PATH_GAME_LAUNCHER, launcher::GameLauncherService::new())
+        .context("failed to serve org.atrium.GameLauncher")?
+        .serve_at(PATH_MEDIA, media::MediaService::new())
+        .context("failed to serve org.atrium.Media")?
+        .serve_at(PATH_HARDWARE, hardware::HardwareService::new())
+        .context("failed to serve org.atrium.Hardware")?
+        .build()
+        .await
+        .context("failed to start atrium-tvd D-Bus connection")?;
+
+    tracing::info!(bus = BUS_TVD, session = cli.session, "atrium-tvd ready");
+    tokio::signal::ctrl_c()
+        .await
+        .context("failed to wait for shutdown signal")?;
+    tracing::info!("atrium-tvd shutting down cleanly");
+    Ok(())
+}

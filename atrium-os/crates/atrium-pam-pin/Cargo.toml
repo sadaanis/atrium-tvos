@@ -1,0 +1,23 @@
+[package]
+name = "atrium-pam-pin"
+description = "Pure-Rust PAM module and Argon2id store for 4-button controller PIN authentication"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pam_atrium_pin"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+atrium-ipc.workspace = true
+argon2.workspace = true
+libc.workspace = true
+rand_core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

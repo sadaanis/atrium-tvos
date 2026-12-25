@@ -1,0 +1,16 @@
+[package]
+name = "atrium-ipc"
+description = "Shared typed zbus D-Bus interfaces, enums, and DTOs for Atrium TVOS"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+zbus.workspace = true
+
+[lints]
+workspace = true

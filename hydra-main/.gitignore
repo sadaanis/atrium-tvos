@@ -1,0 +1,30 @@
+/target
+.vscode/
+.DS_Store
+__pycache__
+*.log*
+Future-updates.md
+TO-DO.md
+.planning/
+.claude/
+.cache/
+
+# Build-time configuration (see .env.example)
+.env
+.env.local
+.env.*.local
+
+# Hydra's sidecars: the Legendary bundle and the Epic prerequisite runner are
+# downloaded or built locally, never committed
+/legendary/
+/epic-prerequisite-runner/target/
+/tools/*/target/
+/binaries/epic-prerequisite-runner/
+/binaries/save-stats/
+/binaries/wine-helpers/
+/crates/hydra-torrent/bridge/build/
+/crates/hydra-torrent/bridge/vcpkg_installed/
+
+# Node dependencies and package output
+node_modules/
+/dist/

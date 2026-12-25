@@ -1,0 +1,18 @@
+[package]
+name = "atrium-bridge"
+description = "ESP32 Atrium Bridge USB auto-detector, GitHub firmware manifest verifier, espflash runner, and IR NVS framing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+atrium-ipc.workspace = true
+hex = "0.4"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+
+[lints]
+workspace = true

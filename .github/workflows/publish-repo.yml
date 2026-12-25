@@ -1,0 +1,33 @@
+name: Publish Signed Pacman Repo (GitHub Releases First)
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: archlinux
+    steps:
+      - uses: actions/checkout@v4
+      - name: Import GPG signing key
+        if: env.ATRIUM_GPG_PRIVATE_KEY != ''
+        env:
+          ATRIUM_GPG_PRIVATE_KEY: ${{ secrets.ATRIUM_GPG_PRIVATE_KEY }}
+        run: |
+          echo "$ATRIUM_GPG_PRIVATE_KEY" | gpg --batch --import
+      - name: Build, sign, and publish to free GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ATRIUM_GPG_KEY: ${{ secrets.ATRIUM_GPG_KEY_ID }}
+          ATRIUM_GH_REPO: ${{ github.repository }}
+        run: bash packaging/scripts/build-repo.sh --upload-gh
+      - name: Optional guarded Cloudflare R2 mirror (disabled by default)
+        if: vars.ENABLE_R2_MIRROR == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          ATRIUM_R2_BUCKET: ${{ vars.ATRIUM_R2_BUCKET || 'atrium-tvos-repo' }}
+        run: bash packaging/scripts/r2-guard.sh --bucket "$ATRIUM_R2_BUCKET" --dir packaging/repo/x86_64 --prefix x86_64

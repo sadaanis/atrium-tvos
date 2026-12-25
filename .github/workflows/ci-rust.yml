@@ -1,0 +1,28 @@
+name: CI — Rust Workspaces
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Install system dev libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwayland-dev libdrm-dev libgbm-dev libinput-dev libseat-dev \
+            libudev-dev libxkbcommon-dev libegl-dev libgles2-mesa-dev \
+            libpam0g-dev libdbus-1-dev pkg-config
+      - name: atrium-os quality gate
+        working-directory: atrium-os
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace

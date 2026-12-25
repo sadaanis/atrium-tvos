@@ -1,0 +1,20 @@
+# Maintainer: Atrium TVOS <https://anid.sadaani.com>
+pkgname=atrium-installer
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Controller-navigable gpui-ce live ISO installer for Atrium TVOS'
+arch=('x86_64')
+url='https://github.com/sadaanis/atrium-tvos'
+license=('GPL-3.0-or-later')
+depends=('btrfs-progs' 'dosfstools' 'parted' 'efibootmgr' 'arch-install-scripts')
+makedepends=('cargo' 'pkgconf')
+
+build() {
+  cd "${startdir}/../../hydra-main"
+  cargo build --release -p atrium-installer
+}
+
+package() {
+  cd "${startdir}/../../hydra-main"
+  install -Dm755 "target/release/atrium-installer" "${pkgdir}/usr/bin/atrium-installer"
+}

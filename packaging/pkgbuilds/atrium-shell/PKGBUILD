@@ -1,0 +1,20 @@
+# Maintainer: Atrium TVOS <https://anid.sadaani.com>
+pkgname=atrium-shell
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Atrium TVOS unified pure-Rust gpui-ce console shell (Hydra Neo v5.0.4 fork)'
+arch=('x86_64')
+url='https://github.com/sadaanis/atrium-tvos'
+license=('GPL-3.0-or-later')
+depends=('atrium-compositor' 'atrium-tvd' 'wayland' 'pipewire')
+makedepends=('cargo' 'pkgconf')
+
+build() {
+  cd "${startdir}/../../hydra-main"
+  cargo build --release -p atrium-shell
+}
+
+package() {
+  cd "${startdir}/../../hydra-main"
+  install -Dm755 "target/release/atrium-shell" "${pkgdir}/usr/bin/atrium-shell"
+}

@@ -1,0 +1,20 @@
+# Maintainer: Atrium TVOS <https://anid.sadaani.com>
+pkgname=atrium-tvd
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Privileged headless Rust system daemon for Atrium TVOS'
+arch=('x86_64')
+url='https://github.com/sadaanis/atrium-tvos'
+license=('GPL-3.0-or-later')
+depends=('dbus' 'polkit' 'flatpak' 'networkmanager' 'bluez' 'pipewire' 'wireplumber')
+makedepends=('cargo' 'pkgconf')
+
+build() {
+  cd "${startdir}/../../atrium-os"
+  cargo build --release --locked -p atrium-tvd
+}
+
+package() {
+  cd "${startdir}/../../atrium-os"
+  install -Dm755 "target/release/atrium-tvd" "${pkgdir}/usr/bin/atrium-tvd"
+}

@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Pre-suspend guard to prevent false wakes from noisy 2.4 GHz wireless controller dongles.
+set -euo pipefail
+
+case "${1:-}" in
+  pre)
+    for dev in /sys/bus/usb/devices/*/power/wakeup; do
+      [[ -f "$dev" ]] || continue
+      if [[ -f "$(dirname "$dev")/manufacturer" ]] && grep -qiE '2\.4g|dongle|receiver' "$(dirname "$dev")/product" 2>/dev/null; then
+        echo "disabled" > "$dev" || true
+      fi
+    done
+    ;;
+  post)
+    udevadm trigger --subsystem-match=usb --action=change || true
+    ;;
+esac

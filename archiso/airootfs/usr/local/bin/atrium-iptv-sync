@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+CACHE_DIR="/var/lib/atrium/iptv"
+SOURCE_URL="${ATRIUM_IPTV_URL:-https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8}"
+mkdir -p "$CACHE_DIR"
+TMP_FILE="${CACHE_DIR}/channels.m3u.tmp"
+curl -fsSL --max-time 30 "$SOURCE_URL" -o "$TMP_FILE"
+mv "$TMP_FILE" "${CACHE_DIR}/channels.m3u"

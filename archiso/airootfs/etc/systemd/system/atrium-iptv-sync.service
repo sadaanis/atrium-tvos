@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily Atrium TVOS legal IPTV M3U playlist sync
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Slice=atrium-media.slice
+ExecStart=/usr/local/bin/atrium-iptv-sync

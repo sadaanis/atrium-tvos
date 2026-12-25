@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "modules": [
+    {
+      "id": "cec-wol",
+      "name": "HDMI-CEC + Wi-Fi WoL",
+      "chip": "esp32s3",
+      "version": "1.0.0",
+      "url": "https://github.com/sadaanis/atrium-tvos/releases/download/esp32-bridge-v1.0/atrium-bridge-cec-wol.bin",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "features": ["hdmi-cec", "wifi-wol"]
+    },
+    {
+      "id": "ir-nvs",
+      "name": "IR Receiver & Blaster (NVS Learning)",
+      "chip": "esp32c3",
+      "version": "1.0.0",
+      "url": "https://github.com/sadaanis/atrium-tvos/releases/download/esp32-bridge-v1.0/atrium-bridge-ir-nvs.bin",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "features": ["ir-rx", "ir-tx", "nvs-learn"]
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+[package]
+name = "atrium-tv-control"
+description = "Software LAN TV control (Samsung Tizen, LG webOS, Roku ECP, Android TV/Bravia) and DDC/CI monitor backend"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+atrium-ipc.workspace = true
+base64 = "0.22"
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily Atrium TVOS legal IPTV playlist sync timer
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=15m
+
+[Install]
+WantedBy=timers.target
