@@ -40,6 +40,18 @@ static INLINE_SVGS: &[(&str, &str)] = &[
         "icons/hard-drive.svg",
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 13h20M6 16h.01M10 16h.01"/></svg>"##,
     ),
+    (
+        "icons/nvme.svg",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="8" rx="1.5"/><rect x="6" y="10.5" width="4" height="3" rx="0.5"/><rect x="12" y="10.5" width="5" height="3" rx="0.5"/></svg>"##,
+    ),
+    (
+        "icons/pie-chart.svg",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12A9 9 0 1 1 12 3v9z"/><path d="M14.5 3.4A9 9 0 0 1 20.6 9.5H14.5z"/></svg>"##,
+    ),
+    (
+        "icons/wifi.svg",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5a11 11 0 0 1 14 0M8.5 16a6 6 0 0 1 7 0"/><circle cx="12" cy="19" r="1" fill="#fff"/></svg>"##,
+    ),
 ];
 
 pub struct InstallerAssets;

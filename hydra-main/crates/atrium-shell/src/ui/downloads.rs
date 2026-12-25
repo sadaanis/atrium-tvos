@@ -1,7 +1,8 @@
-//! Screen 17 — Downloads & Shared Console Storage Manager.
+//! Screen 17 — Downloads & Shared Console Storage Manager (matched to Reference `34578914`).
 //!
-//! Displays live host disk usage (`df`) in a 3-segment monochrome bar alongside active and queued
-//! download cards (with a calm empty state when the download queue is idle).
+//! Displays live host disk usage (`df`) in a 3-segment monochrome bar with dot-bulleted legend
+//! (`• Games`, `• Media & Cache`, `• Free Space`), active download card with right-aligned
+//! `Pause` + `Cancel` pills, and queued rows (or calm empty state when queue is idle).
 
 use std::time::Instant;
 
@@ -24,6 +25,10 @@ impl AtriumShellView {
             .filter(|d| !d.active)
             .cloned()
             .collect();
+        let used_gb = self
+            .telemetry
+            .storage_total_gb
+            .saturating_sub(self.telemetry.storage_free_gb);
 
         div()
             .relative()
@@ -32,19 +37,17 @@ impl AtriumShellView {
             .flex_col()
             .justify_between()
             .overflow_hidden()
-            .child(theme::ambient_backdrop(
-                Some("backdrops/hero-waves.webp"),
-                22.0,
-                true,
-                opaque,
-            ))
-            // Header
+            .child(theme::ambient_backdrop(None, 0.0, true, opaque))
+            // Header: ▲ <- download DOWNLOADS & STORAGE
             .child(
                 div()
                     .relative()
                     .w_full()
                     .px(s.margin_x())
                     .pt(s.margin_top())
+                    .pb(s.px(16.0))
+                    .border_b_1()
+                    .border_color(theme::border_chrome())
                     .flex()
                     .flex_row()
                     .justify_between()
@@ -54,7 +57,8 @@ impl AtriumShellView {
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(s.px(18.0))
+                            .gap(s.px(16.0))
+                            .child(theme::atrium_triangle(s.px(24.0)))
                             .child(
                                 div()
                                     .p(s.px(4.0))
@@ -144,6 +148,7 @@ impl AtriumShellView {
                             .child(
                                 div()
                                     .flex_1()
+                                    .min_w_0()
                                     .flex()
                                     .flex_col()
                                     .gap(s.px(12.0))
@@ -152,94 +157,68 @@ impl AtriumShellView {
                                             .flex()
                                             .flex_row()
                                             .items_center()
-                                            .justify_between()
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .flex_row()
-                                                    .items_center()
-                                                    .gap(s.px(12.0))
-                                                    .child(s.title_page(div()).child(dl.title))
-                                                    .child(components::badge_pill(
-                                                        dl.source.label(),
-                                                        true,
-                                                        s,
-                                                    )),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(s.px(22.0))
-                                                    .font_weight(FontWeight::BOLD)
-                                                    .font_features(theme::tabular_nums())
-                                                    .text_color(theme::text_primary())
-                                                    .child(format!(
-                                                        "{}%",
-                                                        (dl.progress * 100.0).round() as u32
-                                                    )),
-                                            ),
+                                            .gap(s.px(12.0))
+                                            .child(s.title_page(div()).child(dl.title))
+                                            .child(components::badge_pill(
+                                                dl.source.label(),
+                                                true,
+                                                s,
+                                            )),
                                     )
                                     .child(components::monochrome_progress_bar(dl.progress, 6.0, s))
                                     .child(
-                                        div()
-                                            .flex()
-                                            .flex_row()
-                                            .items_center()
-                                            .justify_between()
-                                            .child(
-                                                s.caption_meta(div())
-                                                    .font_features(theme::tabular_nums())
-                                                    .child(format!(
-                                                        "{}  •  {}",
-                                                        dl.size_label, dl.speed_eta
-                                                    )),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .flex_row()
-                                                    .gap(s.px(10.0))
-                                                    .child(
-                                                        components::glass_pill_button(
-                                                            if dl.paused { "Resume" } else { "Pause" },
-                                                            None,
-                                                            self.focus.is_focused("downloads:pause"),
-                                                            s,
-                                                            opaque,
-                                                        )
-                                                        .cursor_pointer()
-                                                        .on_mouse_down(
-                                                            gpui::MouseButton::Left,
-                                                            cx.listener(|v, _, _, cx| {
-                                                                if let Some(d) = v
-                                                                    .downloads
-                                                                    .iter_mut()
-                                                                    .find(|x| x.active)
-                                                                {
-                                                                    d.paused = !d.paused;
-                                                                }
-                                                                cx.notify();
-                                                            }),
-                                                        ),
-                                                    )
-                                                    .child(
-                                                        components::glass_pill_button(
-                                                            "Cancel",
-                                                            None,
-                                                            self.focus
-                                                                .is_focused("downloads:cancel"),
-                                                            s,
-                                                            opaque,
-                                                        )
-                                                        .cursor_pointer()
-                                                        .on_mouse_down(
-                                                            gpui::MouseButton::Left,
-                                                            cx.listener(|v, _, _, cx| {
-                                                                v.downloads.retain(|x| !x.active);
-                                                                cx.notify();
-                                                            }),
-                                                        ),
-                                                    ),
-                                            ),
+                                        s.caption_meta(div())
+                                            .font_features(theme::tabular_nums())
+                                            .child(format!(
+                                                "{}  •  {}",
+                                                dl.size_label, dl.speed_eta
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(s.px(10.0))
+                                    .child(
+                                        components::glass_pill_button(
+                                            if dl.paused { "Resume" } else { "Pause" },
+                                            None,
+                                            self.focus.is_focused("downloads:pause"),
+                                            s,
+                                            opaque,
+                                        )
+                                        .cursor_pointer()
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Left,
+                                            cx.listener(|v, _, _, cx| {
+                                                if let Some(d) =
+                                                    v.downloads.iter_mut().find(|x| x.active)
+                                                {
+                                                    d.paused = !d.paused;
+                                                }
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        components::glass_pill_button(
+                                            "Cancel",
+                                            None,
+                                            self.focus.is_focused("downloads:cancel"),
+                                            s,
+                                            opaque,
+                                        )
+                                        .cursor_pointer()
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Left,
+                                            cx.listener(|v, _, _, cx| {
+                                                v.downloads.retain(|x| !x.active);
+                                                cx.notify();
+                                            }),
+                                        ),
                                     ),
                             )
                             .into_any_element()
@@ -259,13 +238,12 @@ impl AtriumShellView {
                             .flex_1()
                             .flex()
                             .flex_col()
-                            .gap(s.px(10.0))
-                            .child(s.micro_label(div()).child("QUEUE"))
+                            .gap(s.px(12.0))
                             .children(queued.into_iter().map(|q| {
                                 components::glass_surface(GlassVariant::Card, s, opaque)
                                     .w_full()
-                                    .px(s.px(18.0))
-                                    .py(s.px(12.0))
+                                    .px(s.px(20.0))
+                                    .py(s.px(14.0))
                                     .flex()
                                     .flex_row()
                                     .items_center()
@@ -275,11 +253,11 @@ impl AtriumShellView {
                                             .flex()
                                             .flex_row()
                                             .items_center()
-                                            .gap(s.px(14.0))
+                                            .gap(s.px(16.0))
                                             .child(
                                                 div()
-                                                    .w(s.px(64.0))
-                                                    .h(s.px(38.0))
+                                                    .w(s.px(88.0))
+                                                    .h(s.px(50.0))
                                                     .rounded(s.r_tag())
                                                     .overflow_hidden()
                                                     .child(components::cover_image(
@@ -291,12 +269,29 @@ impl AtriumShellView {
                                                 div()
                                                     .flex()
                                                     .flex_col()
+                                                    .gap(s.px(2.0))
                                                     .child(
                                                         div()
-                                                            .text_size(s.px(15.0))
-                                                            .font_weight(FontWeight::MEDIUM)
-                                                            .text_color(theme::text_primary())
-                                                            .child(q.title),
+                                                            .flex()
+                                                            .flex_row()
+                                                            .items_center()
+                                                            .gap(s.px(10.0))
+                                                            .child(
+                                                                div()
+                                                                    .text_size(s.px(16.0))
+                                                                    .font_weight(
+                                                                        FontWeight::SEMIBOLD,
+                                                                    )
+                                                                    .text_color(
+                                                                        theme::text_primary(),
+                                                                    )
+                                                                    .child(q.title),
+                                                            )
+                                                            .child(components::badge_pill(
+                                                                q.source.label(),
+                                                                false,
+                                                                s,
+                                                            )),
                                                     )
                                                     .child(
                                                         s.caption_meta(div())
@@ -310,13 +305,14 @@ impl AtriumShellView {
                                             .flex()
                                             .flex_row()
                                             .items_center()
-                                            .gap(s.px(12.0))
-                                            .child(components::badge_pill(
-                                                q.source.label(),
-                                                false,
-                                                s,
-                                            ))
-                                            .child(s.caption_meta(div()).child(q.status_label)),
+                                            .gap(s.px(10.0))
+                                            .child(s.caption_meta(div()).child(q.status_label))
+                                            .child(
+                                                div()
+                                                    .size(s.px(8.0))
+                                                    .rounded(s.r_pill())
+                                                    .bg(theme::text_muted()),
+                                            ),
                                     )
                             })),
                     )
@@ -340,8 +336,7 @@ impl AtriumShellView {
                                             .font_features(theme::tabular_nums())
                                             .text_color(theme::text_primary())
                                             .child(format!(
-                                                "{} GB free of {} GB",
-                                                self.telemetry.storage_free_gb,
+                                                "{used_gb} GB Used of {} GB",
                                                 self.telemetry.storage_total_gb
                                             )),
                                     ),
@@ -350,36 +345,59 @@ impl AtriumShellView {
                                 self.telemetry.storage_games_gb,
                                 self.telemetry.storage_media_gb,
                                 self.telemetry.storage_free_gb,
-                                12.0,
+                                10.0,
                                 s,
                             ))
                             .child(
                                 div()
                                     .flex()
-                                    .flex_col()
-                                    .gap(s.px(6.0))
-                                    .child(
-                                        s.caption_meta(div())
-                                            .font_features(theme::tabular_nums())
-                                            .text_color(theme::text_primary())
-                                            .child(format!(
-                                                "Games {} GB  •  Media & Cache {} GB  •  Free {} GB",
-                                                self.telemetry.storage_games_gb,
-                                                self.telemetry.storage_media_gb,
-                                                self.telemetry.storage_free_gb
-                                            )),
-                                    )
-                                    .child(s.caption_meta(div()).child(
-                                        "Shared game binaries in /var/lib/atrium/games • saves isolated per profile.",
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(s.px(22.0))
+                                    .child(legend_dot(
+                                        "Games",
+                                        self.telemetry.storage_games_gb,
+                                        theme::bar_segment_light(),
+                                        s,
+                                    ))
+                                    .child(legend_dot(
+                                        "Media & Cache",
+                                        self.telemetry.storage_media_gb,
+                                        theme::bar_segment_mid(),
+                                        s,
+                                    ))
+                                    .child(legend_dot(
+                                        "Free Space",
+                                        self.telemetry.storage_free_gb,
+                                        theme::bar_segment_dark(),
+                                        s,
                                     )),
-                            ),
+                            )
+                            .child(s.caption_meta(div()).child(
+                                "Game binaries are shared across profiles while saves and logins stay private per user.",
+                            )),
                     ),
             )
             .child(components::bottom_telemetry_bar(
                 &self.telemetry,
-                &[("A", "Pause / Resume"), ("X", "Cancel"), ("B", "Back")],
+                &[("A", "Manage"), ("X", "Pause All"), ("B", "Back")],
                 s,
                 opaque,
             ))
     }
+}
+
+fn legend_dot(label: &str, gb: u64, color: gpui::Rgba, s: Scale) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(s.px(8.0))
+        .child(div().size(s.px(8.0)).rounded(s.r_pill()).bg(color))
+        .child(
+            s.caption_meta(div())
+                .font_features(theme::tabular_nums())
+                .text_color(theme::text_primary())
+                .child(format!("{label} {gb} GB")),
+        )
 }

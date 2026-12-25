@@ -1,9 +1,9 @@
-//! Screen 18b — All-in-One Media Hub & Live TV EPG.
+//! Screen 18b — All-in-One Media Hub & Live TV EPG (matched to Reference `4800a296`).
 //!
-//! Centered tabs (`Continue Watching`, `Movies & Shows`, `Live TV`, `Recordings`).
-//! Upper stage pairs a featured Live TV preview card beside a compact `MEDIA STATUS` card
-//! bound to live `atrium-tvd` hardware-decode state. Lower stage renders a monochrome
-//! smoked-glass EPG timeline grid (or calm empty state when no IPTV playlist is synced).
+//! Header `▲ ATRIUM` + `Home`/`TV` left, centered tab pill, search & gear right.
+//! Upper stage pairs a featured Live TV preview card (`• LIVE` top-left, specs bottom-left,
+//! solid white `Watch Live` CTA bottom-right) beside a compact `MEDIA STATUS` card with
+//! icon-prefixed rows. Lower stage renders a crisp monochrome EPG grid (or calm empty state).
 
 use std::time::Instant;
 
@@ -35,12 +35,7 @@ impl AtriumShellView {
             .flex_col()
             .justify_between()
             .overflow_hidden()
-            .child(theme::ambient_backdrop(
-                Some("backdrops/hero-cinema.webp"),
-                18.0,
-                true,
-                opaque,
-            ))
+            .child(theme::ambient_backdrop(None, 0.0, true, opaque))
             // Header
             .child(
                 div()
@@ -57,7 +52,23 @@ impl AtriumShellView {
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(s.px(20.0))
+                            .gap(s.px(18.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(s.px(10.0))
+                                    .child(theme::atrium_triangle(s.px(22.0)))
+                                    .child(
+                                        div()
+                                            .text_size(s.px(16.0))
+                                            .font_weight(FontWeight::BOLD)
+                                            .letter_spacing(s.px(1.2))
+                                            .text_color(theme::text_primary())
+                                            .child("ATRIUM"),
+                                    ),
+                            )
                             .child(
                                 div()
                                     .p(s.px(4.0))
@@ -70,9 +81,9 @@ impl AtriumShellView {
                                             cx.notify();
                                         }),
                                     )
-                                    .child(theme::icon_svg("home", s.px(22.0), false)),
+                                    .child(theme::icon_svg("home", s.px(20.0), false)),
                             )
-                            .child(theme::icon_svg("tv", s.px(22.0), true)),
+                            .child(theme::icon_svg("tv", s.px(20.0), true)),
                     )
                     .child(
                         components::glass_surface(GlassVariant::Pill, s, opaque)
@@ -157,15 +168,15 @@ impl AtriumShellView {
                     .w_full()
                     .flex_1()
                     .px(s.margin_x())
-                    .py(s.px(24.0))
+                    .py(s.px(26.0))
                     .flex()
                     .flex_col()
-                    .gap(s.px(20.0))
+                    .gap(s.px(22.0))
                     // Upper Stage: Featured Preview + Compact MEDIA STATUS
                     .child(
                         div()
                             .w_full()
-                            .h(s.px(250.0))
+                            .h(s.px(290.0))
                             .flex()
                             .flex_row()
                             .gap(s.gutter_lg())
@@ -173,13 +184,14 @@ impl AtriumShellView {
                                 div()
                                     .relative()
                                     .flex_1()
+                                    .min_w_0()
                                     .h_full()
                                     .rounded(s.r_panel())
                                     .overflow_hidden()
                                     .border_1()
                                     .border_color(theme::border_card())
                                     .child(components::cover_image(
-                                        "backdrops/hero-skyline.webp",
+                                        "backdrops/hero-cinema.webp",
                                         s.r_panel(),
                                     ))
                                     .child(
@@ -192,6 +204,34 @@ impl AtriumShellView {
                                                 linear_color_stop(theme::scrim_bottom(), 1.0),
                                             )),
                                     )
+                                    // Top-left • LIVE badge
+                                    .child(
+                                        components::glass_surface(GlassVariant::Pill, s, opaque)
+                                            .absolute()
+                                            .left(s.px(20.0))
+                                            .top(s.px(20.0))
+                                            .px(s.px(12.0))
+                                            .py(s.px(5.0))
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(s.px(7.0))
+                                            .child(
+                                                div()
+                                                    .size(s.px(6.0))
+                                                    .rounded(s.r_pill())
+                                                    .bg(theme::text_primary()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(s.px(11.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .letter_spacing(s.px(0.9))
+                                                    .text_color(theme::text_primary())
+                                                    .child("LIVE"),
+                                            ),
+                                    )
+                                    // Bottom row: title + specs left, solid white Watch Live right
                                     .child(
                                         div()
                                             .absolute()
@@ -200,91 +240,82 @@ impl AtriumShellView {
                                             .bottom_0()
                                             .p(s.px(24.0))
                                             .flex()
-                                            .flex_col()
-                                            .gap(s.px(8.0))
+                                            .flex_row()
+                                            .items_end()
+                                            .justify_between()
+                                            .gap(s.px(16.0))
                                             .child(
                                                 div()
                                                     .flex()
-                                                    .flex_row()
-                                                    .items_center()
-                                                    .gap(s.px(10.0))
-                                                    .child(components::badge_pill("LIVE", true, s))
-                                                    .child(
-                                                        s.caption_meta(div())
-                                                            .child("Public Free-TV Stream"),
-                                                    ),
+                                                    .flex_col()
+                                                    .gap(s.px(4.0))
+                                                    .child(s.title_page(div()).child(
+                                                        if tab == MediaTab::LiveTv {
+                                                            "Atrium Live TV Hub"
+                                                        } else {
+                                                            "Jellyfin & Moonfin"
+                                                        },
+                                                    ))
+                                                    .child(s.caption_meta(div()).child(
+                                                        "Public Free-TV  •  Hardware Decoded  •  IPTV",
+                                                    )),
                                             )
-                                            .child(
-                                                s.title_page(div()).child(if tab == MediaTab::LiveTv {
-                                                    "Atrium Live TV & Public Channels"
-                                                } else {
-                                                    "Jellyfin & Moonfin Media Hub"
-                                                }),
-                                            )
-                                            .child(s.caption_meta(div()).child(
-                                                "Hardware-decoded playback  •  Remote and controller ready",
+                                            .child(components::primary_pill_button(
+                                                "Watch Live",
+                                                None,
+                                                self.focus.is_focused("media:0"),
+                                                channel_count == 0,
+                                                s,
                                             )),
                                     ),
                             )
                             // Compact MEDIA STATUS card
                             .child(
                                 components::glass_surface(GlassVariant::Panel, s, opaque)
-                                    .w(s.px(320.0))
+                                    .w(s.px(350.0))
                                     .h_full()
-                                    .p(s.px(22.0))
+                                    .p(s.px(24.0))
                                     .flex_none()
                                     .flex()
                                     .flex_col()
                                     .justify_between()
-                                    .child(s.micro_label(div()).child("MEDIA STATUS"))
                                     .child(
                                         div()
                                             .flex()
                                             .flex_col()
-                                            .gap(s.px(12.0))
-                                            .child(status_kv(
-                                                "Client",
-                                                "Jellyfin / Moonfin",
+                                            .gap(s.px(18.0))
+                                            .child(s.micro_label(div()).child("MEDIA STATUS"))
+                                            .child(status_icon_row(
+                                                "automation",
+                                                "Server",
+                                                "Jellyfin Local",
                                                 s,
                                             ))
-                                            .child(status_kv("Decode", hwaccel, s))
-                                            .child(status_kv(
-                                                "Channels",
+                                            .child(status_icon_row(
+                                                "cpu",
+                                                "Hardware Decode",
+                                                hwaccel,
+                                                s,
+                                            ))
+                                            .child(status_icon_row(
+                                                "refresh",
+                                                "Guide Sync",
                                                 &if channel_count == 0 {
-                                                    "None synced".to_string()
+                                                    "Not synced yet".to_string()
                                                 } else {
-                                                    format!("{channel_count} synced")
+                                                    format!("{channel_count} channels")
                                                 },
                                                 s,
                                             )),
                                     )
                                     .child(
-                                        components::glass_pill_button(
-                                            "Open Media Settings",
-                                            None,
-                                            false,
-                                            s,
-                                            opaque,
-                                        )
-                                        .w_full()
-                                        .cursor_pointer()
-                                        .on_mouse_down(
-                                            gpui::MouseButton::Left,
-                                            cx.listener(|v, _, _, cx| {
-                                                v.router.navigate(
-                                                    ShellRoute::Settings(
-                                                        SettingsCategory::MediaHub,
-                                                    ),
-                                                    Instant::now(),
-                                                );
-                                                v.focus.reset_to("settings:cat:4");
-                                                cx.notify();
-                                            }),
-                                        ),
+                                        s.caption_meta(div())
+                                            .text_color(theme::text_muted())
+                                            .child("Throttles automatically when a game launches."),
                                     ),
                             ),
                     )
-                    // Lower Stage: Monochrome EPG timeline grid (or calm empty state)
+                    // Lower Stage: Monochrome EPG table (or calm empty state)
                     .child(if self.epg_programs.is_empty() {
                         components::empty_state_card(
                             "tv",
@@ -310,11 +341,7 @@ impl AtriumShellView {
                                     .border_b_1()
                                     .border_color(theme::border_chrome())
                                     .pb(s.px(8.0))
-                                    .child(
-                                        div()
-                                            .w(s.px(180.0))
-                                            .child(s.micro_label(div()).child("CHANNEL")),
-                                    )
+                                    .child(div().w(s.px(180.0)))
                                     .child(
                                         div()
                                             .flex_1()
@@ -402,19 +429,19 @@ impl AtriumShellView {
     }
 }
 
-fn status_kv(k: &str, v: &str, s: Scale) -> impl IntoElement {
+fn status_icon_row(icon: &str, k: &str, v: &str, s: Scale) -> impl IntoElement {
     div()
         .flex()
         .flex_row()
-        .justify_between()
         .items_center()
-        .child(s.caption_meta(div()).child(k.to_string()))
+        .gap(s.px(12.0))
+        .child(theme::icon_svg(icon, s.px(18.0), false))
         .child(
             div()
-                .text_size(s.px(13.0))
+                .text_size(s.px(14.0))
                 .font_weight(FontWeight::MEDIUM)
                 .font_features(theme::tabular_nums())
                 .text_color(theme::text_primary())
-                .child(v.to_string()),
+                .child(format!("{k} — {v}")),
         )
 }

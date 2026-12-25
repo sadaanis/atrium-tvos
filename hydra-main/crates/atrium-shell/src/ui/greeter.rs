@@ -278,25 +278,25 @@ impl AtriumShellView {
             (
                 "Atrium ID",
                 Some("DECENTRALIZED"),
-                "On-device cryptographic identity with zero central servers.",
-                "shield",
+                "Private peer-to-peer friends, voice chat, and offline messages",
+                "key",
             ),
             (
                 "Hydra Account",
                 None,
-                "Sync cloud saves and library metadata with your Hydra profile.",
-                "hydra",
+                "Sign in with your existing Hydra profile and library lists",
+                "shield",
             ),
             (
                 "Atrium + Hydra",
                 None,
-                "Link decentralized peer identity alongside Hydra cloud sync.",
-                "users",
+                "Combine decentralized Atrium social features with your Hydra profile",
+                "link",
             ),
             (
                 "Local Profile",
                 None,
-                "Private offline console user stored strictly on this device.",
+                "Offline console profile with no external sign-in required",
                 "user",
             ),
         ];
@@ -433,8 +433,9 @@ impl AtriumShellView {
                         .h(s.px(148.0))
                         .p(s.px(24.0))
                         .flex()
-                        .flex_col()
-                        .justify_between()
+                        .flex_row()
+                        .items_start()
+                        .gap(s.px(18.0))
                         .cursor_pointer()
                         .on_mouse_down(
                             gpui::MouseButton::Left,
@@ -442,30 +443,35 @@ impl AtriumShellView {
                                 v.create_console_profile(title, cx);
                             }),
                         )
+                        .child(div().pt(s.px(4.0)).flex_none().child(theme::icon_svg(
+                            icon,
+                            s.px(32.0),
+                            focused,
+                        )))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .flex()
-                                .flex_row()
-                                .items_center()
-                                .justify_between()
+                                .flex_col()
+                                .gap(s.px(8.0))
                                 .child(
                                     div()
                                         .flex()
                                         .flex_row()
                                         .items_center()
-                                        .gap(s.px(12.0))
-                                        .child(theme::icon_svg(icon, s.px(22.0), true))
-                                        .child(s.title_card(div()).child(title)),
+                                        .gap(s.px(10.0))
+                                        .child(s.title_card(div()).child(title))
+                                        .when(pill.is_some(), |d| {
+                                            d.child(components::badge_pill(
+                                                pill.unwrap_or_default(),
+                                                true,
+                                                s,
+                                            ))
+                                        }),
                                 )
-                                .when(pill.is_some(), |d| {
-                                    d.child(components::badge_pill(
-                                        pill.unwrap_or_default(),
-                                        true,
-                                        s,
-                                    ))
-                                }),
-                        )
-                        .child(s.body(div()).child(desc)),
+                                .child(s.body(div()).child(desc)),
+                        ),
                     focused,
                 )
             }))

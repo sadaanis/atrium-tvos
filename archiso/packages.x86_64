@@ -9,6 +9,7 @@ arch-install-scripts
 seatd
 btrfs-progs
 dosfstools
+squashfs-tools
 efibootmgr
 networkmanager
 iwd

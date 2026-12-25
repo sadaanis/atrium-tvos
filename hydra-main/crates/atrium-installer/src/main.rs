@@ -1,13 +1,16 @@
 //! Controller-navigable `gpui-ce` live ISO installer for Atrium TVOS (Screens 11–13).
 //!
-//! Styled strictly in the Smoked Liquid-Glass design system matching `atrium-shell`:
-//! zero neon colors, equilateral triangle Atrium mark, monochrome icons, `Inter` typography,
-//! `Y` Technical Plan modal (Step 2), and `Y` toggleable `PROVISIONING LOG` split drawer (Step 3).
+//! Matched to References `14fe915d` (Step 1), `6e354ebc` (Step 2), and `834727dc` (Step 3).
+//! Executes real sub-1-minute offline `unsquashfs` bare-metal installation when running
+//! inside the booted Atrium TVOS live ISO (`is_live_iso_environment()`). On non-live hosts,
+//! runs safely in preview/dry-run mode with zero disk writes.
 
 mod assets;
 mod provision;
 
 use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver};
+use std::time::Duration;
 
 use clap::Parser;
 use gpui::{
@@ -16,7 +19,7 @@ use gpui::{
     SharedString, Styled, StyledImage, Window, WindowBounds, WindowOptions, div, img,
     linear_color_stop, linear_gradient, px, relative, rgb, rgba, size, svg,
 };
-use provision::{FormFactor, HardwareProbe, InstallMode, PartitionPlan};
+use provision::{FormFactor, HardwareProbe, InstallEvent, InstallMode, PartitionPlan};
 
 const FONT_FAMILY: &str = "Inter";
 const BG_BASE: u32 = 0x0b0e13;
@@ -52,16 +55,20 @@ fn read_clock() -> String {
 #[command(
     name = "atrium-installer",
     version,
-    about = "Atrium TVOS Live ISO Installer"
+    about = "Atrium TVOS Sub-Minute Live ISO Installer"
 )]
 struct Cli {
     /// Print the hardware probe and provisioning plan JSON without opening a window.
     #[arg(long)]
     dry_run: bool,
 
-    /// Target disk path for dry-run or initial selection.
-    #[arg(long, default_value = "/dev/nvme0n1")]
-    disk: String,
+    /// Automatically execute fast offline install (ONLY runs inside booted live ISO).
+    #[arg(long)]
+    auto_install: bool,
+
+    /// Target disk path override (defaults to largest detected non-removable drive).
+    #[arg(long)]
+    disk: Option<String>,
 
     /// Initial wizard step (`1`, `2`, or `3`).
     #[arg(long, default_value_t = 1)]
@@ -92,48 +99,195 @@ struct InstallerView {
     mode: InstallMode,
     probe: HardwareProbe,
     plan: PartitionPlan,
+    disk_model: String,
     commands: Vec<String>,
+    live_logs: Vec<String>,
     show_plan_modal: bool,
     show_log_drawer: bool,
+    live_mode: bool,
+    install_started: bool,
+    install_done: bool,
+    install_failed: Option<String>,
+    milestone: usize,
     progress_pct: u32,
+    elapsed_secs: u64,
+    status_subtitle: String,
     clock_label: String,
+    rx: Option<Receiver<InstallEvent>>,
     focus_handle: FocusHandle,
 }
 
 impl InstallerView {
-    fn new(disk: &str, initial_step: u8, show_log: bool, cx: &mut Context<Self>) -> Self {
+    fn new(
+        disk_override: Option<&str>,
+        initial_step: u8,
+        show_log: bool,
+        auto_install: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let probe = provision::probe_host_hardware();
-        let plan = provision::build_partition_plan(disk, &probe.gpu);
-        let commands = provision::render_provisioning_commands(&plan, &probe.cachyos_repo_tier);
-        let step = match initial_step {
-            2 => Step::Disk,
-            3 => Step::Provision,
-            _ => Step::Probe,
+        let (target_disk, disk_gib, disk_model) = if let Some(d) = disk_override {
+            let found = probe.target_disks.iter().find(|x| x.path == d);
+            (
+                d.to_string(),
+                found.map_or(512, |x| x.size_gib),
+                found.map_or_else(|| "Storage Drive".to_string(), |x| x.model.clone()),
+            )
+        } else if let Some(first) = probe.target_disks.first() {
+            (first.path.clone(), first.size_gib, first.model.clone())
+        } else {
+            ("/dev/nvme0n1".to_string(), 512, "NVMe SSD".to_string())
         };
-        Self {
+
+        let plan = provision::build_partition_plan(&target_disk, disk_gib, &probe.gpu);
+        let commands = provision::render_provisioning_commands(&plan, &probe.cachyos_repo_tier);
+        let live_mode = provision::is_live_iso_environment();
+        let step = if auto_install && live_mode {
+            Step::Provision
+        } else {
+            match initial_step {
+                2 => Step::Disk,
+                3 => Step::Provision,
+                _ => Step::Probe,
+            }
+        };
+
+        let mut view = Self {
             step,
             mode: InstallMode::EraseDisk,
             probe,
             plan,
-            commands,
+            disk_model,
+            commands: commands.clone(),
+            live_logs: if live_mode {
+                vec!["Ready to extract pre-built Atrium TVOS system image.".into()]
+            } else {
+                commands
+            },
             show_plan_modal: show_log && step == Step::Disk,
-            show_log_drawer: show_log && step == Step::Provision,
-            progress_pct: 64,
+            show_log_drawer: show_log || (auto_install && live_mode),
+            live_mode,
+            install_started: false,
+            install_done: false,
+            install_failed: None,
+            milestone: if live_mode { 0 } else { 2 },
+            progress_pct: if live_mode { 0 } else { 68 },
+            elapsed_secs: 0,
+            status_subtitle: if live_mode {
+                "Extracting pre-built Atrium TVOS system image offline…".to_string()
+            } else {
+                "Dry-run preview — no host disks are modified.".to_string()
+            },
             clock_label: read_clock(),
+            rx: None,
             focus_handle: cx.focus_handle(),
+        };
+
+        if auto_install && live_mode {
+            view.start_install(cx);
+        }
+        view
+    }
+
+    fn start_install(&mut self, cx: &mut Context<Self>) {
+        if self.install_started || !self.live_mode {
+            return;
+        }
+        self.install_started = true;
+        self.install_done = false;
+        self.install_failed = None;
+        self.live_logs.clear();
+        self.show_log_drawer = true;
+        let (tx, rx) = mpsc::channel::<InstallEvent>();
+        self.rx = Some(rx);
+        let plan = self.plan.clone();
+        std::thread::spawn(move || {
+            provision::execute_fast_install(&plan, tx);
+        });
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(120))
+                    .await;
+                let cont = this.update(cx, |view, cx| {
+                    let mut changed = false;
+                    let mut finished = false;
+                    if let Some(rx) = &view.rx {
+                        while let Ok(ev) = rx.try_recv() {
+                            changed = true;
+                            match ev {
+                                InstallEvent::Log(line) => {
+                                    view.live_logs.push(line);
+                                    if view.live_logs.len() > 200 {
+                                        let drain = view.live_logs.len() - 200;
+                                        view.live_logs.drain(0..drain);
+                                    }
+                                }
+                                InstallEvent::Progress {
+                                    pct,
+                                    milestone,
+                                    subtitle,
+                                    elapsed_secs,
+                                } => {
+                                    view.progress_pct = pct;
+                                    view.milestone = milestone;
+                                    view.status_subtitle = subtitle;
+                                    view.elapsed_secs = elapsed_secs;
+                                }
+                                InstallEvent::Done { elapsed_secs } => {
+                                    view.progress_pct = 100;
+                                    view.milestone = 4;
+                                    view.elapsed_secs = elapsed_secs;
+                                    view.install_done = true;
+                                    view.status_subtitle =
+                                        format!("Installed Atrium TVOS in {elapsed_secs}s.");
+                                    finished = true;
+                                }
+                                InstallEvent::Failed(err) => {
+                                    view.install_failed = Some(err.clone());
+                                    view.status_subtitle = err;
+                                    finished = true;
+                                }
+                            }
+                        }
+                    }
+                    if changed {
+                        cx.notify();
+                    }
+                    !finished
+                });
+                if !matches!(cont, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn advance(&mut self, cx: &mut Context<Self>) {
+        self.show_plan_modal = false;
+        match self.step {
+            Step::Probe => self.step = Step::Disk,
+            Step::Disk => {
+                self.step = Step::Provision;
+                if self.live_mode {
+                    self.start_install(cx);
+                }
+            }
+            Step::Provision => {
+                if self.install_done {
+                    let _ = std::process::Command::new("systemctl")
+                        .arg("reboot")
+                        .spawn();
+                }
+            }
         }
     }
 
-    fn advance(&mut self) {
-        self.show_plan_modal = false;
-        self.step = match self.step {
-            Step::Probe => Step::Disk,
-            Step::Disk => Step::Provision,
-            Step::Provision => Step::Provision,
-        };
-    }
-
     fn back(&mut self) {
+        if self.install_started && !self.install_done && self.install_failed.is_none() {
+            return;
+        }
         if self.show_plan_modal {
             self.show_plan_modal = false;
             return;
@@ -167,7 +321,7 @@ impl InstallerView {
             }
             "enter" | "right" | "space" => {
                 if !self.show_plan_modal {
-                    self.advance();
+                    self.advance(cx);
                 }
                 cx.notify();
             }
@@ -232,6 +386,7 @@ impl InstallerView {
     fn status_tile(label: &str, value: &str, ok: bool) -> impl IntoElement {
         div()
             .flex_1()
+            .min_w_0()
             .p(px(22.0))
             .rounded(px(14.0))
             .bg(rgba(SURFACE_CARD))
@@ -240,7 +395,7 @@ impl InstallerView {
             .backdrop_blur(px(18.0))
             .flex()
             .flex_col()
-            .gap(px(12.0))
+            .gap(px(16.0))
             .child(
                 div()
                     .flex()
@@ -257,7 +412,7 @@ impl InstallerView {
                     )
                     .child(Self::mono_icon(
                         if ok { "check-circle" } else { "alert" },
-                        18.0,
+                        19.0,
                         ok,
                     )),
             )
@@ -288,7 +443,7 @@ impl InstallerView {
                     .bg(if active {
                         rgb(TEXT_PRIMARY)
                     } else if done {
-                        rgba(SURFACE_ELEVATED)
+                        rgba(BAR_LIGHT)
                     } else {
                         rgba(BAR_DARK)
                     })
@@ -297,15 +452,17 @@ impl InstallerView {
                     .justify_center()
                     .text_size(px(12.0))
                     .font_weight(FontWeight::BOLD)
-                    .text_color(if active {
+                    .text_color(if active || done {
                         rgb(BG_BASE)
-                    } else if done {
-                        rgb(TEXT_PRIMARY)
                     } else {
                         rgba(TEXT_SECONDARY)
                     })
                     .child(if done {
-                        Self::mono_icon("check", 13.0, true).into_any_element()
+                        svg()
+                            .path(SharedString::from("icons/check.svg"))
+                            .size(px(13.0))
+                            .text_color(rgb(BG_BASE))
+                            .into_any_element()
                     } else {
                         idx.to_string().into_any_element()
                     }),
@@ -349,7 +506,7 @@ impl InstallerView {
                         div()
                             .text_size(px(15.0))
                             .text_color(rgba(TEXT_SECONDARY))
-                            .child("Atrium detects GPU drivers, optimized packages, and firmware security automatically."),
+                            .child("Verifying UEFI, security, and graphics compatibility before installation."),
                     ),
             )
             .child(
@@ -360,7 +517,7 @@ impl InstallerView {
                     .child(Self::status_tile(
                         "BOOT MODE",
                         if self.probe.uefi {
-                            "UEFI Ready"
+                            "UEFI 64-bit"
                         } else {
                             "Legacy BIOS"
                         },
@@ -369,7 +526,7 @@ impl InstallerView {
                     .child(Self::status_tile(
                         "SECURITY CHIP",
                         if self.probe.tpm2 {
-                            "TPM 2.0 Found"
+                            "TPM 2.0 Ready"
                         } else {
                             "Not Detected"
                         },
@@ -378,7 +535,7 @@ impl InstallerView {
                     .child(Self::status_tile(
                         "VIRTUALIZATION",
                         if self.probe.iommu {
-                            "IOMMU Active"
+                            "IOMMU Enabled"
                         } else {
                             "Disabled"
                         },
@@ -387,9 +544,9 @@ impl InstallerView {
                     .child(Self::status_tile(
                         "NETWORK",
                         if self.probe.network_connected {
-                            "Online"
+                            "Connected"
                         } else {
-                            "Offline"
+                            "Offline (OK)"
                         },
                         self.probe.network_connected,
                     )),
@@ -411,17 +568,8 @@ impl InstallerView {
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(16.0))
-                            .child(
-                                div()
-                                    .size(px(48.0))
-                                    .rounded(px(12.0))
-                                    .bg(rgba(SURFACE_ELEVATED))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(Self::mono_icon("cpu", 22.0, true)),
-                            )
+                            .gap(px(18.0))
+                            .child(Self::mono_icon("cpu", 30.0, true))
                             .child(
                                 div()
                                     .flex()
@@ -432,22 +580,20 @@ impl InstallerView {
                                             .text_size(px(18.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(rgb(TEXT_PRIMARY))
-                                            .child(format!(
-                                                "{:?} Graphics  •  {}:{}",
-                                                self.probe.gpu.vendor,
-                                                self.probe.gpu.vendor_id,
-                                                self.probe.gpu.device_id
-                                            )),
+                                            .child("Detected Hardware Profile"),
                                     )
                                     .child(
                                         div()
                                             .text_size(px(14.0))
                                             .text_color(rgba(TEXT_SECONDARY))
                                             .child(format!(
-                                                "Vulkan driver: {}  •  {}  •  Tier: {}",
+                                                "{:?} Graphics ({}:{})  •  {}  •  {}  •  CachyOS {}",
+                                                self.probe.gpu.vendor,
+                                                self.probe.gpu.vendor_id,
+                                                self.probe.gpu.device_id,
                                                 self.probe.gpu.recommended_driver_pkg,
                                                 match self.probe.form_factor {
-                                                    FormFactor::Handheld => "Handheld",
+                                                    FormFactor::Handheld => "Handheld Form Factor",
                                                     FormFactor::DesktopOrHtpc => "Console / HTPC",
                                                 },
                                                 self.probe.cachyos_repo_tier
@@ -474,10 +620,14 @@ impl InstallerView {
 
     fn render_disk_step(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let erase_selected = self.mode == InstallMode::EraseDisk;
+        let root_gb = self
+            .plan
+            .target_disk_gib
+            .saturating_sub(u64::from(self.plan.efi_size_gib));
         div()
             .flex()
             .flex_col()
-            .gap(px(22.0))
+            .gap(px(24.0))
             .child(
                 div()
                     .flex()
@@ -506,6 +656,7 @@ impl InstallerView {
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .p(px(26.0))
                             .rounded(px(20.0))
                             .bg(rgba(SURFACE_CARD))
@@ -518,6 +669,7 @@ impl InstallerView {
                             .backdrop_blur(px(18.0))
                             .flex()
                             .flex_col()
+                            .items_start()
                             .gap(px(10.0))
                             .cursor_pointer()
                             .on_mouse_down(
@@ -527,27 +679,7 @@ impl InstallerView {
                                     cx.notify();
                                 }),
                             )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(Self::mono_icon("hard-drive", 22.0, erase_selected))
-                                    .child(
-                                        div()
-                                            .px(px(10.0))
-                                            .py(px(4.0))
-                                            .rounded(px(8.0))
-                                            .border_1()
-                                            .border_color(rgba(BORDER_SHEEN))
-                                            .text_size(px(11.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .letter_spacing(px(0.8))
-                                            .text_color(rgba(TEXT_SECONDARY))
-                                            .child("RECOMMENDED"),
-                                    ),
-                            )
+                            .child(Self::mono_icon("nvme", 32.0, erase_selected))
                             .child(
                                 div()
                                     .text_size(px(19.0))
@@ -558,16 +690,33 @@ impl InstallerView {
                             .child(
                                 div()
                                     .text_size(px(14.0))
+                                    .font_features(tabular_nums())
                                     .text_color(rgba(TEXT_SECONDARY))
                                     .child(format!(
-                                        "Guided automatic layout on {}",
-                                        self.plan.target_disk
+                                        "Recommended automatic layout on {} ({} GB • {})",
+                                        self.plan.target_disk,
+                                        self.plan.target_disk_gib,
+                                        self.disk_model
                                     )),
+                            )
+                            .child(
+                                div()
+                                    .px(px(10.0))
+                                    .py(px(4.0))
+                                    .rounded(px(999.0))
+                                    .border_1()
+                                    .border_color(rgba(BORDER_SHEEN))
+                                    .text_size(px(10.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .letter_spacing(px(0.8))
+                                    .text_color(rgba(TEXT_SECONDARY))
+                                    .child("RECOMMENDED"),
                             ),
                     )
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .p(px(26.0))
                             .rounded(px(20.0))
                             .bg(rgba(SURFACE_CARD))
@@ -580,6 +729,7 @@ impl InstallerView {
                             .backdrop_blur(px(18.0))
                             .flex()
                             .flex_col()
+                            .items_start()
                             .gap(px(10.0))
                             .cursor_pointer()
                             .on_mouse_down(
@@ -589,7 +739,7 @@ impl InstallerView {
                                     cx.notify();
                                 }),
                             )
-                            .child(Self::mono_icon("hard-drive", 22.0, !erase_selected))
+                            .child(Self::mono_icon("pie-chart", 30.0, !erase_selected))
                             .child(
                                 div()
                                     .text_size(px(19.0))
@@ -601,20 +751,16 @@ impl InstallerView {
                                 div()
                                     .text_size(px(14.0))
                                     .text_color(rgba(TEXT_SECONDARY))
-                                    .child("Custom mount points, dual-boot preservation, or encryption."),
+                                    .child("Keep existing OS, customize mount points, or configure disk encryption."),
                             ),
                     ),
             )
+            // PLANNED DISK LAYOUT header + View Technical Plan pill + 2-line segmented bar
             .child(
                 div()
-                    .p(px(22.0))
-                    .rounded(px(20.0))
-                    .bg(rgba(SURFACE_CARD))
-                    .border_1()
-                    .border_color(rgba(BORDER_CARD))
                     .flex()
                     .flex_col()
-                    .gap(px(14.0))
+                    .gap(px(10.0))
                     .child(
                         div()
                             .flex()
@@ -627,23 +773,16 @@ impl InstallerView {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .letter_spacing(px(0.9))
                                     .text_color(rgba(TEXT_MUTED))
-                                    .child(format!(
-                                        "PLANNED DISK LAYOUT  •  {}",
-                                        self.plan.target_disk
-                                    )),
+                                    .child("PLANNED DISK LAYOUT"),
                             )
                             .child(
                                 div()
-                                    .px(px(14.0))
-                                    .py(px(6.0))
+                                    .px(px(16.0))
+                                    .py(px(7.0))
                                     .rounded(px(999.0))
                                     .bg(rgba(SURFACE_ELEVATED))
                                     .border_1()
                                     .border_color(rgba(BORDER_CARD))
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(8.0))
                                     .cursor_pointer()
                                     .on_mouse_down(
                                         MouseButton::Left,
@@ -652,60 +791,77 @@ impl InstallerView {
                                             cx.notify();
                                         }),
                                     )
-                                    .child(Self::mono_icon("log", 14.0, true))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.0))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(rgb(TEXT_PRIMARY))
-                                            .child("View Technical Plan"),
-                                    ),
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .child("View Technical Plan"),
                             ),
                     )
-                    // Monochrome segmented Btrfs disk bar
                     .child(
                         div()
                             .w_full()
-                            .h(px(44.0))
-                            .rounded(px(10.0))
+                            .h(px(62.0))
+                            .rounded(px(12.0))
                             .overflow_hidden()
+                            .border_1()
+                            .border_color(rgba(BORDER_CARD))
                             .flex()
                             .flex_row()
-                            .gap(px(3.0))
+                            .gap(px(2.0))
                             .child(
                                 div()
                                     .w(px(180.0))
                                     .h_full()
                                     .bg(rgba(BAR_LIGHT))
                                     .flex()
+                                    .flex_col()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .font_features(tabular_nums())
-                                    .text_color(rgb(BG_BASE))
-                                    .child(format!(
-                                        "EFI Boot  •  {} GB",
-                                        self.plan.efi_size_gib
-                                    )),
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .font_features(tabular_nums())
+                                            .text_color(rgb(BG_BASE))
+                                            .child(format!(
+                                                "EFI Boot  •  {} GB",
+                                                self.plan.efi_size_gib
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(rgba(0x0b0e13b8))
+                                            .child("(FAT32  •  /boot)"),
+                                    ),
                             )
                             .child(
                                 div()
                                     .flex_1()
                                     .h_full()
                                     .bg(rgba(BAR_DARK))
-                                    .border_1()
-                                    .border_color(rgba(BORDER_CARD))
                                     .flex()
+                                    .flex_col()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(px(13.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(TEXT_PRIMARY))
-                                    .child(format!(
-                                        "Atrium OS  •  Btrfs with Snapshots ({})",
-                                        self.plan.subvolumes.join("  ")
-                                    )),
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(14.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .font_features(tabular_nums())
+                                            .text_color(rgb(TEXT_PRIMARY))
+                                            .child(format!(
+                                                "Atrium OS  •  Btrfs with Snapshots  •  {root_gb} GB"
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .text_color(rgba(TEXT_MUTED))
+                                            .child(self.plan.subvolumes.join("    ")),
+                                    ),
                             ),
                     ),
             )
@@ -713,66 +869,75 @@ impl InstallerView {
 
     fn render_provision_step(&self) -> impl IntoElement {
         let milestones = [
-            ("Partitioning storage & Btrfs subvolumes", true, false),
-            ("Installing base system & graphics stack", true, false),
-            ("Configuring Atrium Console & boot entry", false, true),
-            ("Finalizing recovery snapshots", false, false),
+            "Formatting Btrfs subvolumes & mounting",
+            "Extracting pre-built Atrium TVOS image",
+            "Configuring systemd-boot & initramfs",
+            "Creating initial Btrfs recovery snapshot",
         ];
         let progress_frac = self.progress_pct as f32 / 100.0;
+        let eta_text = if self.install_done {
+            format!("Completed in {}s", self.elapsed_secs)
+        } else if self.install_failed.is_some() {
+            "Installation paused".to_string()
+        } else if self.live_mode {
+            format!("Elapsed {}s  •  Offline install", self.elapsed_secs)
+        } else {
+            "Dry-run preview (sub-60s live)".to_string()
+        };
 
         div()
             .w_full()
             .flex()
             .flex_row()
-            .justify_center()
-            .items_start()
-            .gap(px(28.0))
+            .justify_between()
+            .items_center()
+            .gap(px(36.0))
+            // Open-canvas left progress column (Ref `834727dc`)
             .child(
                 div()
-                    .w(px(if self.show_log_drawer { 600.0 } else { 720.0 }))
-                    .p(px(30.0))
-                    .rounded(px(20.0))
-                    .bg(rgba(SURFACE_CARD))
-                    .border_1()
-                    .border_color(rgba(BORDER_CARD))
-                    .backdrop_blur(px(18.0))
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .gap(px(22.0))
                     .child(
                         div()
                             .flex()
-                            .flex_row()
-                            .justify_between()
-                            .items_end()
+                            .flex_col()
+                            .gap(px(6.0))
                             .child(
                                 div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(4.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(30.0))
-                                            .font_weight(FontWeight::BOLD)
-                                            .letter_spacing(px(-0.4))
-                                            .text_color(rgb(TEXT_PRIMARY))
-                                            .child("Installing Atrium TVOS"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(14.0))
-                                            .text_color(rgba(TEXT_SECONDARY))
-                                            .child("Dry-run preview — no host disks are modified."),
-                                    ),
+                                    .text_size(px(36.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .letter_spacing(px(-0.6))
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .child(if self.install_done {
+                                        "Installation Complete"
+                                    } else {
+                                        "Installing Atrium TVOS"
+                                    }),
                             )
                             .child(
                                 div()
+                                    .text_size(px(15.0))
+                                    .text_color(rgba(TEXT_SECONDARY))
+                                    .child(self.status_subtitle.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.0))
+                            .child(
+                                div()
                                     .flex()
-                                    .flex_col()
+                                    .flex_row()
+                                    .justify_between()
                                     .items_end()
                                     .child(
                                         div()
-                                            .text_size(px(32.0))
+                                            .text_size(px(28.0))
                                             .font_weight(FontWeight::BOLD)
                                             .font_features(tabular_nums())
                                             .text_color(rgb(TEXT_PRIMARY))
@@ -780,42 +945,55 @@ impl InstallerView {
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(12.0))
+                                            .text_size(px(14.0))
                                             .font_features(tabular_nums())
-                                            .text_color(rgba(TEXT_MUTED))
-                                            .child("Dry-run ready"),
+                                            .text_color(rgba(TEXT_SECONDARY))
+                                            .child(eta_text),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(px(6.0))
+                                    .rounded(px(999.0))
+                                    .bg(rgba(SLIDER_TRACK))
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(relative(progress_frac))
+                                            .rounded(px(999.0))
+                                            .bg(rgba(SLIDER_FILL)),
                                     ),
                             ),
                     )
-                    // Ultra-thin monochrome progress bar
-                    .child(
-                        div()
-                            .w_full()
-                            .h(px(6.0))
-                            .rounded(px(999.0))
-                            .bg(rgba(SLIDER_TRACK))
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(relative(progress_frac))
-                                    .rounded(px(999.0))
-                                    .bg(rgba(SLIDER_FILL)),
-                            ),
-                    )
-                    // 4 vertical milestone rows
-                    .child(div().flex().flex_col().gap(px(12.0)).children(
-                        milestones.into_iter().map(|(label, done, active)| {
+                    .child(div().flex().flex_col().gap(px(14.0)).children(
+                        milestones.into_iter().enumerate().map(|(i, label)| {
+                            let done = i < self.milestone;
+                            let active = i == self.milestone && !self.install_done;
                             div()
                                 .flex()
                                 .flex_row()
                                 .items_center()
-                                .gap(px(12.0))
+                                .gap(px(14.0))
                                 .child(if done {
-                                    Self::mono_icon("check-circle", 18.0, true).into_any_element()
+                                    div()
+                                        .size(px(20.0))
+                                        .rounded(px(999.0))
+                                        .bg(rgb(TEXT_PRIMARY))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            svg()
+                                                .path(SharedString::from("icons/check.svg"))
+                                                .size(px(12.0))
+                                                .text_color(rgb(BG_BASE)),
+                                        )
+                                        .into_any_element()
                                 } else {
                                     div()
-                                        .size(px(16.0))
+                                        .size(px(20.0))
                                         .rounded(px(999.0))
                                         .border_2()
                                         .border_color(if active {
@@ -827,9 +1005,9 @@ impl InstallerView {
                                 })
                                 .child(
                                     div()
-                                        .text_size(px(15.0))
-                                        .font_weight(if active {
-                                            FontWeight::SEMIBOLD
+                                        .text_size(px(16.0))
+                                        .font_weight(if active || done {
+                                            FontWeight::MEDIUM
                                         } else {
                                             FontWeight::NORMAL
                                         })
@@ -843,15 +1021,19 @@ impl InstallerView {
                         }),
                     )),
             )
+            // Detached right PROVISIONING LOG card
             .child(if self.show_log_drawer {
+                let start = self.live_logs.len().saturating_sub(12);
                 div()
                     .w(px(500.0))
-                    .p(px(22.0))
+                    .min_h(px(340.0))
+                    .p(px(26.0))
                     .rounded(px(20.0))
                     .bg(rgba(SURFACE_CARD))
                     .border_1()
                     .border_color(rgba(BORDER_CARD))
                     .backdrop_blur(px(18.0))
+                    .flex_none()
                     .flex()
                     .flex_col()
                     .gap(px(10.0))
@@ -863,7 +1045,7 @@ impl InstallerView {
                             .text_color(rgba(TEXT_MUTED))
                             .child("PROVISIONING LOG"),
                     )
-                    .children(self.commands.iter().take(10).enumerate().map(|(i, cmd)| {
+                    .children(self.live_logs[start..].iter().enumerate().map(|(i, cmd)| {
                         div()
                             .flex()
                             .flex_row()
@@ -871,10 +1053,11 @@ impl InstallerView {
                             .child(
                                 div()
                                     .w(px(24.0))
+                                    .flex_none()
                                     .font_features(tabular_nums())
                                     .text_size(px(12.0))
                                     .text_color(rgba(TEXT_MUTED))
-                                    .child(format!("{:02}", i + 1)),
+                                    .child(format!("{:02}", start + i + 1)),
                             )
                             .child(
                                 div()
@@ -912,14 +1095,14 @@ impl Render for InstallerView {
                     .inset_0()
                     .size_full()
                     .object_fit(ObjectFit::Cover)
-                    .opacity(0.18)
+                    .opacity(0.14)
                     .into_any_element(),
                 None => div().absolute().inset_0().into_any_element(),
             })
             .child(div().absolute().inset_0().bg(linear_gradient(
                 180.0,
-                linear_color_stop(rgba(0x0b0e13d8), 0.0),
-                linear_color_stop(rgba(0x0b0e13f5), 1.0),
+                linear_color_stop(rgba(0x0b0e13dc), 0.0),
+                linear_color_stop(rgba(0x0b0e13f8), 1.0),
             )))
             .child(
                 div()
@@ -966,26 +1149,26 @@ impl Render for InstallerView {
                                     .flex()
                                     .flex_row()
                                     .items_center()
-                                    .gap(px(20.0))
+                                    .gap(px(18.0))
                                     .child(Self::step_indicator(
                                         1,
                                         "System Check",
                                         self.step == Step::Probe,
                                         self.step != Step::Probe,
                                     ))
-                                    .child(div().w(px(22.0)).h(px(1.0)).bg(rgba(BORDER_CARD)))
+                                    .child(div().w(px(20.0)).h(px(1.0)).bg(rgba(BORDER_CARD)))
                                     .child(Self::step_indicator(
                                         2,
                                         "Storage & Layout",
                                         self.step == Step::Disk,
                                         self.step == Step::Provision,
                                     ))
-                                    .child(div().w(px(22.0)).h(px(1.0)).bg(rgba(BORDER_CARD)))
+                                    .child(div().w(px(20.0)).h(px(1.0)).bg(rgba(BORDER_CARD)))
                                     .child(Self::step_indicator(
                                         3,
                                         "Install",
                                         self.step == Step::Provision,
-                                        false,
+                                        self.install_done,
                                     )),
                             ),
                     )
@@ -1013,7 +1196,9 @@ impl Render for InstallerView {
                             .flex_row()
                             .justify_between()
                             .items_center()
-                            .child(
+                            .child(if self.step == Step::Provision {
+                                div().w(px(120.0)).into_any_element()
+                            } else {
                                 div()
                                     .flex()
                                     .flex_row()
@@ -1039,7 +1224,7 @@ impl Render for InstallerView {
                                     )
                                     .child(
                                         div()
-                                            .px(px(16.0))
+                                            .px(px(14.0))
                                             .py(px(7.0))
                                             .rounded(px(999.0))
                                             .bg(rgba(BAR_DARK))
@@ -1052,23 +1237,50 @@ impl Render for InstallerView {
                                                     Self::launch_shell_preview();
                                                 }),
                                             )
-                                            .text_size(px(13.0))
-                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_size(px(12.0))
                                             .text_color(rgba(TEXT_SECONDARY))
                                             .child("Try Atrium Live (T)"),
-                                    ),
-                            )
+                                    )
+                                    .into_any_element()
+                            })
                             .child(div().flex().flex_row().items_center().gap(px(20.0)).child(
                                 match self.step {
                                     Step::Probe => Self::prompt_badge("A", "Continue"),
                                     Step::Disk => Self::prompt_badge("Y", "Inspect Commands"),
                                     Step::Provision => {
-                                        Self::prompt_badge("Y", "Show/Hide Technical Log")
+                                        Self::prompt_badge("Y", "Hide Technical Log")
                                     }
                                 },
                             ))
                             .child(match self.step {
+                                Step::Provision if self.install_done => div()
+                                    .p(px(3.0))
+                                    .rounded(px(999.0))
+                                    .border_2()
+                                    .border_color(rgb(TEXT_PRIMARY))
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.advance(cx);
+                                        }),
+                                    )
+                                    .child(
+                                        div()
+                                            .px(px(24.0))
+                                            .py(px(8.0))
+                                            .rounded(px(999.0))
+                                            .bg(rgb(TEXT_PRIMARY))
+                                            .text_size(px(14.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(BG_BASE))
+                                            .child("Reboot Now"),
+                                    )
+                                    .into_any_element(),
                                 Step::Provision => div()
+                                    .w(px(120.0))
+                                    .flex()
+                                    .justify_end()
                                     .text_size(px(14.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .font_features(tabular_nums())
@@ -1084,7 +1296,7 @@ impl Render for InstallerView {
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|this, _, _, cx| {
-                                            this.advance();
+                                            this.advance(cx);
                                             cx.notify();
                                         }),
                                     )
@@ -1097,7 +1309,11 @@ impl Render for InstallerView {
                                             .text_size(px(14.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(rgb(BG_BASE))
-                                            .child("Continue"),
+                                            .child(if self.step == Step::Disk && self.live_mode {
+                                                "Install Now"
+                                            } else {
+                                                "Continue"
+                                            }),
                                     )
                                     .into_any_element(),
                             }),
@@ -1115,7 +1331,7 @@ impl Render for InstallerView {
                     .justify_center()
                     .child(
                         div()
-                            .w(px(760.0))
+                            .w(px(820.0))
                             .p(px(28.0))
                             .rounded(px(20.0))
                             .bg(rgba(SURFACE_CARD))
@@ -1123,19 +1339,20 @@ impl Render for InstallerView {
                             .border_color(rgba(BORDER_SHEEN))
                             .flex()
                             .flex_col()
-                            .gap(px(14.0))
+                            .gap(px(10.0))
                             .child(
                                 div()
                                     .flex()
                                     .flex_row()
                                     .justify_between()
                                     .items_center()
+                                    .pb(px(6.0))
                                     .child(
                                         div()
                                             .text_size(px(18.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(rgb(TEXT_PRIMARY))
-                                            .child("Technical Provisioning Plan"),
+                                            .child("Technical Provisioning Plan (Offline Fast Install)"),
                                     )
                                     .child(
                                         div()
@@ -1156,7 +1373,7 @@ impl Render for InstallerView {
                                             .child("Close"),
                                     ),
                             )
-                            .children(self.commands.iter().take(12).enumerate().map(|(i, cmd)| {
+                            .children(self.commands.iter().enumerate().map(|(i, cmd)| {
                                 div()
                                     .flex()
                                     .flex_row()
@@ -1164,14 +1381,15 @@ impl Render for InstallerView {
                                     .child(
                                         div()
                                             .w(px(24.0))
+                                            .flex_none()
                                             .font_features(tabular_nums())
-                                            .text_size(px(12.0))
+                                            .text_size(px(11.0))
                                             .text_color(rgba(TEXT_MUTED))
                                             .child(format!("{:02}", i + 1)),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(12.0))
+                                            .text_size(px(11.0))
                                             .text_color(rgba(TEXT_SECONDARY))
                                             .child(cmd.clone()),
                                     )
@@ -1188,9 +1406,21 @@ fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     if cli.dry_run {
         let probe = provision::probe_host_hardware();
-        let plan = provision::build_partition_plan(&cli.disk, &probe.gpu);
+        let disk = cli.disk.as_deref().unwrap_or_else(|| {
+            probe
+                .target_disks
+                .first()
+                .map_or("/dev/nvme0n1", |d| d.path.as_str())
+        });
+        let disk_gib = probe
+            .target_disks
+            .iter()
+            .find(|d| d.path == disk)
+            .map_or(512, |d| d.size_gib);
+        let plan = provision::build_partition_plan(disk, disk_gib, &probe.gpu);
         let commands = provision::render_provisioning_commands(&plan, &probe.cachyos_repo_tier);
         let summary = serde_json::json!({
+            "live_iso": provision::is_live_iso_environment(),
             "probe": probe,
             "plan": plan,
             "commands": commands,
@@ -1199,10 +1429,17 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    if cli.auto_install && !provision::is_live_iso_environment() {
+        anyhow::bail!(
+            "--auto-install is strictly disabled outside the booted Atrium TVOS live ISO"
+        );
+    }
+
     let app = gpui_platform::application().with_assets(assets::InstallerAssets);
     let disk = cli.disk;
     let initial_step = cli.step;
     let show_log = cli.show_log;
+    let auto_install = cli.auto_install;
     let win_w = cli.width;
     let win_h = cli.height;
     app.run(move |cx: &mut App| {
@@ -1217,7 +1454,13 @@ fn main() -> anyhow::Result<()> {
             },
             move |window, cx| {
                 cx.new(|cx| {
-                    let view = InstallerView::new(&disk, initial_step, show_log, cx);
+                    let view = InstallerView::new(
+                        disk.as_deref(),
+                        initial_step,
+                        show_log,
+                        auto_install,
+                        cx,
+                    );
                     view.focus_handle.focus(window, cx);
                     view
                 })
