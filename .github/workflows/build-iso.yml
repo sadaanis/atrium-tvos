@@ -21,7 +21,7 @@ jobs:
           df -h
       - uses: actions/checkout@v4
       - name: Install archiso and github-cli
-        run: pacman -Syu --noconfirm archiso github-cli
+        run: pacman -Syu --noconfirm archiso github-cli mtools dosfstools
       - name: Bootstrap selective CachyOS repositories
         run: bash archiso/bootstrap-cachyos-repos.sh
       - name: Build ISO

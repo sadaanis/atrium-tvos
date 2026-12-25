@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-set -euo pipefail
 # Atrium TVOS V1 archiso profile definition (clean Arch base + selective CachyOS packages)
 
 iso_name="atrium-tvos"
