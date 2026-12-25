@@ -18,9 +18,9 @@ jobs:
       - name: Install Arch build dependencies
         run: |
           pacman -Syu --noconfirm \
-            rust pkgconf wayland libdrm mesa libinput seatd libxkbcommon \
-            webkit2gtk-4.1 gtk3 github-cli pacman-contrib git fontconfig \
-            vulkan-headers alsa-lib dbus
+            rust pkgconf wayland wayland-protocols libdrm mesa libinput seatd \
+            libxkbcommon libxkbcommon-x11 libxcb webkit2gtk-4.1 gtk3 github-cli \
+            pacman-contrib git fontconfig vulkan-headers alsa-lib dbus pam openssl
           useradd -m builder
           chown -R builder:builder "${GITHUB_WORKSPACE}"
       - name: Import GPG signing key

@@ -626,6 +626,7 @@ dependencies = [
  "hydra-bp-nav",
  "rand_core 0.6.4",
  "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "tokio",

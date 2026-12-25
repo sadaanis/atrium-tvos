@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/0}"
+mkdir -p "$XDG_RUNTIME_DIR"
+chmod 700 "$XDG_RUNTIME_DIR"
+export XDG_SESSION_TYPE=wayland
+export WLR_NO_HARDWARE_CURSORS=1
+export WLR_RENDERER_ALLOW_SOFTWARE=1
+
+if [[ -r /proc/cmdline ]] && grep -qw 'atrium.mode=shell' /proc/cmdline; then
+  exec /usr/bin/atrium-compositor --drm -- /usr/bin/atrium-shell
+fi
+
+exec /usr/bin/atrium-compositor --drm --installer

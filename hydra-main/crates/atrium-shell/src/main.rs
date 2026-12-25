@@ -1,17 +1,22 @@
 //! `atrium-shell` — Unified pure-Rust `gpui-ce` console shell for Atrium TVOS.
 //!
-//! Single binary hosting `Greeter`, `Home`, "Fake App" `Store` (`Games` / `Apps` via Flathub API v2 /
-//! `Atrium Essentials`), two-column `Settings` (including `Library & Sources` and `EAC Linux v2`),
-//! and Layer 3 detached Liquid Glass `Overlay` + optional TV bottom quick-action pill.
+//! Single binary hosting `Greeter`, `Onboarding`, PS5-grade full-bleed `Home`,
+//! "Fake App" `Store` (`Games` / live `Flathub` API v2 / `Essentials`), two-column
+//! `Settings` wired live to `atrium-tvd`, and a floating Layer 3 Liquid Glass `Overlay`.
 
-use std::time::Instant;
+mod ui;
 
-use atrium_ipc::{EacDiagnostic, GpuInfo};
-use atrium_shell::{audio_haptics, eac_wizard, flathub, greetd, onboarding, router, tvd_client};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use atrium_ipc::{EacDiagnostic, FeatureFlags, GpuInfo};
+use atrium_shell::{
+    assets, audio_haptics, eac_wizard, flathub, greetd, onboarding, router, tvd_client,
+};
 use clap::Parser;
 use gpui::{
-    App, AppContext, Bounds, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement, Render, Styled, Window, WindowBounds, WindowOptions, div, px, rgb,
+    App, AppContext, Bounds, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Render, Styled, Window, WindowBounds, WindowOptions, div, px, rgb,
     size,
 };
 use hydra_bp_nav::FocusDirection;
@@ -19,16 +24,8 @@ use hydra_bp_nav::FocusDirection;
 use audio_haptics::UiCue;
 use flathub::FlathubApp;
 use router::{SettingsCategory, ShellRoute, ShellRouter, StoreTab};
-
-const BG_OBSIDIAN: u32 = 0x07080d;
-const BG_PANEL: u32 = 0x0c0f19;
-const BG_GLASS: u32 = 0x101420;
-const ACCENT_CYAN: u32 = 0x00e5ff;
-const ACCENT_VIOLET: u32 = 0x7c3aed;
-const TEXT_PRIMARY: u32 = 0xf4f7ff;
-const TEXT_SECONDARY: u32 = 0x9ca8c7;
-const STATUS_OK: u32 = 0x34d399;
-const STATUS_WARN: u32 = 0xfbbf24;
+use ui::catalog::{GAME_TILES, HomeSection, MEDIA_TILES, STORE_GAMES};
+use ui::theme::{self, ACCENT_CYAN, TEXT_PRIMARY};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -45,13 +42,29 @@ struct Cli {
     #[arg(long)]
     onboarding: bool,
 
-    /// Launch straight into Layer 3 Overlay mode.
+    /// Launch straight into Layer 3 floating Overlay over Home.
     #[arg(long)]
     overlay: bool,
 
     /// Initial route (`home`, `store`, `settings`, `greeter`, `onboarding`, `overlay`).
     #[arg(long, default_value = "home")]
     route: String,
+
+    /// Start on a specific store tab (`games`, `apps`, `essentials`).
+    #[arg(long)]
+    store_tab: Option<String>,
+
+    /// Start on a specific settings category (`display`, `audio`, `library`, `eac`, `extensions`, `profiles`).
+    #[arg(long)]
+    settings_tab: Option<String>,
+
+    /// Start on the Media section of Home.
+    #[arg(long)]
+    media: bool,
+
+    /// Initial focused Home tile index.
+    #[arg(long, default_value_t = 0)]
+    tile: usize,
 
     /// Replace spatial slides/zooms with fast opacity crossfades.
     #[arg(long)]
@@ -62,68 +75,345 @@ struct Cli {
     smoke_test: bool,
 }
 
-fn parse_route(cli: &Cli) -> ShellRoute {
+fn parse_route(cli: &Cli) -> (ShellRoute, bool) {
     if cli.greeter {
-        return ShellRoute::Greeter;
+        return (ShellRoute::Greeter, false);
     }
     if cli.onboarding {
-        return ShellRoute::Onboarding;
+        return (ShellRoute::Onboarding, false);
     }
     if cli.overlay {
-        return ShellRoute::Overlay;
+        return (ShellRoute::Home, true);
+    }
+    if let Some(tab) = cli.store_tab.as_deref() {
+        let parsed = match tab.trim().to_ascii_lowercase().as_str() {
+            "apps" | "flathub" => StoreTab::Apps,
+            "essentials" => StoreTab::Essentials,
+            _ => StoreTab::Games,
+        };
+        return (ShellRoute::Store(parsed), false);
+    }
+    if let Some(cat) = cli.settings_tab.as_deref() {
+        let parsed = match cat.trim().to_ascii_lowercase().as_str() {
+            "audio" => SettingsCategory::AudioAndControllers,
+            "library" => SettingsCategory::LibraryAndSources,
+            "eac" | "eacv2" => SettingsCategory::EacLinuxV2,
+            "extensions" | "modes" => SettingsCategory::ExtensionsAndModes,
+            "profiles" | "pin" => SettingsCategory::ProfilesAndPin,
+            _ => SettingsCategory::DisplayAndUpscaling,
+        };
+        return (ShellRoute::Settings(parsed), false);
     }
     match cli.route.trim().to_ascii_lowercase().as_str() {
-        "greeter" => ShellRoute::Greeter,
-        "onboarding" => ShellRoute::Onboarding,
-        "store" => ShellRoute::Store(StoreTab::Games),
-        "settings" => ShellRoute::Settings(SettingsCategory::DisplayAndUpscaling),
-        "overlay" => ShellRoute::Overlay,
-        _ => ShellRoute::Home,
+        "greeter" => (ShellRoute::Greeter, false),
+        "onboarding" => (ShellRoute::Onboarding, false),
+        "store" => (ShellRoute::Store(StoreTab::Games), false),
+        "settings" => (
+            ShellRoute::Settings(SettingsCategory::DisplayAndUpscaling),
+            false,
+        ),
+        "overlay" => (ShellRoute::Home, true),
+        _ => (ShellRoute::Home, false),
     }
 }
 
-struct AtriumShellView {
-    router: ShellRouter,
-    focus_handle: FocusHandle,
-    tv_shelf: Vec<FlathubApp>,
-    wizard: onboarding::OnboardingWizard,
-    gpu_info: Option<GpuInfo>,
-    eac_diag: Option<EacDiagnostic>,
-    pin_entry: Vec<&'static str>,
-    last_cue: Option<UiCue>,
-    focused_tile: usize,
+struct TvdSnapshot {
+    connected: bool,
+    gpu: Option<GpuInfo>,
+    eac: Option<EacDiagnostic>,
+    features: FeatureFlags,
+}
+
+enum ShellEvent {
+    TvdHydrated(Box<TvdSnapshot>),
+    FlathubLoaded(Vec<FlathubApp>),
+    Toast(String),
+}
+
+fn read_local_clock() -> String {
+    std::process::Command::new("date")
+        .arg("+%H:%M")
+        .output()
+        .ok()
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "12:00".to_string())
+}
+
+pub(crate) struct AtriumShellView {
+    pub(crate) router: ShellRouter,
+    pub(crate) focus_handle: FocusHandle,
+    pub(crate) home_section: HomeSection,
+    pub(crate) focused_tile: usize,
+    pub(crate) store_focus: usize,
+    pub(crate) overlay_open: bool,
+    pub(crate) tv_shelf: Vec<FlathubApp>,
+    pub(crate) flathub_live: bool,
+    pub(crate) wizard: onboarding::OnboardingWizard,
+    pub(crate) tvd_connected: bool,
+    pub(crate) gpu_info: Option<GpuInfo>,
+    pub(crate) eac_diag: Option<EacDiagnostic>,
+    pub(crate) active_profile: String,
+    pub(crate) selected_profile_idx: usize,
+    pub(crate) pin_entry: Vec<&'static str>,
+    pub(crate) upscaler_idx: usize,
+    pub(crate) fps_cap_idx: usize,
+    pub(crate) vrr_enabled: bool,
+    pub(crate) anticheat_safe_mode: bool,
+    pub(crate) power_profile: &'static str,
+    pub(crate) volume_pct: u8,
+    pub(crate) brightness_pct: u8,
+    pub(crate) clock_label: String,
+    pub(crate) toast: Option<(String, Instant)>,
+    pub(crate) last_cue: Option<UiCue>,
+    event_tx: mpsc::Sender<ShellEvent>,
 }
 
 impl AtriumShellView {
-    fn new(initial: ShellRoute, reduced_motion: bool, cx: &mut Context<Self>) -> Self {
+    fn new(
+        initial: ShellRoute,
+        overlay_open: bool,
+        media: bool,
+        initial_tile: usize,
+        reduced_motion: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let tv_shelf = flathub::filter_tv_controller_ready(&flathub::builtin_tv_shelf_seed());
         let focus_handle = cx.focus_handle();
+        let (event_tx, event_rx) = mpsc::channel::<ShellEvent>();
+
+        // Hydrate live D-Bus telemetry and Flathub API v2 on a dedicated Tokio thread.
+        let tx_tvd = event_tx.clone();
+        std::thread::spawn(move || {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+            rt.block_on(async move {
+                if let Some(client) = tvd_client::TvdClient::connect().await {
+                    let gpu = client.probe_gpu().await;
+                    let eac = client.eac_status().await;
+                    let features = client.get_features().await;
+                    let connected = gpu.is_some() || eac.is_some();
+                    let _ = tx_tvd.send(ShellEvent::TvdHydrated(Box::new(TvdSnapshot {
+                        connected,
+                        gpu,
+                        eac,
+                        features,
+                    })));
+                }
+                let live = flathub::fetch_tv_shelf_live().await;
+                if !live.is_empty() {
+                    let _ = tx_tvd.send(ShellEvent::FlathubLoaded(live));
+                }
+            });
+        });
+
+        // Poll events & refresh clock cleanly on GPUI's foreground executor.
+        cx.spawn(async move |this, cx| {
+            let mut ticks: u32 = 0;
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(120))
+                    .await;
+                ticks = ticks.wrapping_add(1);
+                let update = this.update(cx, |view, cx| {
+                    let mut changed = false;
+                    while let Ok(ev) = event_rx.try_recv() {
+                        match ev {
+                            ShellEvent::TvdHydrated(snap) => {
+                                view.tvd_connected = snap.connected;
+                                view.gpu_info = snap.gpu;
+                                view.eac_diag = snap.eac;
+                                view.wizard.flags = snap.features;
+                                changed = true;
+                            }
+                            ShellEvent::FlathubLoaded(apps) => {
+                                view.tv_shelf = apps;
+                                view.flathub_live = true;
+                                changed = true;
+                            }
+                            ShellEvent::Toast(msg) => {
+                                view.set_toast(msg);
+                                changed = true;
+                            }
+                        }
+                    }
+                    if let Some((_, ts)) = &view.toast
+                        && ts.elapsed() > Duration::from_secs(3)
+                    {
+                        view.toast = None;
+                        changed = true;
+                    }
+                    if ticks.is_multiple_of(250) {
+                        let now_clock = read_local_clock();
+                        if view.clock_label != now_clock {
+                            view.clock_label = now_clock;
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        cx.notify();
+                    }
+                });
+                if update.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        let home_section = if media {
+            HomeSection::Media
+        } else {
+            HomeSection::Games
+        };
+        let max_tiles = match home_section {
+            HomeSection::Games => GAME_TILES.len(),
+            HomeSection::Media => MEDIA_TILES.len(),
+        };
+
         Self {
             router: ShellRouter::new(initial, reduced_motion),
             focus_handle,
+            home_section,
+            focused_tile: initial_tile.min(max_tiles.saturating_sub(1)),
+            store_focus: 0,
+            overlay_open,
             tv_shelf,
+            flathub_live: false,
             wizard: onboarding::OnboardingWizard::new(),
+            tvd_connected: false,
             gpu_info: None,
             eac_diag: None,
+            active_profile: "Local Profile".to_string(),
+            selected_profile_idx: 0,
             pin_entry: Vec::new(),
+            upscaler_idx: 0,
+            fps_cap_idx: 2,
+            vrr_enabled: true,
+            anticheat_safe_mode: true,
+            power_profile: "balanced",
+            volume_pct: 70,
+            brightness_pct: 80,
+            clock_label: read_local_clock(),
+            toast: None,
             last_cue: None,
-            focused_tile: 0,
+            event_tx,
         }
+    }
+
+    pub(crate) fn set_toast(&mut self, msg: impl Into<String>) {
+        self.toast = Some((msg.into(), Instant::now()));
+    }
+
+    pub(crate) fn toggle_feature_flag(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.wizard.toggle(id) {
+            let flags = self.wizard.flags.clone();
+            let tx = self.event_tx.clone();
+            let label = id.replace('_', " ");
+            self.set_toast(format!("Updated {label}"));
+            std::thread::spawn(move || {
+                if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    rt.block_on(async move {
+                        if let Some(client) = tvd_client::TvdClient::connect().await {
+                            let _ = client.set_features(&flags).await;
+                            let _ =
+                                tx.send(ShellEvent::Toast(format!("Saved {label} to atrium-tvd")));
+                        }
+                    });
+                }
+            });
+            self.last_cue = Some(UiCue::FocusTick);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_power_profile(&mut self, profile: &'static str, cx: &mut Context<Self>) {
+        self.power_profile = profile;
+        let tx = self.event_tx.clone();
+        self.set_toast(format!("Power profile: {profile}"));
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    if let Some(client) = tvd_client::TvdClient::connect().await
+                        && let Ok(applied) = client.set_power_profile(profile).await
+                    {
+                        let _ = tx.send(ShellEvent::Toast(format!("Applied: {applied}")));
+                    }
+                });
+            }
+        });
+        self.last_cue = Some(UiCue::FocusTick);
+        cx.notify();
     }
 
     fn handle_direction(&mut self, dir: FocusDirection, cx: &mut Context<Self>) {
         let now = Instant::now();
-        match dir {
-            FocusDirection::Right | FocusDirection::Down => {
-                self.focused_tile = (self.focused_tile + 1) % 5;
+        match self.router.current() {
+            ShellRoute::Home => {
+                let len = self.active_home_tiles().len();
+                if matches!(dir, FocusDirection::Right) {
+                    self.focused_tile = (self.focused_tile + 1) % len;
+                } else if matches!(dir, FocusDirection::Left) {
+                    self.focused_tile = self.focused_tile.checked_sub(1).unwrap_or(len - 1);
+                } else if matches!(dir, FocusDirection::Up | FocusDirection::Down) {
+                    self.home_section = match self.home_section {
+                        HomeSection::Games => HomeSection::Media,
+                        HomeSection::Media => HomeSection::Games,
+                    };
+                    self.focused_tile = 0;
+                }
+                self.router
+                    .focus_spring
+                    .set_target(self.focused_tile as f32, now);
             }
-            FocusDirection::Left | FocusDirection::Up => {
-                self.focused_tile = self.focused_tile.checked_sub(1).unwrap_or(4);
+            ShellRoute::Store(tab) => {
+                if tab == StoreTab::Games {
+                    let len = STORE_GAMES.len();
+                    match dir {
+                        FocusDirection::Right => self.store_focus = (self.store_focus + 1) % len,
+                        FocusDirection::Left => {
+                            self.store_focus = self.store_focus.checked_sub(1).unwrap_or(len - 1)
+                        }
+                        FocusDirection::Down => self.store_focus = (self.store_focus + 4) % len,
+                        FocusDirection::Up => self.store_focus = self.store_focus.saturating_sub(4),
+                    }
+                }
             }
+            ShellRoute::Settings(cat) => {
+                let all = SettingsCategory::ALL;
+                let idx = all.iter().position(|c| *c == cat).unwrap_or(0);
+                let next_idx = match dir {
+                    FocusDirection::Down | FocusDirection::Right => (idx + 1) % all.len(),
+                    FocusDirection::Up | FocusDirection::Left => {
+                        idx.checked_sub(1).unwrap_or(all.len() - 1)
+                    }
+                };
+                self.router
+                    .navigate(ShellRoute::Settings(all[next_idx]), now);
+            }
+            ShellRoute::Greeter => match dir {
+                FocusDirection::Right | FocusDirection::Down => {
+                    self.selected_profile_idx = (self.selected_profile_idx + 1) % 4;
+                }
+                FocusDirection::Left | FocusDirection::Up => {
+                    self.selected_profile_idx =
+                        self.selected_profile_idx.checked_sub(1).unwrap_or(3);
+                }
+            },
+            _ => {}
         }
-        self.router
-            .focus_spring
-            .set_target(self.focused_tile as f32, now);
         self.last_cue = Some(UiCue::FocusTick);
         cx.notify();
     }
@@ -135,720 +425,122 @@ impl AtriumShellView {
             "right" => self.handle_direction(FocusDirection::Right, cx),
             "up" => self.handle_direction(FocusDirection::Up, cx),
             "down" => self.handle_direction(FocusDirection::Down, cx),
-            "f12" => {
-                let next = if self.router.current() == ShellRoute::Overlay {
-                    ShellRoute::Home
-                } else {
-                    ShellRoute::Overlay
+            "tab" => {
+                self.overlay_open = false;
+                let next = match self.router.current() {
+                    ShellRoute::Home => ShellRoute::Store(StoreTab::Games),
+                    ShellRoute::Store(StoreTab::Games) => ShellRoute::Store(StoreTab::Apps),
+                    ShellRoute::Store(StoreTab::Apps) => ShellRoute::Store(StoreTab::Essentials),
+                    ShellRoute::Store(StoreTab::Essentials) => {
+                        ShellRoute::Settings(SettingsCategory::DisplayAndUpscaling)
+                    }
+                    ShellRoute::Settings(_) => ShellRoute::Home,
+                    _ => ShellRoute::Home,
                 };
                 self.router.navigate(next, now);
                 self.last_cue = Some(UiCue::FocusTick);
                 cx.notify();
             }
+            "f12" | "m" => {
+                self.overlay_open = !self.overlay_open;
+                self.last_cue = Some(UiCue::FocusTick);
+                cx.notify();
+            }
             "escape" | "backspace" => {
-                if self.router.back(now) {
+                if self.overlay_open {
+                    self.overlay_open = false;
+                    self.last_cue = Some(UiCue::BackThud);
+                    cx.notify();
+                } else if self.router.back(now) {
                     self.last_cue = Some(UiCue::BackThud);
                     cx.notify();
                 }
             }
-            "enter" | "space" if self.router.current() == ShellRoute::Home => {
-                let target = match self.focused_tile {
-                    0 => ShellRoute::Store(StoreTab::Games),
-                    1 => ShellRoute::Home,
-                    2 | 3 => ShellRoute::Settings(SettingsCategory::ExtensionsAndModes),
-                    _ => ShellRoute::Settings(SettingsCategory::DisplayAndUpscaling),
-                };
-                self.router.navigate(target, now);
-                self.last_cue = Some(UiCue::ConfirmChime);
-                cx.notify();
+            "enter" | "space" => {
+                if self.overlay_open {
+                    self.overlay_open = false;
+                    cx.notify();
+                    return;
+                }
+                match self.router.current() {
+                    ShellRoute::Home => {
+                        let tiles = self.active_home_tiles();
+                        let tile = tiles[self.focused_tile.min(tiles.len().saturating_sub(1))];
+                        self.last_cue = Some(UiCue::ConfirmChime);
+                        self.router.navigate(tile.route, now);
+                        cx.notify();
+                    }
+                    ShellRoute::Greeter | ShellRoute::Onboarding => {
+                        self.last_cue = Some(UiCue::ConfirmChime);
+                        self.router.navigate(ShellRoute::Home, now);
+                        cx.notify();
+                    }
+                    _ => {}
+                }
             }
             _ => {}
         }
     }
-
-    fn render_onboarding(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let cards = self.wizard.cards();
-        let mut card_els = Vec::with_capacity(cards.len());
-        for card in cards {
-            let id = card.id;
-            let active = card.enabled;
-            card_els.push(
-                div()
-                    .w(px(360.0))
-                    .p(px(16.0))
-                    .rounded(px(14.0))
-                    .bg(rgb(if active { BG_GLASS } else { BG_PANEL }))
-                    .border_1()
-                    .border_color(rgb(if active { ACCENT_CYAN } else { 0x232d44 }))
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            let _ = this.wizard.toggle(&id);
-                            this.last_cue = Some(UiCue::FocusTick);
-                            cx.notify();
-                        }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(px(16.0))
-                                    .text_color(rgb(TEXT_PRIMARY))
-                                    .child(card.title),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(13.0))
-                                    .text_color(rgb(if active {
-                                        STATUS_OK
-                                    } else {
-                                        TEXT_SECONDARY
-                                    }))
-                                    .child(if active { "ON" } else { "OFF" }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(rgb(TEXT_SECONDARY))
-                            .child(card.description),
-                    ),
-            );
-        }
-
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(18.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .justify_between()
-                    .items_center()
-                    .child(
-                        div()
-                            .text_size(px(28.0))
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .child("First-Boot Setup — Modular Features"),
-                    )
-                    .child(
-                        div()
-                            .px(px(18.0))
-                            .py(px(10.0))
-                            .rounded(px(999.0))
-                            .bg(rgb(ACCENT_VIOLET))
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .text_size(px(14.0))
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    this.wizard.apply_recommended_defaults();
-                                    this.last_cue = Some(UiCue::ConfirmChime);
-                                    this.router.navigate(ShellRoute::Home, Instant::now());
-                                    cx.notify();
-                                }),
-                            )
-                            .child("Use Recommended Defaults"),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .gap(px(12.0))
-                    .children(card_els),
-            )
-    }
-
-    fn nav_pill(
-        &self,
-        label: &str,
-        active: bool,
-        target: ShellRoute,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        div()
-            .px(px(16.0))
-            .py(px(8.0))
-            .rounded(px(999.0))
-            .bg(rgb(if active { ACCENT_VIOLET } else { BG_PANEL }))
-            .border_1()
-            .border_color(rgb(if active { ACCENT_CYAN } else { 0x1e2638 }))
-            .text_size(px(15.0))
-            .text_color(rgb(if active { TEXT_PRIMARY } else { TEXT_SECONDARY }))
-            .cursor_pointer()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    this.router.navigate(target, Instant::now());
-                    this.last_cue = Some(UiCue::FocusTick);
-                    cx.notify();
-                }),
-            )
-            .child(label.to_string())
-    }
-
-    fn render_greeter(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let pin_display = if self.pin_entry.is_empty() {
-            "Enter 4-button PIN".to_string()
-        } else {
-            self.pin_entry.join(" · ")
-        };
-        let buttons = ["UP", "DOWN", "A", "B", "X", "Y"];
-
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(24.0))
-            .child(
-                div()
-                    .text_size(px(30.0))
-                    .text_color(rgb(TEXT_PRIMARY))
-                    .child("Select Console Profile"),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(16.0))
-                    .child(profile_card(
-                        "Local Profile",
-                        "100% offline · /home/local",
-                        true,
-                    ))
-                    .child(profile_card("Hydra Account", "Library & list sync", false))
-                    .child(profile_card(
-                        "Atrium ID",
-                        "Decentralized Nostr + iroh",
-                        false,
-                    ))
-                    .child(profile_card("Hybrid Profile", "Hydra + Atrium ID", false)),
-            )
-            .child(
-                div()
-                    .text_size(px(13.0))
-                    .text_color(rgb(STATUS_OK))
-                    .child("Policy enforced: Steam and Epic are never OS login providers."),
-            )
-            .child(
-                div()
-                    .p(px(20.0))
-                    .rounded(px(16.0))
-                    .bg(rgb(BG_PANEL))
-                    .border_1()
-                    .border_color(rgb(0x232d44))
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.0))
-                    .child(
-                        div()
-                            .text_size(px(16.0))
-                            .text_color(rgb(ACCENT_CYAN))
-                            .child(format!("Controller PIN: {pin_display}")),
-                    )
-                    .child(div().flex().flex_row().gap(px(10.0)).children(
-                        buttons.into_iter().map(|tok| {
-                            div()
-                                .px(px(16.0))
-                                .py(px(10.0))
-                                .rounded(px(10.0))
-                                .bg(rgb(BG_GLASS))
-                                .border_1()
-                                .border_color(rgb(0x2c3752))
-                                .text_color(rgb(TEXT_PRIMARY))
-                                .cursor_pointer()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, _, cx| {
-                                        if this.pin_entry.len() < 4 {
-                                            this.pin_entry.push(tok);
-                                            this.last_cue = Some(UiCue::FocusTick);
-                                        }
-                                        if this.pin_entry.len() == 4 {
-                                            this.last_cue = Some(UiCue::ConfirmChime);
-                                            this.pin_entry.clear();
-                                            this.router.navigate(ShellRoute::Home, Instant::now());
-                                        }
-                                        cx.notify();
-                                    }),
-                                )
-                                .child(tok.to_string())
-                        }),
-                    )),
-            )
-    }
-
-    fn render_home(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let tiles = [
-            (
-                "Atrium Store",
-                "Games · Flathub · Essentials",
-                ShellRoute::Store(StoreTab::Games),
-            ),
-            (
-                "Moonfin Media",
-                "Jellyfin · Watch Parties · IPTV",
-                ShellRoute::Home,
-            ),
-            (
-                "Desktop Mode",
-                "One-shot Hyprland switch",
-                ShellRoute::Settings(SettingsCategory::ExtensionsAndModes),
-            ),
-            (
-                "Windows Mode",
-                "4K DRM KVM / VFIO",
-                ShellRoute::Settings(SettingsCategory::ExtensionsAndModes),
-            ),
-            (
-                "Settings",
-                "Upscaling · EACv2 · Audio",
-                ShellRoute::Settings(SettingsCategory::DisplayAndUpscaling),
-            ),
-        ];
-
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(28.0))
-            .child(
-                div()
-                    .p(px(28.0))
-                    .rounded(px(20.0))
-                    .bg(rgb(BG_PANEL))
-                    .border_1()
-                    .border_color(rgb(ACCENT_CYAN))
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .text_size(px(14.0))
-                            .text_color(rgb(ACCENT_CYAN))
-                            .child("ATRIUM LIQUID GLASS · 10-FOOT HOME"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(34.0))
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .child("Console-Grade Gaming & Living-Room Media"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(16.0))
-                            .text_color(rgb(TEXT_SECONDARY))
-                            .child("Reactive hero banner · 350 ms backdrop crossfade · Zero Electron overhead"),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(14.0))
-                    .children(tiles.into_iter().enumerate().map(|(idx, (title, sub, route))| {
-                        let focused = self.focused_tile == idx;
-                        div()
-                            .flex_1()
-                            .p(px(18.0))
-                            .rounded(px(16.0))
-                            .bg(rgb(if focused { BG_GLASS } else { BG_PANEL }))
-                            .border_1()
-                            .border_color(rgb(if focused { ACCENT_CYAN } else { 0x1e2638 }))
-                            .flex()
-                            .flex_col()
-                            .gap(px(6.0))
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.focused_tile = idx;
-                                    this.last_cue = Some(UiCue::ConfirmChime);
-                                    this.router.navigate(route, Instant::now());
-                                    cx.notify();
-                                }),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(18.0))
-                                    .text_color(rgb(TEXT_PRIMARY))
-                                    .child(title.to_string()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(13.0))
-                                    .text_color(rgb(TEXT_SECONDARY))
-                                    .child(sub.to_string()),
-                            )
-                    })),
-            )
-    }
-
-    fn render_store(&self, tab: StoreTab, cx: &mut Context<Self>) -> impl IntoElement {
-        let content = match tab {
-            StoreTab::Games => div()
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .text_size(px(16.0))
-                        .text_color(rgb(TEXT_SECONDARY))
-                        .child("Unified Games Catalogue: Steam · Epic (Tauri/WebKitGTK checkout) · Hydra Neo v5.0.4 · SteamGridDB art"),
-                ),
-            StoreTab::Apps => div()
-                .flex()
-                .flex_col()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .text_size(px(16.0))
-                        .text_color(rgb(ACCENT_CYAN))
-                        .child("TV & Controller Ready Shelf (Flathub API v2 · libflatpak --system)"),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .gap(px(12.0))
-                        .children(self.tv_shelf.iter().map(|app| {
-                            div()
-                                .w(px(260.0))
-                                .p(px(16.0))
-                                .rounded(px(14.0))
-                                .bg(rgb(BG_PANEL))
-                                .border_1()
-                                .border_color(rgb(if app.verified { ACCENT_CYAN } else { 0x232d44 }))
-                                .flex()
-                                .flex_col()
-                                .gap(px(4.0))
-                                .child(
-                                    div()
-                                        .text_size(px(17.0))
-                                        .text_color(rgb(TEXT_PRIMARY))
-                                        .child(app.name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(13.0))
-                                        .text_color(rgb(TEXT_SECONDARY))
-                                        .child(app.summary.clone()),
-                                )
-                        })),
-                ),
-            StoreTab::Essentials => div()
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .text_size(px(16.0))
-                        .text_color(rgb(TEXT_SECONDARY))
-                        .child("Atrium Essentials (GitHub Releases Repo): atrium-desktop · Windows Mode KVM · ESP32 Bridge Flasher"),
-                ),
-        };
-
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(18.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(12.0))
-                    .child(self.nav_pill(
-                        "Games",
-                        tab == StoreTab::Games,
-                        ShellRoute::Store(StoreTab::Games),
-                        cx,
-                    ))
-                    .child(self.nav_pill(
-                        "Apps (Flathub)",
-                        tab == StoreTab::Apps,
-                        ShellRoute::Store(StoreTab::Apps),
-                        cx,
-                    ))
-                    .child(self.nav_pill(
-                        "Atrium Essentials",
-                        tab == StoreTab::Essentials,
-                        ShellRoute::Store(StoreTab::Essentials),
-                        cx,
-                    )),
-            )
-            .child(content)
-    }
-
-    fn render_settings(&self, cat: SettingsCategory, cx: &mut Context<Self>) -> impl IntoElement {
-        let categories = [
-            ("Display & Upscaling", SettingsCategory::DisplayAndUpscaling),
-            ("Audio & Controllers", SettingsCategory::AudioAndControllers),
-            ("Library & Sources", SettingsCategory::LibraryAndSources),
-            ("EAC Linux v2", SettingsCategory::EacLinuxV2),
-            ("Extensions & Modes", SettingsCategory::ExtensionsAndModes),
-            ("Profiles & PIN", SettingsCategory::ProfilesAndPin),
-        ];
-
-        let right_text = match cat {
-            SettingsCategory::DisplayAndUpscaling => match &self.gpu_info {
-                Some(gpu) => format!(
-                    "Detected GPU: {:?} ({}) · Upscaling: DLSS={} FSR4={} XeSS={} VRS={} · 30/40/60/90/120 Hz",
-                    gpu.vendor,
-                    gpu.recommended_driver_pkg,
-                    gpu.supports_dlss,
-                    gpu.supports_fsr4,
-                    gpu.supports_xess,
-                    gpu.supports_vrs_2x2
-                ),
-                None => "Auto Upscaling (DLSS / FSR 4 / XeSS / ANR slot) · Anti-Cheat Safe Mode · 30/40/60/90/120 Hz · VRR · HDR10".to_string(),
-            },
-            SettingsCategory::AudioAndControllers => {
-                "PipeWire Output · Wake-on-Controller · BlueZ WakeAllowed · InputPlumber Routing · TV Control".to_string()
-            }
-            SettingsCategory::LibraryAndSources => {
-                "Hydra Neo v5.0.4 native library/source preferences · Shared /var/lib/atrium/games (setgid gamers)".to_string()
-            }
-            SettingsCategory::EacLinuxV2 => match &self.eac_diag {
-                Some(d) => format!(
-                    "EACv2 Status: {:?} (ready={}, fails={}, warnings={}, tpm2={}, iommu={})",
-                    eac_wizard::evaluate_eac_wizard(d, None),
-                    d.ready,
-                    d.failed_count,
-                    d.warning_count,
-                    d.tpm2_present,
-                    d.iommu_active
-                ),
-                None => "Guided eac-status pre-check · 3-step BIOS checklist · Reboot to BIOS · One-click eac-setup · BootNext auto-switch".to_string(),
-            },
-            SettingsCategory::ExtensionsAndModes => {
-                "Storefronts (ON) · Media Hub (ON) · Couch AI (ON) · HolyArrs (OFF) · Desktop Mode (OFF) · Windows Mode (OFF)".to_string()
-            }
-            SettingsCategory::ProfilesAndPin => {
-                "1:1 Linux User Isolation · 4-button Controller PIN (Argon2id PAM) · Decentralized Atrium ID QR backup".to_string()
-            }
-        };
-
-        let mut cat_pills = Vec::with_capacity(categories.len());
-        for (label, c) in categories {
-            cat_pills.push(self.nav_pill(label, c == cat, ShellRoute::Settings(c), cx));
-        }
-
-        div()
-            .flex()
-            .flex_row()
-            .gap(px(20.0))
-            .child(
-                div()
-                    .w(px(280.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .children(cat_pills),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .p(px(24.0))
-                    .rounded(px(16.0))
-                    .bg(rgb(BG_PANEL))
-                    .border_1()
-                    .border_color(rgb(0x232d44))
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.0))
-                    .child(
-                        div()
-                            .text_size(px(22.0))
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .child(format!("{cat:?}")),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(16.0))
-                            .text_color(rgb(TEXT_SECONDARY))
-                            .child(right_text.to_string()),
-                    ),
-            )
-    }
-
-    fn render_overlay(&self) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .justify_between()
-            .gap(px(20.0))
-            .child(
-                div().flex().flex_row().justify_end().child(
-                    div()
-                        .w(px(360.0))
-                        .p(px(22.0))
-                        .rounded(px(20.0))
-                        .bg(rgb(BG_GLASS))
-                        .border_1()
-                        .border_color(rgb(ACCENT_CYAN))
-                        .flex()
-                        .flex_col()
-                        .gap(px(12.0))
-                        .child(
-                            div()
-                                .text_size(px(18.0))
-                                .text_color(rgb(ACCENT_CYAN))
-                                .child("Liquid Glass Quick Sidebar (Layer 3)"),
-                        )
-                        .child(
-                            div()
-                                .text_color(rgb(TEXT_SECONDARY))
-                                .child("Performance & Upscaling"),
-                        )
-                        .child(
-                            div()
-                                .text_color(rgb(TEXT_SECONDARY))
-                                .child("Audio & Display"),
-                        )
-                        .child(
-                            div()
-                                .text_color(rgb(TEXT_SECONDARY))
-                                .child("Controllers / TV Control"),
-                        )
-                        .child(
-                            div()
-                                .text_color(rgb(TEXT_SECONDARY))
-                                .child("Party Voice (iroh 1.0 P2P)"),
-                        )
-                        .child(div().text_color(rgb(STATUS_WARN)).child("Power & Sleep")),
-                ),
-            )
-            .child(
-                div().flex().flex_row().justify_center().child(
-                    div()
-                        .px(px(24.0))
-                        .py(px(12.0))
-                        .rounded(px(999.0))
-                        .bg(rgb(BG_GLASS))
-                        .border_1()
-                        .border_color(rgb(ACCENT_VIOLET))
-                        .text_color(rgb(TEXT_PRIMARY))
-                        .text_size(px(14.0))
-                        .child(
-                            "Home  ·  App Switcher  ·  Hold-to-Talk Hermes  ·  Screenshot / Record",
-                        ),
-                ),
-            )
-    }
-}
-
-fn profile_card(title: &str, subtitle: &str, active: bool) -> impl IntoElement {
-    div()
-        .flex_1()
-        .p(px(18.0))
-        .rounded(px(16.0))
-        .bg(rgb(BG_PANEL))
-        .border_1()
-        .border_color(rgb(if active { ACCENT_CYAN } else { 0x232d44 }))
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
-        .child(
-            div()
-                .text_size(px(18.0))
-                .text_color(rgb(TEXT_PRIMARY))
-                .child(title.to_string()),
-        )
-        .child(
-            div()
-                .text_size(px(13.0))
-                .text_color(rgb(TEXT_SECONDARY))
-                .child(subtitle.to_string()),
-        )
 }
 
 impl Render for AtriumShellView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let route = self.router.current();
-        let body = match route {
+        let base_view = match route {
             ShellRoute::Greeter => self.render_greeter(cx).into_any_element(),
             ShellRoute::Onboarding => self.render_onboarding(cx).into_any_element(),
-            ShellRoute::Home => self.render_home(cx).into_any_element(),
+            ShellRoute::Home | ShellRoute::Overlay => self.render_home(cx).into_any_element(),
             ShellRoute::Store(tab) => self.render_store(tab, cx).into_any_element(),
             ShellRoute::Settings(cat) => self.render_settings(cat, cx).into_any_element(),
-            ShellRoute::Overlay => self.render_overlay().into_any_element(),
         };
 
-        div()
+        let mut root = div()
+            .relative()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
+            .font_family(theme::FONT_FAMILY)
             .size_full()
-            .bg(rgb(BG_OBSIDIAN))
-            .p(px(36.0))
-            .flex()
-            .flex_col()
-            .gap(px(24.0))
-            .child(
+            .bg(rgb(theme::BG_VOID))
+            .child(base_view);
+
+        if self.overlay_open {
+            root = root.child(self.render_floating_overlay(cx));
+        }
+
+        if let Some((msg, _)) = &self.toast {
+            root = root.child(
                 div()
+                    .absolute()
+                    .top(px(86.0))
+                    .right(px(56.0))
+                    .px(px(18.0))
+                    .py(px(10.0))
+                    .rounded(px(999.0))
+                    .bg(theme::glass_fill(0xe8))
+                    .border_1()
+                    .border_color(theme::white_alpha(0x28))
                     .flex()
                     .flex_row()
-                    .justify_between()
                     .items_center()
+                    .gap(px(8.0))
+                    .child(div().size(px(7.0)).rounded(px(999.0)).bg(rgb(ACCENT_CYAN)))
                     .child(
                         div()
-                            .text_size(px(24.0))
-                            .text_color(rgb(ACCENT_CYAN))
-                            .child("ATRIUM TVOS"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap(px(10.0))
-                            .child(self.nav_pill(
-                                "Home",
-                                route == ShellRoute::Home,
-                                ShellRoute::Home,
-                                cx,
-                            ))
-                            .child(self.nav_pill(
-                                "Store",
-                                matches!(route, ShellRoute::Store(_)),
-                                ShellRoute::Store(StoreTab::Games),
-                                cx,
-                            ))
-                            .child(self.nav_pill(
-                                "Settings",
-                                matches!(route, ShellRoute::Settings(_)),
-                                ShellRoute::Settings(SettingsCategory::DisplayAndUpscaling),
-                                cx,
-                            ))
-                            .child(self.nav_pill(
-                                "Overlay",
-                                route == ShellRoute::Overlay,
-                                ShellRoute::Overlay,
-                                cx,
-                            ))
-                            .child(self.nav_pill(
-                                "Greeter",
-                                route == ShellRoute::Greeter,
-                                ShellRoute::Greeter,
-                                cx,
-                            )),
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child(msg.clone()),
                     ),
-            )
-            .child(body)
+            );
+        }
+
+        root
     }
 }
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    let initial = parse_route(&cli);
+    let (initial, overlay_open) = parse_route(&cli);
 
     if cli.smoke_test {
         let identity = greetd::generate_atrium_identity();
@@ -872,6 +564,7 @@ fn main() -> anyhow::Result<()> {
         let summary = serde_json::json!({
             "ok": true,
             "initial_route": format!("{initial:?}"),
+            "overlay_open": overlay_open,
             "reduced_motion": cli.reduced_motion,
             "atrium_id_iroh_len": identity.iroh_endpoint_id_hex.len(),
             "tv_ready_shelf_count": shelf.len(),
@@ -884,18 +577,30 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    let app = gpui_platform::application();
+    let app = gpui_platform::application().with_assets(assets::AtriumAssets);
     let reduced = cli.reduced_motion;
+    let media = cli.media;
+    let initial_tile = cli.tile;
     app.run(move |cx: &mut App| {
+        assets::register_fonts(cx);
         let bounds = Bounds::centered(None, size(px(1280.0), px(720.0)), cx);
         let _ = cx.open_window(
             WindowOptions {
+                titlebar: None,
+                app_id: Some("atrium-shell".to_string()),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
             },
             move |window, cx| {
                 cx.new(|cx| {
-                    let view = AtriumShellView::new(initial, reduced, cx);
+                    let view = AtriumShellView::new(
+                        initial,
+                        overlay_open,
+                        media,
+                        initial_tile,
+                        reduced,
+                        cx,
+                    );
                     view.focus_handle.focus(window, cx);
                     view
                 })

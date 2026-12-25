@@ -1,6 +1,12 @@
 # Base OS & Boot
 base
 base-devel
+linux-firmware
+mkinitcpio
+mkinitcpio-archiso
+parted
+arch-install-scripts
+seatd
 btrfs-progs
 dosfstools
 efibootmgr
@@ -40,9 +46,12 @@ mangohud
 gamemode
 steam
 xorg-xwayland
+cage
 mesa
 vulkan-radeon
 vulkan-intel
+vulkan-virtio
+vulkan-swrast
 lib32-mesa
 lib32-vulkan-radeon
 lib32-vulkan-intel

@@ -15,6 +15,10 @@ jobs:
       image: archlinux:base-devel
       options: --privileged
     steps:
+      - name: Free host disk space for archiso build
+        run: |
+          rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android 2>/dev/null || true
+          df -h
       - uses: actions/checkout@v4
       - name: Install archiso and github-cli
         run: pacman -Syu --noconfirm archiso github-cli
@@ -27,8 +31,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd archiso/out
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "$GITHUB_REF_TYPE" != "tag" ]]; then
+            TAG="iso-latest"
+          fi
           sha256sum atrium-tvos-*.iso > SHA256SUMS.txt
-          gh release upload "${GITHUB_REF_NAME}" --clobber atrium-tvos-*.iso SHA256SUMS.txt || \
-            gh release create "${GITHUB_REF_NAME}" --title "Atrium TVOS ${GITHUB_REF_NAME}" \
-              --notes "Atrium TVOS ISO release (hosted exclusively on GitHub Releases)." \
+          gh release upload "$TAG" --clobber atrium-tvos-*.iso SHA256SUMS.txt || \
+            gh release create "$TAG" --title "Atrium TVOS ${TAG}" \
+              --notes "Atrium TVOS ISO release (hosted exclusively on GitHub Releases, zero R2 overage)." \
               atrium-tvos-*.iso SHA256SUMS.txt

@@ -52,6 +52,12 @@ impl PlaneManager {
         Self::default()
     }
 
+    /// Returns `true` if at least one visible surface is registered on `plane`.
+    #[must_use]
+    pub fn has_visible_surface(&self, plane: CompositorPlane) -> bool {
+        self.has_visible_surface_on(plane)
+    }
+
     /// Deterministically assigns a Wayland `app_id` or window title to one of the 4 planes.
     #[must_use]
     pub fn classify_plane(app_id: &str, title: &str) -> CompositorPlane {
@@ -74,7 +80,12 @@ impl PlaneManager {
             return CompositorPlane::Modal;
         }
 
-        if app == "atrium-shell" || app == "atrium-installer" || app == "atrium-greeter" {
+        if app == "atrium-shell"
+            || app == "atrium-installer"
+            || app == "atrium-greeter"
+            || app.contains("atrium")
+            || ttl.contains("atrium")
+        {
             return CompositorPlane::Shell;
         }
 

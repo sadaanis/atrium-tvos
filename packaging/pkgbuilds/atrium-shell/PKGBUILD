@@ -10,11 +10,11 @@ depends=('atrium-compositor' 'atrium-tvd' 'wayland' 'pipewire')
 makedepends=('cargo' 'pkgconf')
 
 build() {
-  cd "${startdir}/../../hydra-main"
+  cd "${startdir}/../../../hydra-main"
   cargo build --release -p atrium-shell
 }
 
 package() {
-  cd "${startdir}/../../hydra-main"
+  cd "${startdir}/../../../hydra-main"
   install -Dm755 "target/release/atrium-shell" "${pkgdir}/usr/bin/atrium-shell"
 }

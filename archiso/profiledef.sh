@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+set -euo pipefail
 # Atrium TVOS V1 archiso profile definition (clean Arch base + selective CachyOS packages)
 
 iso_name="atrium-tvos"
@@ -14,7 +15,7 @@ pacman_conf="pacman.conf"
 airootfs_image_type="squashfs"
 airootfs_image_tool_options=('-comp' 'zstd' '-Xcompression-level' '10' '-b' '1M')
 file_permissions=(
-  ["/etc/shadow"]="0:0:400"
   ["/usr/lib/systemd/system-sleep/atrium-dongle-guard"]="0:0:755"
   ["/usr/local/bin/atrium-iptv-sync"]="0:0:755"
+  ["/usr/local/bin/atrium-live-session"]="0:0:755"
 )

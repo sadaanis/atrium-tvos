@@ -10,11 +10,11 @@ depends=('btrfs-progs' 'dosfstools' 'parted' 'efibootmgr' 'arch-install-scripts'
 makedepends=('cargo' 'pkgconf')
 
 build() {
-  cd "${startdir}/../../hydra-main"
+  cd "${startdir}/../../../hydra-main"
   cargo build --release -p atrium-installer
 }
 
 package() {
-  cd "${startdir}/../../hydra-main"
+  cd "${startdir}/../../../hydra-main"
   install -Dm755 "target/release/atrium-installer" "${pkgdir}/usr/bin/atrium-installer"
 }

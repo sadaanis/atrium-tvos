@@ -22,6 +22,7 @@ use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::backend::renderer::{Color32F, Frame, Renderer};
 use smithay::backend::winit::{self, WinitEvent};
 use smithay::desktop::space::render_output;
+use smithay::desktop::utils::send_frames_surface_tree;
 use smithay::input::keyboard::FilterResult;
 use smithay::input::pointer::{ButtonEvent, MotionEvent};
 use smithay::output::{Mode, Output, PhysicalProperties, Scale as OutputScale, Subpixel};
@@ -61,6 +62,7 @@ pub fn run_nested(control: Arc<Mutex<SharedControlState>>, opts: NestedOptions) 
     let dh = display.handle();
 
     let mut state = AtriumCompositorState::new(dh.clone(), Arc::clone(&control));
+    state.output_size = (opts.width, opts.height);
 
     let mode = Mode {
         size: (opts.width, opts.height).into(),
@@ -116,15 +118,23 @@ pub fn run_nested(control: Arc<Mutex<SharedControlState>>, opts: NestedOptions) 
     handle
         .insert_source(winit_evt_loop, move |event, _, state| match event {
             WinitEvent::Resized { size, .. } => {
-                output.change_current_state(
-                    Some(Mode {
-                        size,
-                        refresh: 60_000,
-                    }),
-                    None,
-                    None,
-                    None,
-                );
+                let new_w = size.w.max(320);
+                let new_h = size.h.max(240);
+                state.output_size = (new_w, new_h);
+                let new_mode = Mode {
+                    size: (new_w, new_h).into(),
+                    refresh: 60_000,
+                };
+                output.change_current_state(Some(new_mode), None, None, None);
+                output.set_preferred(new_mode);
+                for win in state.space.elements() {
+                    if let Some(toplevel) = win.toplevel() {
+                        toplevel.with_pending_state(|s| {
+                            s.size = Some((new_w, new_h).into());
+                        });
+                        toplevel.send_configure();
+                    }
+                }
             }
             WinitEvent::Input(input_event) => match input_event {
                 InputEvent::PointerMotionAbsolute { event } => {
@@ -176,22 +186,32 @@ pub fn run_nested(control: Arc<Mutex<SharedControlState>>, opts: NestedOptions) 
                     let raw_code = event.key_code().raw();
                     let pressed = event.state() == KeyState::Pressed;
                     if pressed && raw_code == XKB_F12 {
-                        let routing = state.control.lock().ok().map(|mut c| {
-                            let open = c.planes.is_plane_visible(CompositorPlane::Overlay);
-                            c.planes.set_plane_visible(CompositorPlane::Overlay, !open);
-                            let mode = c.planes.input_routing_mode();
-                            tracing::info!(
-                                overlay_open = !open,
-                                ?mode,
-                                "toggled Layer 3 Overlay via F12"
-                            );
-                            mode
-                        });
+                        let (routing, has_dedicated_overlay) = state
+                            .control
+                            .lock()
+                            .ok()
+                            .map(|mut c| {
+                                let open = c.planes.is_plane_visible(CompositorPlane::Overlay);
+                                c.planes.set_plane_visible(CompositorPlane::Overlay, !open);
+                                let mode = c.planes.input_routing_mode();
+                                let dedicated =
+                                    c.planes.has_visible_surface(CompositorPlane::Overlay);
+                                tracing::info!(
+                                    overlay_open = !open,
+                                    dedicated_overlay = dedicated,
+                                    ?mode,
+                                    "toggled Layer 3 Overlay via F12"
+                                );
+                                (Some(mode), dedicated)
+                            })
+                            .unwrap_or((None, false));
                         state.sync_focus(SERIAL_COUNTER.next_serial());
                         if let Some(mode) = routing {
                             ipc::notify_tvd_routing(mode);
                         }
-                        return;
+                        if has_dedicated_overlay {
+                            return;
+                        }
                     }
                     if pressed && raw_code == XKB_ESC && state.space.elements().next().is_none() {
                         state.running = false;
@@ -242,17 +262,20 @@ pub fn run_nested(control: Arc<Mutex<SharedControlState>>, opts: NestedOptions) 
         None
     };
 
+    let mut last_size = (opts.width, opts.height);
     let mut damage_tracker = OutputDamageTracker::new(
-        Size::<i32, Physical>::from((opts.width, opts.height)),
+        Size::<i32, Physical>::from(last_size),
         dpi_scale,
         Transform::Flipped180,
     );
+    let start_time = Instant::now();
     let mut last_scanout = false;
 
     while state.running {
         event_loop
             .dispatch(Some(Duration::from_millis(16)), &mut state)
             .context("event loop dispatch failed")?;
+        let _ = display.dispatch_clients(&mut state);
         state.sync_presentation();
 
         if let Ok(ctrl) = state.control.lock() {
@@ -266,7 +289,16 @@ pub fn run_nested(control: Arc<Mutex<SharedControlState>>, opts: NestedOptions) 
             }
         }
 
-        let rect = Rectangle::from_size(Size::from((opts.width, opts.height)));
+        let (cur_w, cur_h) = state.output_size;
+        if (cur_w, cur_h) != last_size {
+            last_size = (cur_w, cur_h);
+            damage_tracker = OutputDamageTracker::new(
+                Size::<i32, Physical>::from(last_size),
+                dpi_scale,
+                Transform::Flipped180,
+            );
+        }
+        let rect = Rectangle::from_size(Size::from(last_size));
         {
             let (renderer, mut framebuffer) = backend
                 .bind()
@@ -289,7 +321,7 @@ pub fn run_nested(control: Arc<Mutex<SharedControlState>>, opts: NestedOptions) 
                 }
             } else if let Ok(mut frame) = renderer.render(
                 &mut framebuffer,
-                Size::from((opts.width, opts.height)),
+                Size::from(last_size),
                 Transform::Flipped180,
             ) {
                 let _ = frame.clear(OBSIDIAN_BG, &[rect]);
@@ -298,6 +330,21 @@ pub fn run_nested(control: Arc<Mutex<SharedControlState>>, opts: NestedOptions) 
         }
 
         let _ = backend.submit(Some(&[rect]));
+        let elapsed = start_time.elapsed();
+        let out_opt = state.space.outputs().next().cloned();
+        if let Some(out) = out_opt {
+            for win in state.space.elements() {
+                if let Some(toplevel) = win.toplevel() {
+                    send_frames_surface_tree(
+                        toplevel.wl_surface(),
+                        &out,
+                        elapsed,
+                        Some(Duration::ZERO),
+                        |_, _| Some(out.clone()),
+                    );
+                }
+            }
+        }
         state.pacer.mark_committed(Instant::now());
         display.flush_clients().ok();
 

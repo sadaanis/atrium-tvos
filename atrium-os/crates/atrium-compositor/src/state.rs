@@ -85,6 +85,7 @@ pub struct AtriumCompositorState {
     pub seat: Seat<Self>,
     pub control: Arc<Mutex<SharedControlState>>,
     pub pacer: FramePacer,
+    pub output_size: (i32, i32),
     pub running: bool,
 }
 
@@ -112,20 +113,28 @@ impl AtriumCompositorState {
             seat,
             control,
             pacer: FramePacer::new(PresentationConfig::default()),
+            output_size: (1920, 1080),
             running: true,
         }
     }
 
     /// Returns the window currently owning input focus strictly respecting the 4-plane trap rules.
+    /// Falls back to the topmost mapped window when no dedicated surface is mapped on the target plane
+    /// (for example, single-window `AtriumShell` hosting an in-process Layer 3 overlay).
     pub fn focused_window(&self) -> Option<Window> {
-        let target_plane = self
+        let (target_plane, has_plane_surface) = self
             .control
             .lock()
             .ok()
-            .map(|c| c.planes.focused_plane())
-            .unwrap_or(CompositorPlane::Shell);
+            .map(|c| {
+                let target = c.planes.focused_plane();
+                let has_dedicated = c.planes.has_visible_surface(target);
+                (target, has_dedicated)
+            })
+            .unwrap_or((CompositorPlane::Shell, false));
 
-        self.space
+        if let Some(exact) = self
+            .space
             .elements()
             .rev()
             .find(|win| {
@@ -133,6 +142,19 @@ impl AtriumCompositorState {
                 PlaneManager::classify_plane(&app_id, &title) == target_plane
             })
             .cloned()
+        {
+            return Some(exact);
+        }
+
+        if !has_plane_surface
+            || matches!(
+                target_plane,
+                CompositorPlane::Shell | CompositorPlane::Content
+            )
+        {
+            return self.space.elements().next_back().cloned();
+        }
+        None
     }
 
     /// Syncs Wayland keyboard & data-device focus to the highest active plane.
@@ -193,14 +215,17 @@ pub fn surface_under_pointer_trapped(
     state: &AtriumCompositorState,
     location: Point<f64, Logical>,
 ) -> Option<(WlSurface, Point<f64, Logical>)> {
-    let target_plane = state
+    let (target_plane, has_dedicated) = state
         .control
         .lock()
         .ok()
-        .map(|c| c.planes.focused_plane())
-        .unwrap_or(CompositorPlane::Shell);
+        .map(|c| {
+            let target = c.planes.focused_plane();
+            (target, c.planes.has_visible_surface(target))
+        })
+        .unwrap_or((CompositorPlane::Shell, false));
 
-    state.space.elements().rev().find_map(|win| {
+    let hit_exact = state.space.elements().rev().find_map(|win| {
         let (app_id, title) = window_identity(win);
         if PlaneManager::classify_plane(&app_id, &title) != target_plane {
             return None;
@@ -209,7 +234,25 @@ pub fn surface_under_pointer_trapped(
         let surface_point = location - loc.to_f64();
         win.surface_under(surface_point, WindowSurfaceType::ALL)
             .map(|(s, offset)| (s, (loc + offset).to_f64()))
-    })
+    });
+    if hit_exact.is_some() {
+        return hit_exact;
+    }
+
+    if !has_dedicated
+        || matches!(
+            target_plane,
+            CompositorPlane::Shell | CompositorPlane::Content
+        )
+    {
+        return state.space.elements().rev().find_map(|win| {
+            let loc = state.space.element_location(win)?;
+            let surface_point = location - loc.to_f64();
+            win.surface_under(surface_point, WindowSurfaceType::ALL)
+                .map(|(s, offset)| (s, (loc + offset).to_f64()))
+        });
+    }
+    None
 }
 
 impl BufferHandler for AtriumCompositorState {
@@ -251,9 +294,11 @@ impl CompositorHandler for AtriumCompositorState {
                 .cloned();
             if let Some(window) = found {
                 window.on_commit();
-                let (app_id, title) = window_identity(&window);
-                let plane = PlaneManager::classify_plane(&app_id, &title);
-                if plane == CompositorPlane::Modal || plane == CompositorPlane::Overlay {
+                let current_focus = self.seat.get_keyboard().and_then(|kb| kb.current_focus());
+                let desired = self
+                    .focused_window()
+                    .and_then(|w| w.toplevel().map(|t| t.wl_surface().clone()));
+                if current_focus != desired {
                     self.sync_focus(smithay::utils::SERIAL_COUNTER.next_serial());
                 }
             }
@@ -267,11 +312,22 @@ impl XdgShellHandler for AtriumCompositorState {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        let target_size = self.output_size;
+        surface.with_pending_state(|state| {
+            state.size = Some(target_size.into());
+            state.states.set(
+                smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::Activated,
+            );
+            state.states.set(
+                smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::Fullscreen,
+            );
+        });
+        surface.send_configure();
         let window = Window::new_wayland_window(surface);
         let (app_id, title) = window_identity(&window);
         if let Ok(mut ctrl) = self.control.lock() {
             let (_, plane) = ctrl.planes.register(&app_id, &title, true, true);
-            tracing::info!(app_id = %app_id, title = %title, ?plane, "mapped toplevel");
+            tracing::info!(app_id = %app_id, title = %title, ?plane, size = ?target_size, "mapped toplevel");
         }
         self.space.map_element(window, (0, 0), false);
         self.sync_focus(smithay::utils::SERIAL_COUNTER.next_serial());

@@ -25,6 +25,53 @@ pub enum SettingsCategory {
     ProfilesAndPin,
 }
 
+impl SettingsCategory {
+    pub const ALL: [Self; 6] = [
+        Self::DisplayAndUpscaling,
+        Self::AudioAndControllers,
+        Self::LibraryAndSources,
+        Self::EacLinuxV2,
+        Self::ExtensionsAndModes,
+        Self::ProfilesAndPin,
+    ];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::DisplayAndUpscaling => "Display & Upscaling",
+            Self::AudioAndControllers => "Audio & Controllers",
+            Self::LibraryAndSources => "Library & Sources",
+            Self::EacLinuxV2 => "EAC Linux v2",
+            Self::ExtensionsAndModes => "Extensions & Modes",
+            Self::ProfilesAndPin => "Profiles & PIN",
+        }
+    }
+
+    #[must_use]
+    pub const fn subtitle(self) -> &'static str {
+        match self {
+            Self::DisplayAndUpscaling => "Resolution, refresh cap, VRR, HDR10, and GPU upscaling",
+            Self::AudioAndControllers => "PipeWire output, Wake-on-Controller, and HDMI-CEC / TV",
+            Self::LibraryAndSources => "Hydra Neo library folders and shared setgid game storage",
+            Self::EacLinuxV2 => "Signed kernel pre-check, BIOS steps, and BootNext switching",
+            Self::ExtensionsAndModes => "Modular OS components, Desktop Mode, and Windows VFIO",
+            Self::ProfilesAndPin => "Local Linux isolation, Argon2id PIN, and Atrium ID",
+        }
+    }
+
+    #[must_use]
+    pub const fn icon_name(self) -> &'static str {
+        match self {
+            Self::DisplayAndUpscaling => "monitor",
+            Self::AudioAndControllers => "gamepad",
+            Self::LibraryAndSources => "apps",
+            Self::EacLinuxV2 => "shield-check",
+            Self::ExtensionsAndModes => "sliders",
+            Self::ProfilesAndPin => "lock",
+        }
+    }
+}
+
 /// Top-level route inside the single `AtriumShell` `gpui-ce` binary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShellRoute {

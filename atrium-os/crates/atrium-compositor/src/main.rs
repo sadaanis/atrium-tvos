@@ -102,18 +102,34 @@ fn main() -> Result<()> {
     let control = Arc::new(Mutex::new(SharedControlState::default()));
     ipc::spawn_ipc_server(Arc::clone(&control));
 
+    let spawn = if cli.spawn.is_empty() {
+        match mode {
+            SessionMode::Installer => {
+                if std::path::Path::new("/usr/bin/atrium-installer").exists() {
+                    vec!["/usr/bin/atrium-installer".to_string()]
+                } else {
+                    vec!["atrium-installer".to_string()]
+                }
+            }
+            SessionMode::Greeter => vec!["atrium-shell".to_string(), "--greeter".to_string()],
+            SessionMode::Session => Vec::new(),
+        }
+    } else {
+        cli.spawn
+    };
+
     if cli.nested || (!cli.drm && std::env::var_os("WAYLAND_DISPLAY").is_some()) {
         nested::run_nested(
             control,
             nested::NestedOptions {
                 width,
                 height,
-                spawn: cli.spawn,
+                spawn,
                 quit_after_ms: cli.quit_after_ms,
                 socket_name: cli.socket,
             },
         )
     } else {
-        drm::run_drm(control, cli.spawn)
+        drm::run_drm(control, spawn)
     }
 }

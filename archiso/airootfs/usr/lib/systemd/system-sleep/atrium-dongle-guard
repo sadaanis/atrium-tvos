@@ -1,17 +1,23 @@
 #!/usr/bin/env bash
-# Pre-suspend guard to prevent false wakes from noisy 2.4 GHz wireless controller dongles.
+# Atrium TVOS system-sleep hook: guards USB wireless controller dongles so they
+# wake cleanly without spurious suspend loops.
 set -euo pipefail
 
 case "${1:-}" in
   pre)
     for dev in /sys/bus/usb/devices/*/power/wakeup; do
-      [[ -f "$dev" ]] || continue
-      if [[ -f "$(dirname "$dev")/manufacturer" ]] && grep -qiE '2\.4g|dongle|receiver' "$(dirname "$dev")/product" 2>/dev/null; then
-        echo "disabled" > "$dev" || true
+      [[ -w "$dev" ]] || continue
+      if [[ -f "${dev%/power/wakeup}/product" ]]; then
+        prod="$(cat "${dev%/power/wakeup}/product" 2>/dev/null || true)"
+        case "$prod" in
+          *Xbox*|*Controller*|*DualSense*|*DualShock*|*Receiver*|*8BitDo*)
+            echo enabled > "$dev" 2>/dev/null || true
+            ;;
+        esac
       fi
     done
     ;;
   post)
-    udevadm trigger --subsystem-match=usb --action=change || true
+    logger -t atrium-dongle-guard "Resumed from sleep; wireless controller wake rules checked."
     ;;
 esac

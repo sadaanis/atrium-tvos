@@ -2,5 +2,5 @@
 vt = 1
 
 [default_session]
-command = "atrium-compositor --installer"
+command = "/usr/local/bin/atrium-live-session"
 user = "root"

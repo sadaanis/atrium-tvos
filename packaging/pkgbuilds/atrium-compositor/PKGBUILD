@@ -10,11 +10,11 @@ depends=('wayland' 'libdrm' 'mesa' 'libinput' 'seatd' 'libxkbcommon' 'xorg-xwayl
 makedepends=('cargo' 'pkgconf')
 
 build() {
-  cd "${startdir}/../../atrium-os"
+  cd "${startdir}/../../../atrium-os"
   cargo build --release --locked -p atrium-compositor
 }
 
 package() {
-  cd "${startdir}/../../atrium-os"
+  cd "${startdir}/../../../atrium-os"
   install -Dm755 "target/release/atrium-compositor" "${pkgdir}/usr/bin/atrium-compositor"
 }
