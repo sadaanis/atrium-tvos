@@ -35,10 +35,10 @@ for pkgdir in "${ROOT_DIR}"/packaging/pkgbuilds/*; do
   [[ -f "${pkgdir}/PKGBUILD" ]] || continue
   echo "==> Building $(basename "$pkgdir")"
   if [[ "$(id -u)" -eq 0 && -n "$MAKEPKG_USER" ]]; then
-    chown -R "${MAKEPKG_USER}:${MAKEPKG_USER}" "$REPO_DIR" "$pkgdir"
-    su - "$MAKEPKG_USER" -c "cd '${pkgdir}' && PKGDEST='${REPO_DIR}' makepkg -f --skipinteg"
+    chown -R "${MAKEPKG_USER}:${MAKEPKG_USER}" "$REPO_DIR" "$pkgdir" "${ROOT_DIR}/atrium-os" "${ROOT_DIR}/hydra-main" 2>/dev/null || true
+    su - "$MAKEPKG_USER" -c "cd '${pkgdir}' && PKGDEST='${REPO_DIR}' makepkg -f -d --skipinteg"
   else
-    (cd "$pkgdir" && PKGDEST="$REPO_DIR" makepkg -f --skipinteg)
+    (cd "$pkgdir" && PKGDEST="$REPO_DIR" makepkg -f -d --skipinteg)
   fi
 done
 
