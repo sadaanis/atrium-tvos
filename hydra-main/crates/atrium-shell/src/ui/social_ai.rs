@@ -28,7 +28,7 @@ impl AtriumShellView {
         let tier = self
             .couch_ai_tier_label
             .clone()
-            .unwrap_or_else(|| "Bonsai 2 • Auto".to_string());
+            .unwrap_or_else(|| "Ternary Bonsai 2 4B (PQ2_0 MTP)".to_string());
         let transcript = if self.ai_transcript.is_empty() {
             "Ask Atrium to switch inputs, adjust frame caps, or launch a game".to_string()
         } else {
@@ -61,7 +61,7 @@ impl AtriumShellView {
                             .absolute()
                             .right(s.margin_x())
                             .top(s.px(44.0))
-                            .bottom(s.px(124.0))
+                            .bottom(s.px(152.0))
                             .w(s.px(320.0))
                             .p(s.px(24.0))
                             .flex()
@@ -249,7 +249,7 @@ impl AtriumShellView {
                             .absolute()
                             .left_0()
                             .right_0()
-                            .bottom(s.px(18.0))
+                            .bottom(s.px(28.0))
                             .flex()
                             .justify_center()
                             .child(

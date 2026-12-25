@@ -12,10 +12,10 @@ mod ui;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use atrium_ipc::{EacDiagnostic, FeatureFlags, GpuInfo};
+use atrium_ipc::{EacDiagnostic, FeatureFlags, GpuInfo, ProfileKind};
 use atrium_shell::{
-    assets, audio_haptics, eac_wizard, flathub, focus, greetd, onboarding, router, telemetry,
-    tvd_client,
+    assets, audio_haptics, eac_wizard, flathub, focus, greetd, launcher, library_scanner,
+    onboarding, profiles, router, store_api, telemetry, tvd_client,
 };
 use clap::Parser;
 use gpui::{
@@ -32,11 +32,26 @@ use router::{
     DisplaySubTab, LibraryFilter, MediaTab, OverlayMode, SettingsCategory, ShellRoute, ShellRouter,
     StoreTab,
 };
+use launcher::InstallProgressEvent;
+use library_scanner::InstalledItem;
+use profiles::ConsoleProfile;
+use store_api::StoreEntry;
 use telemetry::SystemTelemetry;
-use ui::catalog::{DownloadItem, EpgProgram, LIBRARY_ITEMS};
-use ui::greeter::ConsoleProfile;
+use ui::catalog::{DownloadItem, EpgProgram};
 use ui::social_ai::PartyMember;
 use ui::theme;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DetailTarget {
+    Installed(usize),
+    Store(usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CreateProfileStep {
+    PickKind,
+    Configure(ProfileKind),
+}
 
 #[derive(Debug, Parser)]
 #[command(
@@ -205,6 +220,10 @@ struct TvdSnapshot {
 enum ShellEvent {
     TvdHydrated(Box<TvdSnapshot>),
     FlathubLoaded(Vec<FlathubApp>),
+    LibraryScanned(Vec<InstalledItem>),
+    StoreLoaded(Vec<StoreEntry>),
+    StoreArtReady(Vec<(String, String)>),
+    InstallProgress(InstallProgressEvent),
     Telemetry(Box<SystemTelemetry>),
     Toast(String),
 }
@@ -217,9 +236,21 @@ pub(crate) struct AtriumShellView {
     pub(crate) opaque_glass: bool,
     pub(crate) telemetry: SystemTelemetry,
     pub(crate) hero_index: usize,
+    pub(crate) detail_target: DetailTarget,
+    pub(crate) library_items: Vec<InstalledItem>,
+    pub(crate) store_catalog: Vec<StoreEntry>,
+    pub(crate) store_loading: bool,
     pub(crate) store_focus: usize,
     pub(crate) library_focus: usize,
     pub(crate) display_sub_tab: DisplaySubTab,
+    pub(crate) display_mode_idx: usize,
+    pub(crate) vrr_enabled: bool,
+    pub(crate) ui_scale_pct: u16,
+    pub(crate) hdr_enabled: bool,
+    pub(crate) hdr_peak_nits: u16,
+    pub(crate) sdr_brightness_nits: u16,
+    pub(crate) vrs_enabled: bool,
+    pub(crate) spatial_scaler_idx: usize,
     pub(crate) overlay_dock_idx: usize,
     pub(crate) sidebar_nav_idx: usize,
     pub(crate) active_input_profile: &'static str,
@@ -235,6 +266,11 @@ pub(crate) struct AtriumShellView {
     pub(crate) profiles: Vec<ConsoleProfile>,
     pub(crate) active_profile: String,
     pub(crate) selected_profile_idx: usize,
+    pub(crate) create_profile_step: CreateProfileStep,
+    pub(crate) new_profile_name: String,
+    pub(crate) new_profile_pin_enabled: bool,
+    pub(crate) new_profile_error: Option<String>,
+    pub(crate) pending_iroh_id: Option<String>,
     pub(crate) pin_entry: Vec<&'static str>,
     pub(crate) party_members: Vec<PartyMember>,
     pub(crate) mic_muted: bool,
@@ -256,7 +292,6 @@ pub(crate) struct AtriumShellView {
     pub(crate) volume_pct: u8,
     pub(crate) party_volume_pct: u8,
     pub(crate) mic_volume_pct: u8,
-    pub(crate) audio_outputs: [&'static str; 3],
     pub(crate) audio_output_idx: usize,
     pub(crate) toast: Option<(String, Instant)>,
     pub(crate) last_cue: Option<UiCue>,
@@ -278,6 +313,12 @@ impl AtriumShellView {
         let focus_handle = cx.focus_handle();
         let (event_tx, event_rx) = mpsc::channel::<ShellEvent>();
 
+        let tx_lib = event_tx.clone();
+        std::thread::spawn(move || {
+            let scanned = library_scanner::scan_installed_library();
+            let _ = tx_lib.send(ShellEvent::LibraryScanned(scanned));
+        });
+
         let ram_gib = initial_telemetry.ram_total_gib.unwrap_or(16.0).round() as u32;
         let tx_tvd = event_tx.clone();
         std::thread::spawn(move || {
@@ -297,7 +338,7 @@ impl AtriumShellView {
                     let has_dgpu = gpu
                         .as_ref()
                         .is_some_and(|g| !format!("{:?}", g.vendor).contains("Unknown"));
-                    let ai_tier = client.couch_ai_tier(ram_gib, has_dgpu).await;
+                    let ai_tier = client.couch_ai_tier_label(ram_gib, has_dgpu).await;
                     let connected = gpu.is_some() || eac.is_some();
                     let _ = tx_tvd.send(ShellEvent::TvdHydrated(Box::new(TvdSnapshot {
                         connected,
@@ -312,6 +353,14 @@ impl AtriumShellView {
                 if !live.is_empty() {
                     let _ = tx_tvd.send(ShellEvent::FlathubLoaded(live));
                 }
+                let catalog = store_api::fetch_all_store_catalogs().await;
+                let catalog_clone = catalog.clone();
+                let _ = tx_tvd.send(ShellEvent::StoreLoaded(catalog));
+                let tx_art = tx_tvd.clone();
+                store_api::prefetch_store_artwork(&catalog_clone, move |id, key| {
+                    let _ = tx_art.send(ShellEvent::StoreArtReady(vec![(id, key)]));
+                })
+                .await;
             });
         });
 
@@ -349,6 +398,32 @@ impl AtriumShellView {
                                 view.flathub_live = true;
                                 changed = true;
                             }
+                            ShellEvent::LibraryScanned(items) => {
+                                view.library_items = items;
+                                if view.hero_index >= view.library_items.len() {
+                                    view.hero_index = 0;
+                                }
+                                changed = true;
+                            }
+                            ShellEvent::StoreLoaded(entries) => {
+                                view.store_catalog = entries;
+                                view.store_loading = false;
+                                changed = true;
+                            }
+                            ShellEvent::StoreArtReady(pairs) => {
+                                for (id, key) in pairs {
+                                    if let Some(entry) =
+                                        view.store_catalog.iter_mut().find(|e| e.id == id)
+                                    {
+                                        entry.cover_key = Some(key);
+                                    }
+                                }
+                                changed = true;
+                            }
+                            ShellEvent::InstallProgress(ev) => {
+                                view.apply_install_event(ev);
+                                changed = true;
+                            }
                             ShellEvent::Telemetry(snap) => {
                                 view.telemetry = *snap;
                                 changed = true;
@@ -380,19 +455,7 @@ impl AtriumShellView {
         router.overlay = initial_overlay;
         let focus = FocusCoordinator::new(initial_focus_for(initial, initial_overlay));
 
-        // Seed only real local user + clean default profiles (zero mockup names).
-        let profiles = vec![
-            ConsoleProfile {
-                name: active_user.clone(),
-                provider_pill: "Atrium ID",
-                has_pin: true,
-            },
-            ConsoleProfile {
-                name: "Guest".to_string(),
-                provider_pill: "Local",
-                has_pin: false,
-            },
-        ];
+        let profiles_loaded = profiles::load_profiles(&active_user);
 
         Self {
             router,
@@ -401,10 +464,22 @@ impl AtriumShellView {
             viewport_h: initial_h,
             opaque_glass: detect_opaque_glass_fallback(),
             telemetry: initial_telemetry,
-            hero_index: initial_tile.min(LIBRARY_ITEMS.len().saturating_sub(1)),
+            hero_index: initial_tile,
+            detail_target: DetailTarget::Installed(initial_tile),
+            library_items: Vec::new(),
+            store_catalog: Vec::new(),
+            store_loading: true,
             store_focus: 0,
             library_focus: 0,
             display_sub_tab: DisplaySubTab::Upscaler,
+            display_mode_idx: 0,
+            vrr_enabled: false,
+            ui_scale_pct: 100,
+            hdr_enabled: false,
+            hdr_peak_nits: 600,
+            sdr_brightness_nits: 200,
+            vrs_enabled: false,
+            spatial_scaler_idx: 0,
             overlay_dock_idx: 1,
             sidebar_nav_idx: 2,
             active_input_profile: "Standard Console",
@@ -417,9 +492,14 @@ impl AtriumShellView {
             eac_diag: None,
             hwaccel_label: None,
             couch_ai_tier_label: None,
-            profiles,
+            profiles: profiles_loaded,
             active_profile: active_user,
             selected_profile_idx: 0,
+            create_profile_step: CreateProfileStep::PickKind,
+            new_profile_name: String::new(),
+            new_profile_pin_enabled: false,
+            new_profile_error: None,
+            pending_iroh_id: None,
             pin_entry: Vec::new(),
             party_members: Vec::new(),
             mic_muted: false,
@@ -441,7 +521,6 @@ impl AtriumShellView {
             volume_pct: 70,
             party_volume_pct: 80,
             mic_volume_pct: 65,
-            audio_outputs: ["HDMI Audio", "Headset (USB)", "Built-in Speakers"],
             audio_output_idx: 0,
             toast: None,
             last_cue: None,
@@ -482,44 +561,254 @@ impl AtriumShellView {
 
     pub(crate) fn activate_quick_app(&mut self, id: &str, cx: &mut Context<Self>) {
         let now = Instant::now();
-        match id {
-            "jellyfin" | "moonfin" => {
-                self.router
-                    .navigate(ShellRoute::MediaHub(MediaTab::LiveTv), now);
-                self.focus.reset_to("media:0");
+        match launcher::launch_quick_app(id) {
+            Ok(msg) => self.set_toast(msg),
+            Err(err) => {
+                // Fall back to the matching Store/Media view only when the native app isn't installed.
+                match id {
+                    "jellyfin" | "moonfin" => {
+                        self.router
+                            .navigate(ShellRoute::MediaHub(MediaTab::LiveTv), now);
+                        self.focus.reset_to("media:0");
+                    }
+                    "steam" => {
+                        self.router
+                            .navigate(ShellRoute::Store(StoreTab::Steam), now);
+                        self.focus.reset_to("store:spotlight");
+                    }
+                    "epic" => {
+                        self.router.navigate(ShellRoute::Store(StoreTab::Epic), now);
+                        self.focus.reset_to("store:spotlight");
+                    }
+                    _ => {}
+                }
+                self.set_toast(format!("{err} — opened catalog"));
             }
-            "steam" => {
-                self.router
-                    .navigate(ShellRoute::Store(StoreTab::Steam), now);
-                self.focus.reset_to("store:spotlight");
-            }
-            "epic" => {
-                self.router.navigate(ShellRoute::Store(StoreTab::Epic), now);
-                self.focus.reset_to("store:spotlight");
-            }
-            _ => {}
         }
         self.last_cue = Some(UiCue::ConfirmChime);
         cx.notify();
     }
 
-    pub(crate) fn create_console_profile(&mut self, provider: &str, cx: &mut Context<Self>) {
-        let pill = match provider {
-            "Atrium ID" => "Atrium ID",
-            "Hydra Account" => "Hydra",
-            "Atrium + Hydra" => "Atrium + Hydra",
-            _ => "Local",
+    pub(crate) fn launch_library_item(&mut self, idx: usize, cx: &mut Context<Self>) {
+        let Some(item) = self.library_items.get(idx).cloned() else {
+            return;
         };
-        let label = format!("Player {}", self.profiles.len() + 1);
-        self.profiles.push(ConsoleProfile {
-            name: label.clone(),
-            provider_pill: pill,
-            has_pin: pill != "Local",
+        let game_id = item.id.clone();
+        let game_dir = item
+            .install_dir
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        let upscaling = self.active_upscaler_label().to_string();
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    if let Some(client) = tvd_client::TvdClient::connect().await {
+                        let _ = client
+                            .plan_launch(&game_id, &game_dir, &upscaling, false, 5)
+                            .await;
+                    }
+                });
+            }
         });
-        self.active_profile = label;
-        self.set_toast(format!("Created {pill} profile"));
-        self.router.navigate(ShellRoute::Greeter, Instant::now());
-        self.focus.reset_to("greeter:profile:0");
+        match launcher::launch_installed_item(&item) {
+            Ok(msg) => self.set_toast(msg),
+            Err(err) => self.set_toast(err),
+        }
+        self.last_cue = Some(UiCue::ConfirmChime);
+        cx.notify();
+    }
+
+    pub(crate) fn start_store_install(&mut self, idx: usize, cx: &mut Context<Self>) {
+        let Some(entry) = self.store_catalog.get(idx).cloned() else {
+            return;
+        };
+        let (tx_raw, rx_raw) = mpsc::channel::<InstallProgressEvent>();
+        let tx_main = self.event_tx.clone();
+        std::thread::spawn(move || {
+            while let Ok(ev) = rx_raw.recv() {
+                if tx_main.send(ShellEvent::InstallProgress(ev)).is_err() {
+                    break;
+                }
+            }
+        });
+        launcher::spawn_real_install(entry.clone(), tx_raw);
+        self.downloads.retain(|d| d.id != entry.id);
+        for d in &mut self.downloads {
+            d.active = false;
+        }
+        self.downloads.insert(
+            0,
+            DownloadItem {
+                id: entry.id,
+                title: entry.title.clone(),
+                source: entry.source,
+                cover_key: entry.cover_key,
+                size_label: entry.price_label,
+                status_label: "Starting…".to_string(),
+                progress: 0.04,
+                speed_eta: "Queued".to_string(),
+                active: true,
+                paused: false,
+            },
+        );
+        self.set_toast(format!("Installing {}…", entry.title));
+        self.router.navigate(ShellRoute::Downloads, Instant::now());
+        self.focus.reset_to("downloads:pause");
+        self.last_cue = Some(UiCue::ConfirmChime);
+        cx.notify();
+    }
+
+    fn apply_install_event(&mut self, ev: InstallProgressEvent) {
+        match ev {
+            InstallProgressEvent::Started {
+                id,
+                title,
+                source,
+                cover_key,
+            } => {
+                if !self.downloads.iter().any(|d| d.id == id) {
+                    for d in &mut self.downloads {
+                        d.active = false;
+                    }
+                    self.downloads.insert(
+                        0,
+                        DownloadItem {
+                            id,
+                            title,
+                            source,
+                            cover_key,
+                            size_label: source.label().to_string(),
+                            status_label: "Preparing…".to_string(),
+                            progress: 0.05,
+                            speed_eta: "Starting".to_string(),
+                            active: true,
+                            paused: false,
+                        },
+                    );
+                }
+            }
+            InstallProgressEvent::Update {
+                id,
+                progress,
+                status_label,
+                speed_eta,
+            } => {
+                if let Some(d) = self.downloads.iter_mut().find(|x| x.id == id) {
+                    d.progress = progress;
+                    d.status_label = status_label;
+                    d.speed_eta = speed_eta;
+                }
+            }
+            InstallProgressEvent::Finished {
+                id,
+                title,
+                ok,
+                message,
+            } => {
+                if let Some(d) = self.downloads.iter_mut().find(|x| x.id == id) {
+                    d.active = false;
+                    d.progress = if ok { 1.0 } else { d.progress };
+                    d.status_label = if ok { "Complete".into() } else { "Failed".into() };
+                    d.speed_eta = message.clone();
+                }
+                self.set_toast(format!("{title}: {message}"));
+                if ok {
+                    let tx_lib = self.event_tx.clone();
+                    std::thread::spawn(move || {
+                        let scanned = library_scanner::scan_installed_library();
+                        let _ = tx_lib.send(ShellEvent::LibraryScanned(scanned));
+                    });
+                }
+            }
+        }
+    }
+
+    pub(crate) fn begin_create_profile(&mut self, kind: ProfileKind, cx: &mut Context<Self>) {
+        self.new_profile_name.clear();
+        self.new_profile_error = None;
+        self.new_profile_pin_enabled = false;
+        self.pending_iroh_id = match kind {
+            ProfileKind::DecentralizedAtriumId | ProfileKind::Hybrid => {
+                Some(greetd::generate_atrium_identity().iroh_endpoint_id_hex)
+            }
+            ProfileKind::Hydra | ProfileKind::Local => None,
+        };
+        self.create_profile_step = CreateProfileStep::Configure(kind);
+        self.last_cue = Some(UiCue::ConfirmChime);
+        cx.notify();
+    }
+
+    pub(crate) fn commit_new_profile(&mut self, kind: ProfileKind, cx: &mut Context<Self>) {
+        let raw = self.new_profile_name.trim().to_string();
+        if let Err(err) = atrium_ipc::validate_username(&raw) {
+            self.new_profile_error = Some(format!(
+                "Invalid username ({err}). Use 3–20 lowercase letters, digits, or _."
+            ));
+            cx.notify();
+            return;
+        }
+        let username = raw.to_ascii_lowercase();
+        let kind_str = match kind {
+            ProfileKind::DecentralizedAtriumId => "atrium_id",
+            ProfileKind::Hydra => "hydra",
+            ProfileKind::Hybrid => "hybrid",
+            ProfileKind::Local => "local",
+        };
+        let tx = self.event_tx.clone();
+        let uname_ipc = username.clone();
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    if let Some(client) = tvd_client::TvdClient::connect().await {
+                        match client.validate_profile_request(&uname_ipc, kind_str).await {
+                            Ok(profile) => {
+                                let _ = tx.send(ShellEvent::Toast(format!(
+                                    "Validated {} ({})",
+                                    profile.username, profile.home_dir
+                                )));
+                            }
+                            Err(e) => {
+                                let _ = tx.send(ShellEvent::Toast(e));
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        let entry = ConsoleProfile {
+            username: username.clone(),
+            display_name: raw,
+            kind,
+            has_pin: self.new_profile_pin_enabled,
+            pin_tokens: Vec::new(),
+            hydra_handle: if matches!(kind, ProfileKind::Hydra | ProfileKind::Hybrid) {
+                Some(username.clone())
+            } else {
+                None
+            },
+            iroh_endpoint_id: self.pending_iroh_id.clone(),
+        };
+        self.profiles.push(entry.clone());
+        let _ = profiles::save_profiles(&self.profiles);
+        self.active_profile = entry.display_name.clone();
+        self.create_profile_step = CreateProfileStep::PickKind;
+        self.new_profile_name.clear();
+        self.new_profile_error = None;
+        self.set_toast(format!(
+            "Created {} profile: {}",
+            entry.provider_pill(),
+            entry.display_name
+        ));
+        self.router.navigate(ShellRoute::Onboarding, Instant::now());
+        self.focus.reset_to("onboarding:0");
+        self.last_cue = Some(UiCue::ConfirmChime);
         cx.notify();
     }
 
@@ -613,6 +902,9 @@ impl AtriumShellView {
                     "home:quick:1",
                     "home:quick:2",
                     "home:quick:3",
+                    "home:util:downloads",
+                    "home:util:party",
+                    "home:util:trophies",
                     "home:library",
                 ];
                 let cur = order
@@ -623,14 +915,18 @@ impl AtriumShellView {
                     FocusDirection::Right => (cur + 1) % order.len(),
                     FocusDirection::Left => cur.checked_sub(1).unwrap_or(order.len() - 1),
                     FocusDirection::Down => {
-                        self.hero_index = (self.hero_index + 1) % LIBRARY_ITEMS.len();
+                        if !self.library_items.is_empty() {
+                            self.hero_index = (self.hero_index + 1) % self.library_items.len();
+                        }
                         cur
                     }
                     FocusDirection::Up => {
-                        self.hero_index = self
-                            .hero_index
-                            .checked_sub(1)
-                            .unwrap_or(LIBRARY_ITEMS.len() - 1);
+                        if !self.library_items.is_empty() {
+                            self.hero_index = self
+                                .hero_index
+                                .checked_sub(1)
+                                .unwrap_or(self.library_items.len() - 1);
+                        }
                         cur
                     }
                 };
@@ -662,6 +958,21 @@ impl AtriumShellView {
                             .unwrap_or(total - 1);
                     }
                 }
+            }
+            ShellRoute::CreateProfile
+                if self.create_profile_step == CreateProfileStep::PickKind =>
+            {
+                let order = ["create:0", "create:1", "create:2", "create:3"];
+                let cur = order
+                    .iter()
+                    .position(|id| self.focus.is_focused(id))
+                    .unwrap_or(0);
+                let next = match dir {
+                    FocusDirection::Right => (cur + 1) % 4,
+                    FocusDirection::Left => cur.checked_sub(1).unwrap_or(3),
+                    FocusDirection::Down | FocusDirection::Up => (cur + 2) % 4,
+                };
+                self.focus.set(order[next]);
             }
             ShellRoute::Library(filter) => match dir {
                 FocusDirection::Right => self.library_focus = (self.library_focus + 1) % 10,
@@ -708,6 +1019,40 @@ impl AtriumShellView {
     fn handle_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let now = Instant::now();
         let key = ev.keystroke.key.as_str();
+        // Live physical keyboard typing on Create Profile Step 2 form
+        if self.router.current() == ShellRoute::CreateProfile
+            && let CreateProfileStep::Configure(kind) = self.create_profile_step
+        {
+            match key {
+                "backspace" => {
+                    self.new_profile_name.pop();
+                    self.new_profile_error = None;
+                    cx.notify();
+                    return;
+                }
+                "enter" => {
+                    self.commit_new_profile(kind, cx);
+                    return;
+                }
+                "escape" => {
+                    self.create_profile_step = CreateProfileStep::PickKind;
+                    self.new_profile_error = None;
+                    cx.notify();
+                    return;
+                }
+                ch if ch.len() == 1
+                    && ch.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') =>
+                {
+                    if self.new_profile_name.len() < 20 {
+                        self.new_profile_name.push_str(&ch.to_ascii_lowercase());
+                        self.new_profile_error = None;
+                        cx.notify();
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
         match key {
             "left" => self.handle_direction(FocusDirection::Left, cx),
             "right" => self.handle_direction(FocusDirection::Right, cx),
@@ -788,19 +1133,79 @@ impl AtriumShellView {
                             self.router
                                 .navigate(ShellRoute::Store(StoreTab::Featured), now);
                             self.focus.reset_to("store:spotlight");
+                            self.last_cue = Some(UiCue::ConfirmChime);
+                            cx.notify();
                         } else if self.focus.is_focused("home:library") {
                             self.router
                                 .navigate(ShellRoute::Library(LibraryFilter::All), now);
                             self.focus.reset_to("library:item:0");
+                            self.last_cue = Some(UiCue::ConfirmChime);
+                            cx.notify();
+                        } else if self.focus.is_focused("home:quick:0") {
+                            self.activate_quick_app("jellyfin", cx);
+                        } else if self.focus.is_focused("home:quick:1") {
+                            self.activate_quick_app("moonfin", cx);
+                        } else if self.focus.is_focused("home:quick:2") {
+                            self.activate_quick_app("steam", cx);
+                        } else if self.focus.is_focused("home:quick:3") {
+                            self.activate_quick_app("epic", cx);
+                        } else if self.focus.is_focused("home:util:downloads") {
+                            self.router.navigate(ShellRoute::Downloads, now);
+                            self.focus.reset_to("downloads:pause");
+                            self.last_cue = Some(UiCue::ConfirmChime);
+                            cx.notify();
+                        } else if self.focus.is_focused("home:util:party") {
+                            self.open_overlay(OverlayMode::PartyVoiceAndAi, "ai:input", cx);
+                        } else if self.focus.is_focused("home:util:trophies") {
+                            self.router
+                                .navigate(ShellRoute::Library(LibraryFilter::Favorites), now);
+                            self.focus.reset_to("library:item:0");
+                            self.last_cue = Some(UiCue::ConfirmChime);
+                            cx.notify();
+                        } else if self.library_items.is_empty() {
+                            self.router
+                                .navigate(ShellRoute::Store(StoreTab::Featured), now);
+                            self.focus.reset_to("store:spotlight");
+                            self.last_cue = Some(UiCue::ConfirmChime);
+                            cx.notify();
                         } else {
+                            self.detail_target = DetailTarget::Installed(self.hero_index);
                             self.router
                                 .navigate(ShellRoute::GameDetail(self.hero_index), now);
                             self.focus.reset_to("detail:play");
+                            self.last_cue = Some(UiCue::ConfirmChime);
+                            cx.notify();
+                        }
+                    }
+                    ShellRoute::Greeter => {
+                        if self.selected_profile_idx >= self.profiles.len() {
+                            self.create_profile_step = CreateProfileStep::PickKind;
+                            self.router.navigate(ShellRoute::CreateProfile, now);
+                            self.focus.reset_to("create:0");
+                        } else {
+                            self.active_profile =
+                                self.profiles[self.selected_profile_idx].display_name.clone();
+                            self.router.navigate(ShellRoute::Home, now);
+                            self.focus.reset_to("home:hero");
                         }
                         self.last_cue = Some(UiCue::ConfirmChime);
                         cx.notify();
                     }
-                    ShellRoute::Greeter | ShellRoute::Onboarding => {
+                    ShellRoute::CreateProfile
+                        if self.create_profile_step == CreateProfileStep::PickKind =>
+                    {
+                        let kind = if self.focus.is_focused("create:1") {
+                            ProfileKind::Hydra
+                        } else if self.focus.is_focused("create:2") {
+                            ProfileKind::Hybrid
+                        } else if self.focus.is_focused("create:3") {
+                            ProfileKind::Local
+                        } else {
+                            ProfileKind::DecentralizedAtriumId
+                        };
+                        self.begin_create_profile(kind, cx);
+                    }
+                    ShellRoute::Onboarding => {
                         self.router.navigate(ShellRoute::Home, now);
                         self.focus.reset_to("home:hero");
                         self.last_cue = Some(UiCue::ConfirmChime);

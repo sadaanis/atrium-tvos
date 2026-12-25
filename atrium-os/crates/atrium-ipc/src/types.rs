@@ -333,6 +333,16 @@ impl AiTier {
     pub const fn mmproj_filename(self) -> &'static str {
         "mmproj-Q8_0.gguf"
     }
+
+    /// Consumer-clean spaced display label for Settings and Couch AI overlay.
+    #[must_use]
+    pub const fn display_label(self) -> &'static str {
+        match self {
+            Self::Bonsai4bPq2Mtp => "Ternary Bonsai 2 4B (PQ2_0 MTP)",
+            Self::Bonsai2bPq2 => "Ternary Bonsai 2 2B (PQ2_0)",
+            Self::Bonsai2bPtq1 => "Ternary Bonsai 2 2B (PTQ1_0)",
+        }
+    }
 }
 
 /// Optional Atrium TVOS feature toggles mirrored in Onboarding & Settings.

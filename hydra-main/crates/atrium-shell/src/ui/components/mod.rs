@@ -2,7 +2,7 @@
 //!
 //! Built strictly on `theme.rs` tokens with zero hardcoded hex literals or neon effects.
 
-use atrium_shell::assets;
+use atrium_shell::{artwork, assets};
 use atrium_shell::telemetry::SystemTelemetry;
 use gpui::{
     Div, FontWeight, ImageSource, IntoElement, ObjectFit, ParentElement, Pixels, Styled,
@@ -20,22 +20,42 @@ pub enum GlassVariant {
     Inset,
 }
 
-/// Returns a styled Smoked Liquid-Glass container with hairline border, sheen, and blur fallback.
+/// Returns a styled Smoked Liquid-Glass container with hairline border, top sheen, and blur fallback.
 #[must_use]
 pub fn glass_surface(variant: GlassVariant, s: Scale, opaque_fallback: bool) -> Div {
     let base = match variant {
         GlassVariant::Panel => div()
+            .relative()
             .rounded(s.r_panel())
             .bg(theme::surface_panel(opaque_fallback))
             .border_1()
             .border_color(theme::border_card())
-            .shadow(theme::card_shadow()),
+            .shadow(theme::card_shadow())
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(s.px(18.0))
+                    .right(s.px(18.0))
+                    .h(px(1.0))
+                    .bg(theme::top_sheen()),
+            ),
         GlassVariant::Card => div()
+            .relative()
             .rounded(s.r_card())
             .bg(theme::surface_card(opaque_fallback))
             .border_1()
             .border_color(theme::border_card())
-            .shadow(theme::card_shadow()),
+            .shadow(theme::card_shadow())
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(s.px(14.0))
+                    .right(s.px(14.0))
+                    .h(px(1.0))
+                    .bg(theme::top_sheen()),
+            ),
         GlassVariant::Pill => div()
             .rounded(s.r_pill())
             .bg(theme::surface_chrome(opaque_fallback))
@@ -48,19 +68,31 @@ pub fn glass_surface(variant: GlassVariant, s: Scale, opaque_fallback: bool) -> 
             .border_color(theme::border_chrome()),
     };
     if !opaque_fallback && !matches!(variant, GlassVariant::Inset) {
-        base.backdrop_blur(s.px(18.0))
+        base.backdrop_blur(s.px(20.0))
     } else {
         base
     }
 }
 
-/// Applies the single authoritative `2px` solid `#FFFFFF` focus frame on a glass card/pill.
+/// Applies the single authoritative `2px` solid `#FFFFFF` focus frame on the one active element.
 #[must_use]
 pub fn apply_focus_border(el: Div, focused: bool) -> Div {
     if focused {
         el.border_2()
             .border_color(theme::border_focus())
             .shadow(theme::focus_shadow())
+    } else {
+        el
+    }
+}
+
+/// Subtle elevated fill for a selected-but-unfocused category/tab/card (NO `2px` white border!).
+#[must_use]
+pub fn apply_selected_surface(el: Div, selected: bool, opaque: bool) -> Div {
+    if selected {
+        el.bg(theme::surface_elevated(opaque))
+            .border_1()
+            .border_color(theme::border_sheen())
     } else {
         el
     }
@@ -173,21 +205,31 @@ pub fn badge_pill(label: &str, bordered: bool, s: Scale) -> impl IntoElement {
         .child(label.to_string())
 }
 
-/// Outlined monochrome controller button glyph (`A`, `B`, `X`, `Y`, `LB`, `RB`, `Start`).
+/// Crisp outlined monochrome controller button glyph (`A`, `B`, `X`, `Y`, `LB`, `RB`, `Start`).
 #[must_use]
 pub fn controller_badge(glyph: &str, s: Scale) -> impl IntoElement {
     let wide = glyph.len() > 1;
+    let h_px = s.val(24.0).max(20.0);
+    let min_w = if wide {
+        s.val(36.0).max(30.0)
+    } else {
+        h_px
+    };
+    let font_px = s.val(11.0).max(11.0);
     div()
-        .min_w(s.px(if wide { 32.0 } else { 24.0 }))
-        .h(s.px(24.0))
-        .px(s.px(if wide { 8.0 } else { 0.0 }))
+        .min_w(px(min_w))
+        .h(px(h_px))
+        .px(px(if wide { s.val(8.0).max(6.0) } else { 0.0 }))
         .rounded(s.r_pill())
+        .bg(theme::surface_inset())
         .border_1()
-        .border_color(theme::border_sheen())
+        .border_color(theme::border_badge())
         .flex()
         .items_center()
         .justify_center()
-        .text_size(s.px(11.0))
+        .flex_none()
+        .text_size(px(font_px))
+        .line_height(px(font_px))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme::text_primary())
         .child(glyph.to_string())
@@ -314,39 +356,42 @@ pub fn monochrome_slider_h(frac: f32, track_w: f32, s: Scale) -> impl IntoElemen
 #[must_use]
 pub fn monochrome_slider_v(frac: f32, track_h: f32, s: Scale) -> impl IntoElement {
     let clamped = frac.clamp(0.0, 1.0);
-    let h_px = s.val(track_h);
-    let fill_h = (h_px * clamped).max(0.0);
-    let thumb_bottom = (fill_h - s.val(6.0)).clamp(0.0, (h_px - s.val(12.0)).max(0.0));
+    let h_px = s.val(track_h).max(52.0);
+    let fill_h = (h_px * clamped).max(2.0);
+    let thumb_sz = s.val(14.0).max(12.0);
+    let thumb_bottom = (fill_h - thumb_sz * 0.5).clamp(0.0, (h_px - thumb_sz).max(0.0));
     div()
         .relative()
-        .w(s.px(16.0))
+        .w(px(s.val(20.0).max(18.0)))
         .h(px(h_px))
         .flex()
         .justify_center()
         .child(
             div()
-                .w(s.px(4.0))
+                .w(px(s.val(6.0).max(5.0)))
                 .h_full()
                 .rounded(s.r_pill())
-                .bg(theme::slider_track())
+                .bg(theme::slider_track_v())
                 .flex()
                 .flex_col()
                 .justify_end()
+                .overflow_hidden()
                 .child(
                     div()
                         .w_full()
                         .h(px(fill_h))
                         .rounded(s.r_pill())
-                        .bg(theme::slider_fill()),
+                        .bg(theme::border_focus()),
                 ),
         )
         .child(
             div()
                 .absolute()
                 .bottom(px(thumb_bottom))
-                .size(s.px(12.0))
+                .size(px(thumb_sz))
                 .rounded(s.r_pill())
-                .bg(theme::border_focus()),
+                .bg(theme::border_focus())
+                .shadow(theme::focus_shadow()),
         )
 }
 
@@ -409,6 +454,40 @@ pub fn storage_bar_3seg(
                 .w(gpui::relative(f3))
                 .bg(theme::bar_segment_dark()),
         )
+}
+
+/// Dynamic cover artwork loaded from `atrium_shell::artwork` cache, falling back to a calm
+/// smoked-glass frame with a centered monochrome icon (never black flash boxes or random art).
+#[must_use]
+pub fn async_cover_image(
+    key_opt: Option<&str>,
+    fallback_icon: &str,
+    radius: Pixels,
+    s: Scale,
+) -> impl IntoElement {
+    let frame = div()
+        .relative()
+        .size_full()
+        .rounded(radius)
+        .overflow_hidden()
+        .bg(theme::surface_inset())
+        .flex()
+        .items_center()
+        .justify_center();
+    match key_opt.and_then(artwork::get_cached) {
+        Some(image) => frame.child(
+            img(ImageSource::Image(image))
+                .absolute()
+                .inset_0()
+                .size_full()
+                .object_fit(ObjectFit::Cover),
+        ),
+        None => frame.child(
+            div()
+                .opacity(0.65)
+                .child(theme::icon_svg(fallback_icon, s.px(36.0), false)),
+        ),
+    }
 }
 
 /// Clean cover artwork image with muted charcoal placeholder fallback (never black flash boxes).

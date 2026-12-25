@@ -2,6 +2,23 @@
 
 use std::fs;
 use std::path::Path;
+use std::process::Command;
+
+/// Real detected display output mode (DRM / compositor).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DisplayMode {
+    pub label: String,
+    pub width: u32,
+    pub height: u32,
+    pub refresh_hz: u32,
+}
+
+/// Real detected PipeWire / PulseAudio output sink.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioSink {
+    pub id: String,
+    pub label: String,
+}
 
 /// Live snapshot polled cleanly on a background thread.
 #[derive(Debug, Clone, Default)]
@@ -20,6 +37,8 @@ pub struct SystemTelemetry {
     pub active_user: String,
     pub clock_label: String,
     pub esp32_device: Option<Esp32Device>,
+    pub display_modes: Vec<DisplayMode>,
+    pub audio_sinks: Vec<AudioSink>,
 }
 
 /// Live USB ESP32 device detected under `/sys/bus/usb/devices`.
@@ -50,6 +69,112 @@ pub fn sample_telemetry() -> SystemTelemetry {
         active_user: read_active_user(),
         clock_label: read_local_clock(),
         esp32_device: detect_esp32_usb(),
+        display_modes: detect_display_modes(),
+        audio_sinks: detect_audio_sinks(),
+    }
+}
+
+/// Detects real connected display modes from `/sys/class/drm/card*-*/modes`.
+#[must_use]
+pub fn detect_display_modes() -> Vec<DisplayMode> {
+    let mut modes = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    if let Ok(out) = Command::new("hyprctl").args(["monitors", "-j"]).output()
+        && out.status.success()
+        && let Ok(arr) = serde_json::from_slice::<Vec<serde_json::Value>>(&out.stdout)
+    {
+        for mon in arr {
+            if let Some(avail) = mon["availableModes"].as_array() {
+                for m in avail.iter().filter_map(|v| v.as_str()) {
+                    if let Some((res, hz_raw)) = m.split_once('@')
+                        && let Some((ws, hs)) = res.split_once('x')
+                        && let (Ok(w), Ok(h)) = (ws.parse::<u32>(), hs.parse::<u32>())
+                    {
+                        let hz = hz_raw
+                            .trim_end_matches("Hz")
+                            .parse::<f32>()
+                            .map(|f| f.round() as u32)
+                            .unwrap_or(60);
+                        let key = (w, h, hz);
+                        if seen.insert(key) {
+                            modes.push(DisplayMode {
+                                label: format!("{w} × {h} @ {hz} Hz"),
+                                width: w,
+                                height: h,
+                                refresh_hz: hz,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if modes.is_empty()
+        && let Ok(entries) = fs::read_dir("/sys/class/drm")
+    {
+        for entry in entries.flatten() {
+            let modes_path = entry.path().join("modes");
+            if let Ok(raw) = fs::read_to_string(modes_path) {
+                for line in raw.lines() {
+                    if let Some((ws, hs)) = line.trim().split_once('x')
+                        && let (Ok(w), Ok(h)) = (ws.parse::<u32>(), hs.parse::<u32>())
+                        && seen.insert((w, h, 60))
+                    {
+                        modes.push(DisplayMode {
+                            label: format!("{w} × {h} @ 60 Hz"),
+                            width: w,
+                            height: h,
+                            refresh_hz: 60,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    modes.truncate(8);
+    modes
+}
+
+/// Detects real audio output sinks via `pactl list short sinks`.
+#[must_use]
+pub fn detect_audio_sinks() -> Vec<AudioSink> {
+    let Ok(out) = Command::new("pactl").args(["list", "short", "sinks"]).output() else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut sinks = Vec::new();
+    for line in text.lines() {
+        let mut cols = line.split('\t');
+        let _idx = cols.next();
+        let Some(name) = cols.next().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let label = prettify_sink_name(name);
+        sinks.push(AudioSink {
+            id: name.to_string(),
+            label,
+        });
+    }
+    sinks
+}
+
+fn prettify_sink_name(raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("hdmi") {
+        "HDMI Audio".to_string()
+    } else if lower.contains("bluez") {
+        "Bluetooth Audio".to_string()
+    } else if lower.contains("usb") {
+        "USB Headset".to_string()
+    } else if lower.contains("speaker") || lower.contains("analog") || lower.contains("pci") {
+        "Built-in Speakers".to_string()
+    } else {
+        raw.split('.').next_back().unwrap_or(raw).replace('_', " ")
     }
 }
 
@@ -168,7 +293,7 @@ fn read_storage() -> (u64, u64, u64, u64) {
     } else {
         "/"
     };
-    let Ok(out) = std::process::Command::new("df")
+    let Ok(out) = Command::new("df")
         .args(["-B1", "--output=size,used,avail", target])
         .output()
     else {
@@ -201,7 +326,7 @@ fn read_active_user() -> String {
 
 #[must_use]
 pub fn read_local_clock() -> String {
-    std::process::Command::new("date")
+    Command::new("date")
         .arg("+%-H:%M")
         .output()
         .ok()

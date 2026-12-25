@@ -1,22 +1,22 @@
 //! Screen 9 — Greeter Sign-In (`--greeter`, Match Reference 9) &
-//! Screen 14 — Create Console Profile Picker (strictly zero Steam/Epic buttons!).
+//! Screen 14 — Create Console Profile (2-step real provisioning flow, zero Steam/Epic buttons!).
+//!
+//! Fixes:
+//! - Persistent `profiles::ConsoleProfile` store (never invents placeholder profiles).
+//! - Each of the 4 cards routes strictly to its exact matching `ProfileKind`.
+//! - Selecting a profile type opens a real Step 2 setup modal (username entry + optional 4-button
+//!   PIN + type-specific auth: real Ed25519 iroh/Nostr keygen for `Atrium ID`, Hydra handle for
+//!   `Hydra`, or `/home/<user>` local Linux user preview via `UserManager`).
 
 use std::time::Instant;
 
+use atrium_ipc::ProfileKind;
 use atrium_shell::router::ShellRoute;
 use gpui::{Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div};
 
 use super::components::{self, GlassVariant};
 use super::theme::{self, Scale, WhenExt};
-use crate::AtriumShellView;
-
-/// Console profile displayed on Screen 9 (strictly restricted provider pills).
-#[derive(Debug, Clone)]
-pub struct ConsoleProfile {
-    pub name: String,
-    pub provider_pill: &'static str,
-    pub has_pin: bool,
-}
+use crate::{AtriumShellView, CreateProfileStep};
 
 impl AtriumShellView {
     /// Screen 9 — `Who is Playing?` Greeter sign-in view.
@@ -33,7 +33,7 @@ impl AtriumShellView {
             .flex_col()
             .justify_between()
             .overflow_hidden()
-            .child(theme::ambient_backdrop(None, 0.0, true, opaque))
+            .child(theme::ambient_backdrop_dynamic(None, 0.0, true, opaque))
             // Minimal header
             .child(
                 div()
@@ -107,7 +107,8 @@ impl AtriumShellView {
                                     .children(self.profiles.iter().enumerate().map(
                                         |(idx, prof)| {
                                             let focused = selected_idx == idx;
-                                            let name_clone = prof.name.clone();
+                                            let name_clone = prof.display_name.clone();
+                                            let pill = prof.provider_pill();
                                             components::apply_focus_border(
                                                 components::glass_surface(
                                                     GlassVariant::Panel,
@@ -158,12 +159,10 @@ impl AtriumShellView {
                                                         .gap(s.px(8.0))
                                                         .child(
                                                             s.title_card(div())
-                                                                .child(prof.name.clone()),
+                                                                .child(prof.display_name.clone()),
                                                         )
                                                         .child(components::badge_pill(
-                                                            prof.provider_pill,
-                                                            false,
-                                                            s,
+                                                            pill, false, s,
                                                         )),
                                                 ),
                                                 focused,
@@ -192,6 +191,8 @@ impl AtriumShellView {
                                             .on_mouse_down(
                                                 gpui::MouseButton::Left,
                                                 cx.listener(|v, _, _, cx| {
+                                                    v.create_profile_step =
+                                                        CreateProfileStep::PickKind;
                                                     v.router.navigate(
                                                         ShellRoute::CreateProfile,
                                                         Instant::now(),
@@ -273,33 +274,7 @@ impl AtriumShellView {
     pub(crate) fn render_create_profile(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let s = Scale::from_viewport_height(self.viewport_h);
         let opaque = self.opaque_glass;
-
-        let providers = [
-            (
-                "Atrium ID",
-                Some("DECENTRALIZED"),
-                "Private peer-to-peer friends, voice chat, and offline messages",
-                "key",
-            ),
-            (
-                "Hydra Account",
-                None,
-                "Sign in with your existing Hydra profile and library lists",
-                "shield",
-            ),
-            (
-                "Atrium + Hydra",
-                None,
-                "Combine decentralized Atrium social features with your Hydra profile",
-                "link",
-            ),
-            (
-                "Local Profile",
-                None,
-                "Offline console profile with no external sign-in required",
-                "user",
-            ),
-        ];
+        let step = self.create_profile_step;
 
         div()
             .relative()
@@ -308,7 +283,7 @@ impl AtriumShellView {
             .flex_col()
             .justify_between()
             .overflow_hidden()
-            .child(theme::ambient_backdrop(None, 0.0, true, opaque))
+            .child(theme::ambient_backdrop_dynamic(None, 0.0, true, opaque))
             .child(
                 div()
                     .relative()
@@ -344,69 +319,117 @@ impl AtriumShellView {
                             .child(self.telemetry.clock_label.clone()),
                     ),
             )
-            .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .flex_1()
-                    .px(s.margin_x())
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(s.px(28.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .gap(s.px(8.0))
-                            .child(s.display_hero(div()).child("Create Console Profile"))
-                            .child(
-                                s.body(div()).child(
-                                    "Each profile keeps its own saves, pins, and preferences.",
-                                ),
-                            ),
-                    )
-                    // 2x2 grid strictly limited to Atrium ID / Hydra / Atrium + Hydra / Local
-                    .child(
-                        div()
-                            .w(s.px(780.0))
-                            .flex()
-                            .flex_col()
-                            .gap(s.gutter_sm())
-                            .child(Self::render_provider_row(
-                                &providers,
-                                0..2,
-                                self.focus.active().as_str(),
-                                s,
-                                opaque,
-                                cx,
-                            ))
-                            .child(Self::render_provider_row(
-                                &providers,
-                                2..4,
-                                self.focus.active().as_str(),
-                                s,
-                                opaque,
-                                cx,
-                            )),
-                    )
-                    .child(s.caption_meta(div()).text_color(theme::text_muted()).child(
-                        "Steam and Epic accounts are linked inside your session after sign-in.",
-                    )),
-            )
+            .child(match step {
+                CreateProfileStep::PickKind => self
+                    .render_create_profile_picker(s, opaque, cx)
+                    .into_any_element(),
+                CreateProfileStep::Configure(kind) => self
+                    .render_create_profile_form(kind, s, opaque, cx)
+                    .into_any_element(),
+            })
             .child(components::bottom_minimal_bar(
                 None,
-                &[("A", "Select"), ("B", "Cancel")],
+                match step {
+                    CreateProfileStep::PickKind => &[("A", "Select"), ("B", "Cancel")],
+                    CreateProfileStep::Configure(_) => &[("A", "Create Profile"), ("B", "Back")],
+                },
                 true,
                 s,
                 opaque,
             ))
     }
 
+    fn render_create_profile_picker(
+        &self,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let providers = [
+            (
+                ProfileKind::DecentralizedAtriumId,
+                "Atrium ID",
+                Some("DECENTRALIZED"),
+                "Private peer-to-peer friends, voice chat, and offline messages",
+                "key",
+            ),
+            (
+                ProfileKind::Hydra,
+                "Hydra Account",
+                None,
+                "Sign in with your existing Hydra profile and library lists",
+                "shield",
+            ),
+            (
+                ProfileKind::Hybrid,
+                "Atrium + Hydra",
+                None,
+                "Combine decentralized Atrium social features with your Hydra profile",
+                "link",
+            ),
+            (
+                ProfileKind::Local,
+                "Local Profile",
+                None,
+                "Offline console profile with no external sign-in required",
+                "user",
+            ),
+        ];
+
+        div()
+            .relative()
+            .w_full()
+            .flex_1()
+            .px(s.margin_x())
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(s.px(28.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(s.px(8.0))
+                    .child(s.display_hero(div()).child("Create Console Profile"))
+                    .child(
+                        s.body(div())
+                            .child("Each profile keeps its own saves, pins, and preferences."),
+                    ),
+            )
+            // 2x2 grid strictly limited to Atrium ID / Hydra / Atrium + Hydra / Local
+            .child(
+                div()
+                    .w(s.px(780.0))
+                    .flex()
+                    .flex_col()
+                    .gap(s.gutter_sm())
+                    .child(Self::render_provider_row(
+                        &providers,
+                        0..2,
+                        self.focus.active().as_str(),
+                        s,
+                        opaque,
+                        cx,
+                    ))
+                    .child(Self::render_provider_row(
+                        &providers,
+                        2..4,
+                        self.focus.active().as_str(),
+                        s,
+                        opaque,
+                        cx,
+                    )),
+            )
+            .child(s.caption_meta(div()).text_color(theme::text_muted()).child(
+                "Steam and Epic accounts are linked inside your session after sign-in.",
+            ))
+    }
+
     fn render_provider_row(
         providers: &[(
+            ProfileKind,
             &'static str,
             Option<&'static str>,
             &'static str,
@@ -424,7 +447,7 @@ impl AtriumShellView {
             .flex_row()
             .gap(s.gutter_sm())
             .children(range.map(|idx| {
-                let (title, pill, desc, icon) = providers[idx];
+                let (kind, title, pill, desc, icon) = providers[idx];
                 let fid = format!("create:{idx}");
                 let focused = active_focus == fid;
                 components::apply_focus_border(
@@ -440,7 +463,7 @@ impl AtriumShellView {
                         .on_mouse_down(
                             gpui::MouseButton::Left,
                             cx.listener(move |v, _, _, cx| {
-                                v.create_console_profile(title, cx);
+                                v.begin_create_profile(kind, cx);
                             }),
                         )
                         .child(div().pt(s.px(4.0)).flex_none().child(theme::icon_svg(
@@ -475,5 +498,223 @@ impl AtriumShellView {
                     focused,
                 )
             }))
+    }
+
+    fn render_create_profile_form(
+        &self,
+        kind: ProfileKind,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let (heading, subtitle, auth_note) = match kind {
+            ProfileKind::DecentralizedAtriumId => (
+                "Set Up Atrium ID",
+                "On-device Ed25519 iroh & Nostr keypair generated privately.",
+                self.pending_iroh_id
+                    .as_deref()
+                    .map(|id| {
+                        let short: String = id.chars().take(20).collect();
+                        format!("Generated Endpoint ID: {short}…")
+                    })
+                    .unwrap_or_else(|| "Keypair ready to generate locally.".to_string()),
+            ),
+            ProfileKind::Hydra => (
+                "Link Hydra Account",
+                "Connect your Hydra handle for library lists and sync.",
+                "Sign-in continues after the profile is created.".to_string(),
+            ),
+            ProfileKind::Hybrid => (
+                "Set Up Atrium + Hydra",
+                "Combines your local Atrium ID keypair with a Hydra account.",
+                self.pending_iroh_id
+                    .as_deref()
+                    .map(|id| {
+                        let short: String = id.chars().take(20).collect();
+                        format!("Endpoint ID: {short}…  •  Hydra link ready")
+                    })
+                    .unwrap_or_else(|| "Keypair & Hydra link ready.".to_string()),
+            ),
+            ProfileKind::Local => (
+                "Set Up Local Profile",
+                "Instant offline Linux console profile with isolated saves.",
+                if self.new_profile_name.trim().is_empty() {
+                    "Isolated directory: /home/<username>".to_string()
+                } else {
+                    format!(
+                        "Isolated directory: /home/{}",
+                        self.new_profile_name.trim().to_ascii_lowercase()
+                    )
+                },
+            ),
+        };
+
+        let name_preview = if self.new_profile_name.is_empty() {
+            "Type username on keyboard…|".to_string()
+        } else {
+            format!("{}|", self.new_profile_name)
+        };
+        let valid_err = self.new_profile_error.clone();
+
+        div()
+            .relative()
+            .w_full()
+            .flex_1()
+            .px(s.margin_x())
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .child(
+                components::glass_surface(GlassVariant::Panel, s, opaque)
+                    .w(s.px(620.0))
+                    .p(s.px(32.0))
+                    .flex()
+                    .flex_col()
+                    .gap(s.px(20.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(s.px(6.0))
+                            .child(s.title_page(div()).child(heading))
+                            .child(s.body(div()).child(subtitle)),
+                    )
+                    // Username input box (live physical keyboard typing)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(s.px(8.0))
+                            .child(s.micro_label(div()).child("PROFILE USERNAME"))
+                            .child(components::apply_focus_border(
+                                components::glass_surface(GlassVariant::Inset, s, opaque)
+                                    .w_full()
+                                    .h(s.px(52.0))
+                                    .px(s.px(18.0))
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_size(s.px(17.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(if self.new_profile_name.is_empty() {
+                                                theme::text_muted()
+                                            } else {
+                                                theme::text_primary()
+                                            })
+                                            .child(name_preview),
+                                    )
+                                    .when(!self.new_profile_name.is_empty(), |d| {
+                                        d.child(
+                                            div()
+                                                .px(s.px(10.0))
+                                                .py(s.px(4.0))
+                                                .rounded(s.r_pill())
+                                                .bg(theme::surface_elevated(opaque))
+                                                .cursor_pointer()
+                                                .on_mouse_down(
+                                                    gpui::MouseButton::Left,
+                                                    cx.listener(|v, _, _, cx| {
+                                                        v.new_profile_name.clear();
+                                                        v.new_profile_error = None;
+                                                        cx.notify();
+                                                    }),
+                                                )
+                                                .text_size(s.px(12.0))
+                                                .text_color(theme::text_secondary())
+                                                .child("Clear"),
+                                        )
+                                    }),
+                                true,
+                            ))
+                            .when(valid_err.is_some(), |d| {
+                                d.child(
+                                    s.caption_meta(div())
+                                        .text_color(theme::text_primary())
+                                        .child(valid_err.unwrap_or_default()),
+                                )
+                            }),
+                    )
+                    // Optional 4-button PIN toggle
+                    .child(
+                        components::glass_surface(GlassVariant::Inset, s, opaque)
+                            .w_full()
+                            .px(s.px(18.0))
+                            .py(s.px(14.0))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(|v, _, _, cx| {
+                                    v.new_profile_pin_enabled = !v.new_profile_pin_enabled;
+                                    cx.notify();
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(s.px(2.0))
+                                    .child(s.body(div()).text_color(theme::text_primary()).child("Controller PIN Lock"))
+                                    .child(s.caption_meta(div()).child("Optional 4-button lock on the Greeter")),
+                            )
+                            .child(components::monochrome_toggle(
+                                self.new_profile_pin_enabled,
+                                false,
+                                s,
+                            )),
+                    )
+                    // Auth / provisioning summary
+                    .child(
+                        components::glass_surface(GlassVariant::Inset, s, opaque)
+                            .w_full()
+                            .px(s.px(18.0))
+                            .py(s.px(12.0))
+                            .child(s.caption_meta(div()).child(auth_note)),
+                    )
+                    // Actions
+                    .child(
+                        div()
+                            .pt(s.px(6.0))
+                            .flex()
+                            .flex_row()
+                            .justify_end()
+                            .gap(s.px(12.0))
+                            .child(
+                                components::glass_pill_button("Back", None, false, s, opaque)
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(|v, _, _, cx| {
+                                            v.create_profile_step = CreateProfileStep::PickKind;
+                                            v.new_profile_error = None;
+                                            cx.notify();
+                                        }),
+                                    ),
+                            )
+                            .child(
+                                components::primary_pill_button(
+                                    "Create Profile",
+                                    None,
+                                    false,
+                                    false,
+                                    s,
+                                )
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(move |v, _, _, cx| {
+                                        v.commit_new_profile(kind, cx);
+                                    }),
+                                ),
+                            ),
+                    ),
+            )
     }
 }

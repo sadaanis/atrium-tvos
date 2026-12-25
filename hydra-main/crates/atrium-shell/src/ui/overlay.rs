@@ -1,12 +1,14 @@
 //! Screen 6 — Quick In-Game Overlay (Match Reference 6).
 //!
-//! Subtle lower-third dark vignette over active gameplay (upper/center gameplay remains visible).
-//! 3 equal-height smoked-glass cards (`CONTROLLER`, `PERFORMANCE`, `AUDIO MIXER` with 3 vertical
-//! monochrome sliders), plus centered PS5-style rounded frosted bottom icon dock with a `2px`
-//! solid white ring encircling the active icon.
+//! Fixes:
+//! - Bottom icon dock gets `28px` clearance above screen edge (never clips).
+//! - Audio Mixer vertical sliders are crisp `6px` visible tracks with `14px` thumbs, wired
+//!   to real PipeWire volume via `launcher::set_system_volume`.
+//! - Audio output pill cycles real `self.telemetry.audio_sinks` via `launcher::set_default_audio_sink`.
 
 use std::time::Instant;
 
+use atrium_shell::launcher;
 use atrium_shell::router::{OverlayMode, ShellRoute};
 use gpui::{
     Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div,
@@ -28,7 +30,7 @@ impl AtriumShellView {
             .clone()
             .unwrap_or_else(|| "No Controller".to_string());
         let pad_status = if self.telemetry.controller_count > 0 {
-            "Player 1  •  Connected".to_string()
+            format!("{} Connected", self.telemetry.controller_count)
         } else {
             "Press pairing button to connect".to_string()
         };
@@ -51,7 +53,13 @@ impl AtriumShellView {
             .map_or_else(|| "— GB".to_string(), |r| format!("{r:.1} GB"));
         let fps_kpi = ["60", "90", "120", "144"][self.fps_cap_idx.min(3)];
         let upscaler_kpi = self.active_upscaler_label();
-        let output_name = self.audio_outputs[self.audio_output_idx % self.audio_outputs.len()];
+        let output_name = self
+            .telemetry
+            .audio_sinks
+            .get(self.audio_output_idx)
+            .or_else(|| self.telemetry.audio_sinks.first())
+            .map(|k| k.label.clone())
+            .unwrap_or_else(|| "System Default".to_string());
 
         let dock_items = [
             ("home", "Home"),
@@ -68,20 +76,19 @@ impl AtriumShellView {
             .flex()
             .flex_col()
             .justify_end()
-            // Subtle lower-third dark vignette transitioning to solid base so underlying bar never bleeds
             .bg(linear_gradient(
                 180.0,
-                linear_color_stop(theme::transparent(), 0.30),
-                linear_color_stop(gpui::rgb(theme::BG_BASE), 0.90),
+                linear_color_stop(theme::transparent(), 0.28),
+                linear_color_stop(gpui::rgb(theme::BG_BASE), 0.92),
             ))
             .child(
                 div()
                     .w_full()
                     .px(s.margin_x())
-                    .pb(s.px(22.0))
+                    .pb(s.px(28.0))
                     .flex()
                     .flex_col()
-                    .gap(s.px(20.0))
+                    .gap(s.px(22.0))
                     // 3 equal-height widget cards
                     .child(
                         div()
@@ -93,7 +100,7 @@ impl AtriumShellView {
                             .child(
                                 components::glass_surface(GlassVariant::Panel, s, opaque)
                                     .flex_1()
-                                    .h(s.px(196.0))
+                                    .h(s.px(206.0))
                                     .p(s.px(22.0))
                                     .flex()
                                     .flex_col()
@@ -141,7 +148,7 @@ impl AtriumShellView {
                             .child(
                                 components::glass_surface(GlassVariant::Panel, s, opaque)
                                     .flex_1()
-                                    .h(s.px(196.0))
+                                    .h(s.px(206.0))
                                     .p(s.px(22.0))
                                     .flex()
                                     .flex_col()
@@ -179,7 +186,7 @@ impl AtriumShellView {
                             .child(
                                 components::glass_surface(GlassVariant::Panel, s, opaque)
                                     .flex_1()
-                                    .h(s.px(196.0))
+                                    .h(s.px(206.0))
                                     .p(s.px(22.0))
                                     .flex()
                                     .flex_col()
@@ -191,26 +198,59 @@ impl AtriumShellView {
                                             .flex_row()
                                             .justify_around()
                                             .items_center()
-                                            .child(slider_col(
-                                                "Game",
-                                                self.volume_pct as f32 / 100.0,
-                                                s,
-                                            ))
-                                            .child(slider_col(
-                                                "Party",
-                                                self.party_volume_pct as f32 / 100.0,
-                                                s,
-                                            ))
-                                            .child(slider_col(
-                                                "Mic",
-                                                self.mic_volume_pct as f32 / 100.0,
-                                                s,
-                                            )),
+                                            .child(
+                                                slider_col(
+                                                    "Game",
+                                                    self.volume_pct as f32 / 100.0,
+                                                    s,
+                                                )
+                                                .cursor_pointer()
+                                                .on_mouse_down(
+                                                    gpui::MouseButton::Left,
+                                                    cx.listener(|v, _, _, cx| {
+                                                        v.volume_pct = (v.volume_pct + 15) % 105;
+                                                        launcher::set_system_volume(v.volume_pct);
+                                                        cx.notify();
+                                                    }),
+                                                ),
+                                            )
+                                            .child(
+                                                slider_col(
+                                                    "Party",
+                                                    self.party_volume_pct as f32 / 100.0,
+                                                    s,
+                                                )
+                                                .cursor_pointer()
+                                                .on_mouse_down(
+                                                    gpui::MouseButton::Left,
+                                                    cx.listener(|v, _, _, cx| {
+                                                        v.party_volume_pct =
+                                                            (v.party_volume_pct + 15) % 105;
+                                                        cx.notify();
+                                                    }),
+                                                ),
+                                            )
+                                            .child(
+                                                slider_col(
+                                                    "Mic",
+                                                    self.mic_volume_pct as f32 / 100.0,
+                                                    s,
+                                                )
+                                                .cursor_pointer()
+                                                .on_mouse_down(
+                                                    gpui::MouseButton::Left,
+                                                    cx.listener(|v, _, _, cx| {
+                                                        v.mic_volume_pct =
+                                                            (v.mic_volume_pct + 15) % 105;
+                                                        cx.notify();
+                                                    }),
+                                                ),
+                                            ),
                                     )
                                     .child(
                                         components::glass_surface(GlassVariant::Pill, s, opaque)
                                             .w_full()
-                                            .py(s.px(5.0))
+                                            .py(s.px(6.0))
                                             .px(s.px(14.0))
                                             .flex()
                                             .justify_center()
@@ -218,14 +258,22 @@ impl AtriumShellView {
                                             .on_mouse_down(
                                                 gpui::MouseButton::Left,
                                                 cx.listener(|v, _, _, cx| {
-                                                    v.audio_output_idx = (v.audio_output_idx + 1)
-                                                        % v.audio_outputs.len();
+                                                    if !v.telemetry.audio_sinks.is_empty() {
+                                                        v.audio_output_idx = (v.audio_output_idx
+                                                            + 1)
+                                                            % v.telemetry.audio_sinks.len();
+                                                        let sink = v.telemetry.audio_sinks
+                                                            [v.audio_output_idx]
+                                                            .clone();
+                                                        launcher::set_default_audio_sink(&sink.id);
+                                                    }
                                                     cx.notify();
                                                 }),
                                             )
                                             .child(
                                                 s.caption_meta(div())
                                                     .text_color(theme::text_primary())
+                                                    .truncate()
                                                     .child(format!("Output: {output_name}")),
                                             ),
                                     ),
@@ -242,6 +290,7 @@ impl AtriumShellView {
                             // Left edge prompts
                             .child(
                                 div()
+                                    .w(s.px(260.0))
                                     .flex()
                                     .flex_row()
                                     .items_center()
@@ -287,9 +336,16 @@ impl AtriumShellView {
                                                                 );
                                                                 v.focus.reset_to("home:hero");
                                                             }
-                                                            1 | 2 => {
-                                                                v.sidebar_nav_idx =
-                                                                    if idx == 1 { 0 } else { 2 };
+                                                            1 => {
+                                                                v.sidebar_nav_idx = 0;
+                                                                v.open_overlay(
+                                                                    OverlayMode::ExpandedSidebar,
+                                                                    "sidebar:nav:0",
+                                                                    cx,
+                                                                );
+                                                            }
+                                                            2 => {
+                                                                v.sidebar_nav_idx = 2;
                                                                 v.open_overlay(
                                                                     OverlayMode::ExpandedSidebar,
                                                                     "sidebar:nav:2",
@@ -303,7 +359,14 @@ impl AtriumShellView {
                                                                     cx,
                                                                 );
                                                             }
-                                                            _ => v.close_overlay(cx),
+                                                            _ => {
+                                                                v.sidebar_nav_idx = 5;
+                                                                v.open_overlay(
+                                                                    OverlayMode::ExpandedSidebar,
+                                                                    "sidebar:nav:5",
+                                                                    cx,
+                                                                );
+                                                            }
                                                         }
                                                         cx.notify();
                                                     }),
@@ -315,7 +378,7 @@ impl AtriumShellView {
                             // Right clock
                             .child(
                                 div()
-                                    .w(s.px(220.0))
+                                    .w(s.px(260.0))
                                     .flex()
                                     .justify_end()
                                     .text_size(s.px(15.0))
@@ -346,12 +409,12 @@ fn kpi_block(value: &str, label: &str, s: Scale) -> impl IntoElement {
         .child(s.micro_label(div()).child(label.to_string()))
 }
 
-fn slider_col(label: &str, frac: f32, s: Scale) -> impl IntoElement {
+fn slider_col(label: &str, frac: f32, s: Scale) -> gpui::Div {
     div()
         .flex()
         .flex_col()
         .items_center()
         .gap(s.px(8.0))
-        .child(components::monochrome_slider_v(frac, 56.0, s))
+        .child(components::monochrome_slider_v(frac, 66.0, s))
         .child(s.caption_meta(div()).child(label.to_string()))
 }

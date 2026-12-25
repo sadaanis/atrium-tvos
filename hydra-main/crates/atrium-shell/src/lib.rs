@@ -1,13 +1,16 @@
-//! Library exports for `atrium-shell` primitives.
-
+pub mod artwork;
 pub mod assets;
 pub mod audio_haptics;
 pub mod eac_wizard;
 pub mod flathub;
 pub mod focus;
 pub mod greetd;
+pub mod launcher;
+pub mod library_scanner;
 pub mod motion;
 pub mod onboarding;
+pub mod profiles;
 pub mod router;
+pub mod store_api;
 pub mod telemetry;
 pub mod tvd_client;

@@ -1,19 +1,25 @@
 //! Screen 5 — Settings (Match Reference 5).
 //!
-//! 2-column Smoked Liquid-Glass layout:
-//! - Header: Home & Store icons | `SETTINGS` left; `[Y] Search Settings` pill + gear right.
-//! - Left rail (~22%): 8 stacked floating rounded category pills.
-//! - Right pane: `[LB]` sub-tabs `[RB]`, 3 equal-width wireframe preview cards (`Auto`, `FSR 4`,
-//!   `XeSS` dynamically reflecting `gpu_info`), and wide `68px` full-row setting bars below.
+//! Fixes:
+//! - Strictly ONE `2px` solid `#FFFFFF` focus ring at a time (`apply_selected_surface` for
+//!   selected-but-unfocused categories/sub-tabs/cards).
+//! - 4 distinct live-bound `Display & Upscaling` sub-tabs (`Upscaler`, `Resolution`, `HDR`,
+//!   `Half-Rate Shading`).
+//! - Cleanly spaced Bonsai 2 model tier label (`"Ternary Bonsai 2 4B (PQ2_0 MTP)"`).
+//! - Real PipeWire sink switching and volume controls (`launcher.rs`).
 
 use std::time::Instant;
 
+use atrium_ipc::GpuVendor;
+use atrium_shell::launcher;
 use atrium_shell::router::{DisplaySubTab, OverlayMode, SettingsCategory, ShellRoute, StoreTab};
 use gpui::{Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div};
 
 use super::components::{self, GlassVariant};
 use super::theme::{self, Scale, WhenExt};
 use crate::AtriumShellView;
+
+const SPATIAL_SCALERS: &[&str] = &["Off", "FSR 1", "NIS", "Integer"];
 
 impl AtriumShellView {
     pub(crate) fn render_settings(
@@ -31,12 +37,7 @@ impl AtriumShellView {
             .flex_col()
             .justify_between()
             .overflow_hidden()
-            .child(theme::ambient_backdrop(
-                Some("backdrops/hero-glass.webp"),
-                22.0,
-                true,
-                opaque,
-            ))
+            .child(theme::ambient_backdrop_dynamic(None, 0.0, true, opaque))
             // Header
             .child(
                 div()
@@ -136,7 +137,7 @@ impl AtriumShellView {
                     .flex()
                     .flex_row()
                     .gap(s.gutter_lg())
-                    // Left Category Rail (~22%)
+                    // Left Category Rail (~22%) — ONLY the single active FocusId gets the white border!
                     .child(
                         div()
                             .w(s.px(264.0))
@@ -148,49 +149,53 @@ impl AtriumShellView {
                                 |(idx, cat)| {
                                     let active = cat == category;
                                     let fid = format!("settings:cat:{idx}");
-                                    let focused = active || self.focus.is_focused(&fid);
+                                    let focused = self.focus.is_focused(&fid);
                                     components::apply_focus_border(
-                                        components::glass_surface(GlassVariant::Card, s, opaque)
-                                            .w_full()
-                                            .h(s.px(54.0))
-                                            .px(s.px(18.0))
-                                            .when(active, |d| d.bg(theme::surface_elevated(opaque)))
-                                            .flex()
-                                            .flex_row()
-                                            .items_center()
-                                            .gap(s.px(12.0))
-                                            .cursor_pointer()
-                                            .on_mouse_down(
-                                                gpui::MouseButton::Left,
-                                                cx.listener(move |v, _, _, cx| {
-                                                    v.router.navigate(
-                                                        ShellRoute::Settings(cat),
-                                                        Instant::now(),
-                                                    );
-                                                    v.focus.reset_to(format!("settings:cat:{idx}"));
-                                                    cx.notify();
-                                                }),
-                                            )
-                                            .child(theme::icon_svg(
-                                                cat.icon_name(),
-                                                s.px(19.0),
-                                                active,
-                                            ))
-                                            .child(
-                                                div()
-                                                    .text_size(s.px(15.0))
-                                                    .font_weight(if active {
-                                                        FontWeight::SEMIBOLD
-                                                    } else {
-                                                        FontWeight::MEDIUM
-                                                    })
-                                                    .text_color(if active {
-                                                        theme::text_primary()
-                                                    } else {
-                                                        theme::text_secondary()
-                                                    })
-                                                    .child(cat.label()),
-                                            ),
+                                        components::apply_selected_surface(
+                                            components::glass_surface(GlassVariant::Card, s, opaque)
+                                                .w_full()
+                                                .h(s.px(54.0))
+                                                .px(s.px(18.0))
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap(s.px(12.0))
+                                                .cursor_pointer()
+                                                .on_mouse_down(
+                                                    gpui::MouseButton::Left,
+                                                    cx.listener(move |v, _, _, cx| {
+                                                        v.router.navigate(
+                                                            ShellRoute::Settings(cat),
+                                                            Instant::now(),
+                                                        );
+                                                        v.focus
+                                                            .reset_to(format!("settings:cat:{idx}"));
+                                                        cx.notify();
+                                                    }),
+                                                )
+                                                .child(theme::icon_svg(
+                                                    cat.icon_name(),
+                                                    s.px(19.0),
+                                                    active,
+                                                ))
+                                                .child(
+                                                    div()
+                                                        .text_size(s.px(15.0))
+                                                        .font_weight(if active {
+                                                            FontWeight::SEMIBOLD
+                                                        } else {
+                                                            FontWeight::MEDIUM
+                                                        })
+                                                        .text_color(if active {
+                                                            theme::text_primary()
+                                                        } else {
+                                                            theme::text_secondary()
+                                                        })
+                                                        .child(cat.label()),
+                                                ),
+                                            active && !focused,
+                                            opaque,
+                                        ),
                                         focused,
                                     )
                                 },
@@ -252,15 +257,91 @@ impl AtriumShellView {
         opaque: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let gpu_vendor = self
+        div()
+            .flex()
+            .flex_col()
+            .gap(s.px(18.0))
+            // [LB] sub-tabs [RB] — selected uses subtle elevated fill, NEVER duplicate white border
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(s.px(10.0))
+                    .child(components::controller_badge("LB", s))
+                    .children(DisplaySubTab::ALL.into_iter().enumerate().map(|(ti, tab)| {
+                        let active = tab == self.display_sub_tab;
+                        let fid = format!("settings:subtab:{ti}");
+                        let focused = self.focus.is_focused(&fid);
+                        components::apply_focus_border(
+                            components::apply_selected_surface(
+                                components::glass_surface(GlassVariant::Pill, s, opaque)
+                                    .px(s.px(20.0))
+                                    .py(s.px(8.0))
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(move |v, _, _, cx| {
+                                            v.display_sub_tab = tab;
+                                            v.focus.set(format!("settings:subtab:{ti}"));
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .text_size(s.px(14.0))
+                                    .font_weight(if active {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::MEDIUM
+                                    })
+                                    .text_color(if active {
+                                        theme::text_primary()
+                                    } else {
+                                        theme::text_secondary()
+                                    })
+                                    .child(tab.label()),
+                                active && !focused,
+                                opaque,
+                            ),
+                            focused,
+                        )
+                    }))
+                    .child(components::controller_badge("RB", s)),
+            )
+            // Distinct live-bound content panel per sub-tab
+            .child(match self.display_sub_tab {
+                DisplaySubTab::Upscaler => self
+                    .render_display_upscaler_tab(s, opaque, cx)
+                    .into_any_element(),
+                DisplaySubTab::Resolution => self
+                    .render_display_resolution_tab(s, opaque, cx)
+                    .into_any_element(),
+                DisplaySubTab::Hdr => self
+                    .render_display_hdr_tab(s, opaque, cx)
+                    .into_any_element(),
+                DisplaySubTab::HalfRateShading => self
+                    .render_display_vrs_tab(s, opaque, cx)
+                    .into_any_element(),
+            })
+    }
+
+    fn render_display_upscaler_tab(
+        &self,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let vendor = self
             .gpu_info
             .as_ref()
-            .map(|g| format!("{:?}", g.vendor))
-            .unwrap_or_else(|| "Auto-Detected".to_string());
-        let fps_labels = ["60 Hz", "90 Hz", "120 Hz", "144 Hz"];
-        let refresh = fps_labels[self.fps_cap_idx.min(fps_labels.len() - 1)];
+            .map(|g| g.vendor)
+            .unwrap_or(GpuVendor::Unknown);
+        let gpu_label = self
+            .gpu_info
+            .as_ref()
+            .map(|g| format!("{:?} {} ({})", g.vendor, g.arch, g.driver_in_use))
+            .unwrap_or_else(|| "Auto-Detected GPU".to_string());
 
-        let cards = [
+        let mut cards: Vec<(&str, &str, &str)> = vec![
             (
                 "Auto",
                 "Dynamically balances image quality and performance based on GPU load.",
@@ -271,58 +352,25 @@ impl AtriumShellView {
                 "Temporal upscaling with crisp motion stability and edge recovery.",
                 "diagrams/wireframe-fsr4.svg",
             ),
-            (
+        ];
+        if vendor == GpuVendor::Nvidia {
+            cards.push((
+                "DLSS",
+                "Hardware-accelerated super resolution using NVIDIA Tensor cores.",
+                "diagrams/wireframe-xess.svg",
+            ));
+        } else {
+            cards.push((
                 "XeSS",
                 "Hardware-accelerated super sampling with sharp fine detail.",
                 "diagrams/wireframe-xess.svg",
-            ),
-        ];
+            ));
+        }
 
         div()
             .flex()
             .flex_col()
-            .gap(s.px(18.0))
-            // [LB] sub-tabs [RB]
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(s.px(10.0))
-                    .child(components::controller_badge("LB", s))
-                    .children(DisplaySubTab::ALL.into_iter().map(|tab| {
-                        let active = tab == self.display_sub_tab;
-                        components::apply_focus_border(
-                            components::glass_surface(GlassVariant::Pill, s, opaque)
-                                .px(s.px(20.0))
-                                .py(s.px(8.0))
-                                .when(active, |d| d.bg(theme::surface_elevated(opaque)))
-                                .cursor_pointer()
-                                .on_mouse_down(
-                                    gpui::MouseButton::Left,
-                                    cx.listener(move |v, _, _, cx| {
-                                        v.display_sub_tab = tab;
-                                        cx.notify();
-                                    }),
-                                )
-                                .text_size(s.px(14.0))
-                                .font_weight(if active {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::MEDIUM
-                                })
-                                .text_color(if active {
-                                    theme::text_primary()
-                                } else {
-                                    theme::text_secondary()
-                                })
-                                .child(tab.label()),
-                            active,
-                        )
-                    }))
-                    .child(components::controller_badge("RB", s)),
-            )
-            // 3 Wireframe Preview Cards
+            .gap(s.px(16.0))
             .child(
                 div()
                     .w_full()
@@ -333,62 +381,80 @@ impl AtriumShellView {
                     .children(cards.into_iter().enumerate().map(
                         |(idx, (title, desc, diagram))| {
                             let selected = self.upscaler_idx == idx;
+                            let fid = format!("settings:upscaler:{idx}");
+                            let focused = self.focus.is_focused(&fid);
                             components::apply_focus_border(
-                                components::glass_surface(GlassVariant::Card, s, opaque)
-                                    .flex_1()
-                                    .min_w_0()
-                                    .h(s.px(244.0))
-                                    .overflow_hidden()
-                                    .flex()
-                                    .flex_col()
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        gpui::MouseButton::Left,
-                                        cx.listener(move |v, _, _, cx| {
-                                            v.upscaler_idx = idx;
-                                            cx.notify();
-                                        }),
-                                    )
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .h(s.px(144.0))
-                                            .overflow_hidden()
-                                            .bg(theme::surface_inset())
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .child(theme::diagram_svg(
-                                                diagram,
-                                                s.px(190.0),
-                                                s.px(108.0),
-                                            )),
-                                    )
-                                    .child(
-                                        div()
-                                            .p(s.px(16.0))
-                                            .flex()
-                                            .flex_col()
-                                            .gap(s.px(6.0))
-                                            .child(s.title_card(div()).child(title))
-                                            .child(
-                                                div()
-                                                    .text_size(s.px(13.0))
-                                                    .line_height(s.px(18.0))
-                                                    .text_color(theme::text_secondary())
-                                                    .child(desc),
-                                            ),
-                                    ),
-                                selected,
+                                components::apply_selected_surface(
+                                    components::glass_surface(GlassVariant::Card, s, opaque)
+                                        .flex_1()
+                                        .min_w_0()
+                                        .h(s.px(244.0))
+                                        .overflow_hidden()
+                                        .flex()
+                                        .flex_col()
+                                        .cursor_pointer()
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Left,
+                                            cx.listener(move |v, _, _, cx| {
+                                                v.upscaler_idx = idx;
+                                                v.focus.set(format!("settings:upscaler:{idx}"));
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .h(s.px(140.0))
+                                                .overflow_hidden()
+                                                .bg(theme::surface_inset())
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .child(theme::diagram_svg(
+                                                    diagram,
+                                                    s.px(190.0),
+                                                    s.px(108.0),
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .p(s.px(16.0))
+                                                .flex()
+                                                .flex_col()
+                                                .gap(s.px(6.0))
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_row()
+                                                        .items_center()
+                                                        .justify_between()
+                                                        .child(s.title_card(div()).child(title))
+                                                        .when(selected, |d| {
+                                                            d.child(components::badge_pill(
+                                                                "Active", true, s,
+                                                            ))
+                                                        }),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(s.px(13.0))
+                                                        .line_height(s.px(18.0))
+                                                        .text_color(theme::text_secondary())
+                                                        .child(desc),
+                                                ),
+                                        ),
+                                    selected && !focused,
+                                    opaque,
+                                ),
+                                focused,
                             )
                         },
                     )),
             )
-            // Wide 68px Setting Rows
             .child(self.setting_toggle_row(
                 "shield",
                 "Anti-Cheat Safe Mode",
-                Some(&format!("Active GPU profile: {gpu_vendor}")),
+                Some(&format!("Detected GPU: {gpu_label}")),
                 self.anticheat_safe_mode,
                 s,
                 opaque,
@@ -398,22 +464,10 @@ impl AtriumShellView {
                     cx.notify();
                 },
             ))
-            .child(self.setting_value_row(
-                "refresh",
-                "Refresh Rate",
-                refresh,
-                s,
-                opaque,
-                cx,
-                |v, cx| {
-                    v.fps_cap_idx = (v.fps_cap_idx + 1) % 4;
-                    cx.notify();
-                },
-            ))
             .child(self.setting_toggle_row(
                 "motion",
                 "Reduced Motion",
-                None,
+                Some("Replaces spatial slides with fast crossfades"),
                 self.router.policy.reduced_motion,
                 s,
                 opaque,
@@ -426,12 +480,308 @@ impl AtriumShellView {
             ))
     }
 
+    fn render_display_resolution_tab(
+        &self,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let mode_label = self
+            .telemetry
+            .display_modes
+            .get(self.display_mode_idx)
+            .or_else(|| self.telemetry.display_modes.first())
+            .map(|m| m.label.clone())
+            .unwrap_or_else(|| "Native (Auto)".to_string());
+        let mode_count = self.telemetry.display_modes.len();
+
+        let fps_labels = ["60 Hz", "90 Hz", "120 Hz", "144 Hz"];
+        let refresh = fps_labels[self.fps_cap_idx.min(fps_labels.len() - 1)];
+        let scale_frac = ((self.ui_scale_pct as f32 - 80.0) / 60.0).clamp(0.0, 1.0);
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(s.px(14.0))
+            .child(self.setting_value_row(
+                "monitor",
+                "Output Resolution & Refresh",
+                &mode_label,
+                s,
+                opaque,
+                cx,
+                move |v, cx| {
+                    if !v.telemetry.display_modes.is_empty() {
+                        v.display_mode_idx =
+                            (v.display_mode_idx + 1) % v.telemetry.display_modes.len();
+                        let next_lbl = v.telemetry.display_modes[v.display_mode_idx].label.clone();
+                        v.set_toast(format!("Selected output mode {next_lbl}"));
+                    }
+                    cx.notify();
+                },
+            ))
+            .child(self.setting_value_row(
+                "refresh",
+                "Target Frame Rate Cap",
+                refresh,
+                s,
+                opaque,
+                cx,
+                |v, cx| {
+                    v.fps_cap_idx = (v.fps_cap_idx + 1) % 4;
+                    cx.notify();
+                },
+            ))
+            .child(self.setting_toggle_row(
+                "refresh",
+                "Variable Refresh Rate (VRR / Adaptive Sync)",
+                Some(&format!("Detected {mode_count} compositor/DRM display mode(s)")),
+                self.vrr_enabled,
+                s,
+                opaque,
+                cx,
+                |v, cx| {
+                    v.vrr_enabled = !v.vrr_enabled;
+                    cx.notify();
+                },
+            ))
+            .child(
+                components::glass_surface(GlassVariant::Card, s, opaque)
+                    .w_full()
+                    .p(s.px(22.0))
+                    .flex()
+                    .flex_col()
+                    .gap(s.px(12.0))
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|v, _, _, cx| {
+                            v.ui_scale_pct = if v.ui_scale_pct >= 130 {
+                                85
+                            } else {
+                                v.ui_scale_pct + 15
+                            };
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_between()
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_size(s.px(16.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme::text_primary())
+                                    .child("UI Scale"),
+                            )
+                            .child(
+                                s.caption_meta(div())
+                                    .font_features(theme::tabular_nums())
+                                    .text_color(theme::text_primary())
+                                    .child(format!("{}%", self.ui_scale_pct)),
+                            ),
+                    )
+                    .child(components::monochrome_slider_h(scale_frac, 600.0, s)),
+            )
+    }
+
+    fn render_display_hdr_tab(
+        &self,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let peak_frac = ((self.hdr_peak_nits as f32 - 300.0) / 1700.0).clamp(0.0, 1.0);
+        let sdr_frac = ((self.sdr_brightness_nits as f32 - 80.0) / 320.0).clamp(0.0, 1.0);
+        let hdr_status = if self.hdr_enabled {
+            "Active (HDR10 PQ / BT.2020)"
+        } else {
+            "SDR Fallback (BT.709)"
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(s.px(14.0))
+            .child(self.setting_toggle_row(
+                "monitor",
+                "HDR10 Output",
+                Some(hdr_status),
+                self.hdr_enabled,
+                s,
+                opaque,
+                cx,
+                |v, cx| {
+                    v.hdr_enabled = !v.hdr_enabled;
+                    cx.notify();
+                },
+            ))
+            .child(
+                components::glass_surface(GlassVariant::Card, s, opaque)
+                    .w_full()
+                    .p(s.px(22.0))
+                    .flex()
+                    .flex_col()
+                    .gap(s.px(12.0))
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|v, _, _, cx| {
+                            v.hdr_peak_nits = match v.hdr_peak_nits {
+                                0..=499 => 600,
+                                500..=799 => 1000,
+                                800..=1199 => 1400,
+                                _ => 400,
+                            };
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(s.px(16.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme::text_primary())
+                                    .child("HDR Peak Brightness"),
+                            )
+                            .child(
+                                s.caption_meta(div())
+                                    .font_features(theme::tabular_nums())
+                                    .text_color(theme::text_primary())
+                                    .child(format!("{} nits", self.hdr_peak_nits)),
+                            ),
+                    )
+                    .child(components::monochrome_slider_h(peak_frac, 600.0, s)),
+            )
+            .child(
+                components::glass_surface(GlassVariant::Card, s, opaque)
+                    .w_full()
+                    .p(s.px(22.0))
+                    .flex()
+                    .flex_col()
+                    .gap(s.px(12.0))
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|v, _, _, cx| {
+                            v.sdr_brightness_nits = match v.sdr_brightness_nits {
+                                0..=150 => 200,
+                                151..=250 => 280,
+                                _ => 120,
+                            };
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(s.px(16.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme::text_primary())
+                                    .child("SDR Content Brightness"),
+                            )
+                            .child(
+                                s.caption_meta(div())
+                                    .font_features(theme::tabular_nums())
+                                    .text_color(theme::text_primary())
+                                    .child(format!("{} nits", self.sdr_brightness_nits)),
+                            ),
+                    )
+                    .child(components::monochrome_slider_h(sdr_frac, 600.0, s)),
+            )
+    }
+
+    fn render_display_vrs_tab(
+        &self,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let radv_capable = self
+            .gpu_info
+            .as_ref()
+            .is_some_and(|g| g.vendor == GpuVendor::Amd || g.supports_vrs_2x2);
+        let vrs_note = if radv_capable {
+            "RADV force_vrs 2x2 reduces fragment shading load on handheld AMD GPUs."
+        } else {
+            "Unavailable on Intel/NVIDIA GPUs — Gamescope spatial scaling fallback stays active."
+        };
+        let scaler = SPATIAL_SCALERS[self.spatial_scaler_idx % SPATIAL_SCALERS.len()];
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(s.px(14.0))
+            .child(self.setting_toggle_row(
+                "cpu",
+                "Half-Rate Shading (RADV VRS 2×2)",
+                Some(vrs_note),
+                radv_capable && self.vrs_enabled,
+                s,
+                opaque,
+                cx,
+                move |v, cx| {
+                    if radv_capable {
+                        v.vrs_enabled = !v.vrs_enabled;
+                    } else {
+                        v.set_toast("RADV VRS requires an AMD GPU");
+                    }
+                    cx.notify();
+                },
+            ))
+            .child(self.setting_value_row(
+                "sliders",
+                "Gamescope Spatial Scaling Fallback",
+                scaler,
+                s,
+                opaque,
+                cx,
+                |v, cx| {
+                    v.spatial_scaler_idx = (v.spatial_scaler_idx + 1) % SPATIAL_SCALERS.len();
+                    cx.notify();
+                },
+            ))
+            .child(
+                components::glass_surface(GlassVariant::Card, s, opaque)
+                    .w_full()
+                    .p(s.px(20.0))
+                    .flex()
+                    .flex_col()
+                    .gap(s.px(6.0))
+                    .child(s.micro_label(div()).child("DRIVER COMPATIBILITY"))
+                    .child(s.body(div()).child(if radv_capable {
+                        "AMD RADV detected: VRS 2×2 and FSR 4 / FSR 1 pipelines are available."
+                    } else {
+                        "Non-AMD graphics detected: half-rate shading is automatically bypassed to prevent visual corruption."
+                    })),
+            )
+    }
+
     fn render_settings_audio(
         &self,
         s: Scale,
         opaque: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let sink_label = self
+            .telemetry
+            .audio_sinks
+            .get(self.audio_output_idx)
+            .or_else(|| self.telemetry.audio_sinks.first())
+            .map(|k| k.label.clone())
+            .unwrap_or_else(|| "System Default".to_string());
+
         div()
             .flex()
             .flex_col()
@@ -446,18 +796,25 @@ impl AtriumShellView {
                 cx,
                 |v, cx| {
                     v.volume_pct = (v.volume_pct + 10) % 110;
+                    launcher::set_system_volume(v.volume_pct);
                     cx.notify();
                 },
             ))
             .child(self.setting_value_row(
                 "headphones",
                 "Active Audio Output",
-                self.audio_outputs[self.audio_output_idx % self.audio_outputs.len()],
+                &sink_label,
                 s,
                 opaque,
                 cx,
                 |v, cx| {
-                    v.audio_output_idx = (v.audio_output_idx + 1) % v.audio_outputs.len();
+                    if !v.telemetry.audio_sinks.is_empty() {
+                        v.audio_output_idx =
+                            (v.audio_output_idx + 1) % v.telemetry.audio_sinks.len();
+                        let sink = v.telemetry.audio_sinks[v.audio_output_idx].clone();
+                        launcher::set_default_audio_sink(&sink.id);
+                        v.set_toast(format!("Audio output: {}", sink.label));
+                    }
                     cx.notify();
                 },
             ))
@@ -508,6 +865,7 @@ impl AtriumShellView {
                 opaque,
                 cx,
                 |v, cx| {
+                    v.sidebar_nav_idx = 2;
                     v.open_overlay(OverlayMode::ExpandedSidebar, "sidebar:nav:2", cx);
                 },
             ))
@@ -561,26 +919,24 @@ impl AtriumShellView {
                 "steam",
                 "Steam Account",
                 "Linked inside your session after sign-in".to_string(),
-                "Manage",
+                "Launch Steam",
                 s,
                 opaque,
                 cx,
                 |v, cx| {
-                    v.set_toast("Steam linking opens inside your active profile");
-                    cx.notify();
+                    v.activate_quick_app("steam", cx);
                 },
             ))
             .child(self.setting_action_row(
                 "epic",
                 "Epic Games Account",
                 "Linked inside your session after sign-in".to_string(),
-                "Manage",
+                "Launch Epic",
                 s,
                 opaque,
                 cx,
                 |v, cx| {
-                    v.set_toast("Epic linking opens inside your active profile");
-                    cx.notify();
+                    v.activate_quick_app("epic", cx);
                 },
             ))
     }
@@ -688,7 +1044,7 @@ impl AtriumShellView {
         let tier = self
             .couch_ai_tier_label
             .clone()
-            .unwrap_or_else(|| "Auto-detected by RAM".to_string());
+            .unwrap_or_else(|| "Ternary Bonsai 2 4B (PQ2_0 MTP)".to_string());
         div()
             .flex()
             .flex_col()

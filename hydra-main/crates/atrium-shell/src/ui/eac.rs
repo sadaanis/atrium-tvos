@@ -1,7 +1,7 @@
 //! Screen 15 — Guided Anti-Cheat Mode: EAC Linux v2 (matched to Reference `cada249a`).
 //!
 //! Balanced 2-column layout bound live to `eac_diag` (`atrium-tvd` `eac-status` JSON):
-//! - Header: `← ▲ | 🛡 ANTI-CHEAT MODE (EAC v2)` + settings gear.
+//! - Header: `← ▲ | shield ANTI-CHEAT MODE (EAC v2)` + settings gear.
 //! - Left: `HARDWARE READINESS` card with ONE unified inset container holding all 4 rows
 //!   separated by hairline dividers, plus compact `ADVISORY` card with `info` icon.
 //! - Right: `AUTOMATIC ANTI-CHEAT SWITCHING` card, toggle row, and side-by-side CTAs.

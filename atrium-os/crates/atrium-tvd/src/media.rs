@@ -215,6 +215,7 @@ impl MediaService {
         let args = build_bonsai_server_args(tier, "/var/lib/atrium/models", 16_384);
         serde_json::json!({
             "tier": tier,
+            "tier_label": tier.display_label(),
             "model": tier.model_filename(),
             "mmproj": tier.mmproj_filename(),
             "thinking": 0,

@@ -624,6 +624,7 @@ dependencies = [
  "gpui_ce_platform",
  "hex",
  "hydra-bp-nav",
+ "image",
  "rand_core 0.6.4",
  "reqwest",
  "rustls",

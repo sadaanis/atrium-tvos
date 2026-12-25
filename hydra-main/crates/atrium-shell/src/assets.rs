@@ -307,27 +307,105 @@ static INLINE_SVGS: &[(&str, &str)] = &[
   </g>
 </svg>"##,
     ),
-    // Monochrome vector dual-stick controller outline for Screen 7 (InputPlumber Mapping)
+    // Monochrome vector dual-stick controller outline with orthogonal leader lines (Screen 7)
     (
         "diagrams/gamepad-diagram.svg",
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 240" fill="none" stroke="#F4F6F9" stroke-opacity="0.82" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">
-  <path d="M108 58 H148 Q162 58 168 68 H252 Q258 58 272 58 H312 Q338 60 350 96 L368 188 Q372 216 346 218 Q328 218 314 196 L284 156 Q276 146 262 146 H158 Q144 146 136 156 L106 196 Q92 218 74 218 Q48 216 52 188 L70 96 Q82 60 108 58 Z"/>
-  <rect x="160" y="68" width="100" height="44" rx="10" stroke-opacity="0.5"/>
-  <!-- D-pad -->
-  <path d="M110 86 h12 v14 h-12 z M110 112 h12 v14 h-12 z M92 100 h14 v12 h-14 z M126 100 h14 v12 h-14 z" stroke-opacity="0.72" stroke-width="1.6"/>
-  <!-- Sticks -->
-  <circle cx="168" cy="128" r="19" stroke-opacity="0.75"/>
-  <circle cx="168" cy="128" r="10" stroke-opacity="0.9"/>
-  <circle cx="252" cy="128" r="19" stroke-opacity="0.75"/>
-  <circle cx="252" cy="128" r="10" stroke-opacity="0.9"/>
-  <!-- Face buttons -->
-  <circle cx="304" cy="88" r="8" stroke-opacity="0.8"/>
-  <circle cx="304" cy="122" r="8" stroke-opacity="0.8"/>
-  <circle cx="286" cy="105" r="8" stroke-opacity="0.8"/>
-  <circle cx="322" cy="105" r="8" stroke-opacity="0.8"/>
-  <!-- Shoulders -->
-  <path d="M98 58 Q126 42 150 56" stroke-width="2.4"/>
-  <path d="M270 56 Q294 42 322 58" stroke-width="2.4"/>
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 360" fill="none" font-family="Inter, sans-serif">
+  <!-- Gamepad Silhouette (centered at x=380, y=185) -->
+  <g stroke="#F4F6F9" stroke-opacity="0.86" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M278 118 H318 Q332 118 338 128 H422 Q428 118 442 118 H482 Q508 120 520 156 L538 248 Q542 276 516 278 Q498 278 484 256 L454 216 Q446 206 432 206 H328 Q314 206 306 216 L276 256 Q262 278 244 278 Q218 276 222 248 L240 156 Q252 120 278 118 Z"/>
+    <rect x="330" y="128" width="100" height="44" rx="10" stroke-opacity="0.45"/>
+    <!-- D-pad -->
+    <path d="M280 146 h12 v14 h-12 z M280 172 h12 v14 h-12 z M262 160 h14 v12 h-14 z M296 160 h14 v12 h-14 z" stroke-opacity="0.72" stroke-width="1.6"/>
+    <!-- Sticks -->
+    <circle cx="338" cy="188" r="19" stroke-opacity="0.75"/>
+    <circle cx="338" cy="188" r="10" stroke-opacity="0.92"/>
+    <circle cx="422" cy="188" r="19" stroke-opacity="0.75"/>
+    <circle cx="422" cy="188" r="10" stroke-opacity="0.92"/>
+    <!-- Face buttons -->
+    <circle cx="474" cy="148" r="8" stroke-opacity="0.82"/>
+    <circle cx="474" cy="182" r="8" stroke-opacity="0.82"/>
+    <circle cx="456" cy="165" r="8" stroke-opacity="0.82"/>
+    <circle cx="492" cy="165" r="8" stroke-opacity="0.82"/>
+    <!-- Shoulders -->
+    <path d="M268 118 Q296 102 320 116" stroke-width="2.4"/>
+    <path d="M440 116 Q464 102 492 118" stroke-width="2.4"/>
+  </g>
+  <!-- Orthogonal Leader Lines + Anchor Dots -->
+  <g stroke="#F4F6F9" stroke-opacity="0.52" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round">
+    <!-- LT -> left trigger -->
+    <path d="M180 74 H292 V106"/>
+    <!-- LB -> left bumper -->
+    <path d="M180 128 H258 V116"/>
+    <!-- Move -> left stick -->
+    <path d="M180 218 H338 V207"/>
+    <!-- RT -> right trigger -->
+    <path d="M580 74 H468 V106"/>
+    <!-- RB -> right bumper -->
+    <path d="M580 128 H502 V116"/>
+    <!-- Y -> top face button -->
+    <path d="M580 182 H474 V156"/>
+    <!-- X -> left face button -->
+    <path d="M580 232 H456 V173"/>
+    <!-- B -> right face button -->
+    <path d="M580 282 H492 V173"/>
+    <!-- A -> bottom face button -->
+    <path d="M580 330 H474 V190"/>
+  </g>
+  <g fill="#F4F6F9">
+    <circle cx="292" cy="106" r="3"/><circle cx="258" cy="116" r="3"/><circle cx="338" cy="207" r="3"/>
+    <circle cx="468" cy="106" r="3"/><circle cx="502" cy="116" r="3"/>
+    <circle cx="474" cy="156" r="3"/><circle cx="456" cy="173" r="3"/><circle cx="492" cy="173" r="3"/><circle cx="474" cy="190" r="3"/>
+  </g>
+  <!-- Left Callout Pills -->
+  <g>
+    <rect x="48" y="56" width="132" height="36" rx="18" fill="#191F28" fill-opacity="0.82" stroke="#FFFFFF" stroke-opacity="0.22"/>
+    <circle cx="72" cy="74" r="11" fill="none" stroke="#FFFFFF" stroke-opacity="0.55"/>
+    <text x="72" y="78" fill="#F4F6F9" font-size="10" font-weight="600" text-anchor="middle">LT</text>
+    <text x="92" y="79" fill="#F4F6F9" font-size="13" font-weight="500">Aim</text>
+
+    <rect x="48" y="110" width="132" height="36" rx="18" fill="#191F28" fill-opacity="0.82" stroke="#FFFFFF" stroke-opacity="0.22"/>
+    <circle cx="72" cy="128" r="11" fill="none" stroke="#FFFFFF" stroke-opacity="0.55"/>
+    <text x="72" y="132" fill="#F4F6F9" font-size="10" font-weight="600" text-anchor="middle">LB</text>
+    <text x="92" y="133" fill="#F4F6F9" font-size="13" font-weight="500">Tactical</text>
+
+    <rect x="48" y="200" width="132" height="36" rx="18" fill="#191F28" fill-opacity="0.82" stroke="#FFFFFF" stroke-opacity="0.22"/>
+    <circle cx="72" cy="218" r="11" fill="none" stroke="#FFFFFF" stroke-opacity="0.55"/>
+    <text x="72" y="222" fill="#F4F6F9" font-size="10" font-weight="600" text-anchor="middle">L</text>
+    <text x="92" y="223" fill="#F4F6F9" font-size="13" font-weight="500">Move</text>
+  </g>
+  <!-- Right Callout Pills -->
+  <g>
+    <rect x="580" y="56" width="132" height="36" rx="18" fill="#191F28" fill-opacity="0.82" stroke="#FFFFFF" stroke-opacity="0.22"/>
+    <circle cx="604" cy="74" r="11" fill="none" stroke="#FFFFFF" stroke-opacity="0.55"/>
+    <text x="604" y="78" fill="#F4F6F9" font-size="10" font-weight="600" text-anchor="middle">RT</text>
+    <text x="624" y="79" fill="#F4F6F9" font-size="13" font-weight="500">Fire</text>
+
+    <rect x="580" y="110" width="132" height="36" rx="18" fill="#191F28" fill-opacity="0.82" stroke="#FFFFFF" stroke-opacity="0.22"/>
+    <circle cx="604" cy="128" r="11" fill="none" stroke="#FFFFFF" stroke-opacity="0.55"/>
+    <text x="604" y="132" fill="#F4F6F9" font-size="10" font-weight="600" text-anchor="middle">RB</text>
+    <text x="624" y="133" fill="#F4F6F9" font-size="13" font-weight="500">Ping</text>
+
+    <rect x="580" y="164" width="132" height="36" rx="18" fill="#191F28" fill-opacity="0.82" stroke="#FFFFFF" stroke-opacity="0.22"/>
+    <circle cx="604" cy="182" r="11" fill="none" stroke="#FFFFFF" stroke-opacity="0.55"/>
+    <text x="604" y="186" fill="#F4F6F9" font-size="10" font-weight="600" text-anchor="middle">Y</text>
+    <text x="624" y="187" fill="#F4F6F9" font-size="13" font-weight="500">Weapon</text>
+
+    <rect x="580" y="214" width="132" height="36" rx="18" fill="#191F28" fill-opacity="0.82" stroke="#FFFFFF" stroke-opacity="0.22"/>
+    <circle cx="604" cy="232" r="11" fill="none" stroke="#FFFFFF" stroke-opacity="0.55"/>
+    <text x="604" y="236" fill="#F4F6F9" font-size="10" font-weight="600" text-anchor="middle">X</text>
+    <text x="624" y="237" fill="#F4F6F9" font-size="13" font-weight="500">Reload</text>
+
+    <rect x="580" y="264" width="132" height="36" rx="18" fill="#191F28" fill-opacity="0.82" stroke="#FFFFFF" stroke-opacity="0.22"/>
+    <circle cx="604" cy="282" r="11" fill="none" stroke="#FFFFFF" stroke-opacity="0.55"/>
+    <text x="604" y="286" fill="#F4F6F9" font-size="10" font-weight="600" text-anchor="middle">B</text>
+    <text x="624" y="287" fill="#F4F6F9" font-size="13" font-weight="500">Crouch</text>
+
+    <rect x="580" y="312" width="132" height="36" rx="18" fill="#191F28" fill-opacity="0.82" stroke="#FFFFFF" stroke-opacity="0.22"/>
+    <circle cx="604" cy="330" r="11" fill="none" stroke="#FFFFFF" stroke-opacity="0.55"/>
+    <text x="604" y="334" fill="#F4F6F9" font-size="10" font-weight="600" text-anchor="middle">A</text>
+    <text x="624" y="335" fill="#F4F6F9" font-size="13" font-weight="500">Jump</text>
+  </g>
 </svg>"##,
     ),
 ];

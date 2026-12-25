@@ -4,10 +4,10 @@
 //! and gracefully falls back to clean offline defaults if `atrium-tvd` is not running.
 
 use atrium_ipc::dbus::{
-    BUS_TVD, IFACE_GAME_LAUNCHER, IFACE_HARDWARE, IFACE_MEDIA, IFACE_SYSTEM, PATH_GAME_LAUNCHER,
-    PATH_HARDWARE, PATH_MEDIA, PATH_SYSTEM,
+    BUS_TVD, IFACE_GAME_LAUNCHER, IFACE_HARDWARE, IFACE_MEDIA, IFACE_SYSTEM, IFACE_USER_MANAGER,
+    PATH_GAME_LAUNCHER, PATH_HARDWARE, PATH_MEDIA, PATH_SYSTEM, PATH_USER_MANAGER,
 };
-use atrium_ipc::{EacDiagnostic, FeatureFlags, GpuInfo};
+use atrium_ipc::{AiTier, EacDiagnostic, FeatureFlags, GpuInfo, LaunchPlan, UserProfile};
 use zbus::Connection;
 
 /// Lightweight async wrapper around `org.atrium.Tvd`.
@@ -137,7 +137,8 @@ impl TvdClient {
         reply.body().deserialize::<String>().ok()
     }
 
-    pub async fn couch_ai_tier(&self, ram_gib: u32, has_dgpu: bool) -> Option<String> {
+    /// Returns a cleanly spaced display label for the recommended Ternary Bonsai 2 tier.
+    pub async fn couch_ai_tier_label(&self, ram_gib: u32, has_dgpu: bool) -> Option<String> {
         let reply = self
             .conn
             .call_method(
@@ -151,9 +152,11 @@ impl TvdClient {
             .ok()?;
         let raw: String = reply.body().deserialize().ok()?;
         let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
-        val.get("tier")
-            .and_then(|v| v.as_str())
-            .map(ToString::to_string)
+        if let Some(label) = val.get("tier_label").and_then(|v| v.as_str()) {
+            return Some(label.to_string());
+        }
+        let tier: AiTier = serde_json::from_value(val.get("tier")?.clone()).ok()?;
+        Some(tier.display_label().to_string())
     }
 
     pub async fn set_input_routing(&self, mode: &str) -> Option<String> {
@@ -169,6 +172,54 @@ impl TvdClient {
             .await
             .ok()?;
         reply.body().deserialize::<String>().ok()
+    }
+
+    /// Validates a new console profile via `org.atrium.UserManager`.
+    pub async fn validate_profile_request(
+        &self,
+        username: &str,
+        kind: &str,
+    ) -> Result<UserProfile, String> {
+        let reply = self
+            .conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_USER_MANAGER,
+                Some(IFACE_USER_MANAGER),
+                "ValidateProfileRequest",
+                &(username, kind),
+            )
+            .await
+            .map_err(|e| format!("UserManager rejected profile: {e}"))?;
+        let raw: String = reply
+            .body()
+            .deserialize()
+            .map_err(|e| format!("decode error: {e}"))?;
+        serde_json::from_str(&raw).map_err(|e| format!("parse error: {e}"))
+    }
+
+    /// Plans a real game launch via `org.atrium.GameLauncher`.
+    pub async fn plan_launch(
+        &self,
+        game_id: &str,
+        game_dir: &str,
+        upscaling_mode: &str,
+        force_vrs: bool,
+        sharpness: u8,
+    ) -> Option<LaunchPlan> {
+        let reply = self
+            .conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_GAME_LAUNCHER,
+                Some(IFACE_GAME_LAUNCHER),
+                "PlanLaunch",
+                &(game_id, game_dir, upscaling_mode, force_vrs, sharpness),
+            )
+            .await
+            .ok()?;
+        let raw: String = reply.body().deserialize().ok()?;
+        serde_json::from_str(&raw).ok()
     }
 }
 

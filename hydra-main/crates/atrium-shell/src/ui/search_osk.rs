@@ -1,18 +1,18 @@
 //! Screen 18a — Global Search & Console OSK (matched to Reference `b2900e57`).
 //!
-//! Top header `▲ ATRIUM TVOS` left + centered search input pill; centered filter pills;
-//! 4 instant-match result cards (16:9 cover or centered monochrome icon); docked full-width
-//! bottom QWERTY OSK (`Q..P`, `A..L`, `Shift Z..M Backspace`, `123 Space Search`).
+//! Fixes:
+//! - Searches real `self.library_items`, live `self.store_catalog`, and Settings categories.
+//! - Fixed 4-column track row (`0..4` with empty spacer divs for missing slots) so 1 match
+//!   stays strictly 1/4 width left-aligned — NEVER stretches across the entire screen!
 
 use std::time::Instant;
 
 use atrium_shell::router::{SettingsCategory, ShellRoute};
 use gpui::{Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div};
 
-use super::catalog::LIBRARY_ITEMS;
 use super::components::{self, GlassVariant};
 use super::theme::{self, Scale, WhenExt};
-use crate::AtriumShellView;
+use crate::{AtriumShellView, DetailTarget};
 
 const OSK_ROWS: &[&[&str]] = &[
     &["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"],
@@ -21,6 +21,29 @@ const OSK_ROWS: &[&[&str]] = &[
     &["123", "Space", "Search"],
 ];
 
+enum SearchHit {
+    Library {
+        idx: usize,
+        title: String,
+        subtitle: String,
+        cover_key: Option<String>,
+        icon: &'static str,
+    },
+    Store {
+        idx: usize,
+        title: String,
+        subtitle: String,
+        cover_key: Option<String>,
+        icon: &'static str,
+    },
+    Setting {
+        cat: SettingsCategory,
+        cat_idx: usize,
+        title: &'static str,
+        icon: &'static str,
+    },
+}
+
 impl AtriumShellView {
     pub(crate) fn render_global_search(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let s = Scale::from_viewport_height(self.viewport_h);
@@ -28,14 +51,66 @@ impl AtriumShellView {
         let query_lower = self.search_query.to_ascii_lowercase();
         let filters = ["All", "Games", "Apps", "Media", "Settings"];
 
-        let game_matches: Vec<(usize, &_)> = LIBRARY_ITEMS
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| {
-                query_lower.is_empty() || item.title.to_ascii_lowercase().contains(&query_lower)
-            })
-            .take(3)
-            .collect();
+        let mut hits: Vec<SearchHit> = Vec::new();
+        if self.search_filter_idx != 4 {
+            for (idx, item) in self.library_items.iter().enumerate() {
+                if query_lower.is_empty() || item.title.to_ascii_lowercase().contains(&query_lower)
+                {
+                    let is_app = item.source == atrium_shell::library_scanner::SourceKind::Flathub;
+                    let include = match self.search_filter_idx {
+                        1 => !is_app,
+                        2 => is_app,
+                        _ => true,
+                    };
+                    if include {
+                        hits.push(SearchHit::Library {
+                            idx,
+                            title: item.title.clone(),
+                            subtitle: format!("{}  •  Installed", item.source.label()),
+                            cover_key: item.cover_key.clone(),
+                            icon: item.source.icon_name(),
+                        });
+                    }
+                }
+                if hits.len() >= 4 {
+                    break;
+                }
+            }
+            if hits.len() < 4 {
+                for (idx, st) in self.store_catalog.iter().enumerate() {
+                    if query_lower.is_empty()
+                        || st.title.to_ascii_lowercase().contains(&query_lower)
+                    {
+                        hits.push(SearchHit::Store {
+                            idx,
+                            title: st.title.clone(),
+                            subtitle: format!("{}  •  {}", st.source.label(), st.price_label),
+                            cover_key: st.cover_key.clone(),
+                            icon: st.source.icon_name(),
+                        });
+                    }
+                    if hits.len() >= 4 {
+                        break;
+                    }
+                }
+            }
+        }
+        if (self.search_filter_idx == 0 || self.search_filter_idx == 4) && hits.len() < 4 {
+            for (ci, cat) in SettingsCategory::ALL.into_iter().enumerate() {
+                if query_lower.is_empty() || cat.label().to_ascii_lowercase().contains(&query_lower)
+                {
+                    hits.push(SearchHit::Setting {
+                        cat,
+                        cat_idx: ci,
+                        title: cat.label(),
+                        icon: cat.icon_name(),
+                    });
+                }
+                if hits.len() >= 4 {
+                    break;
+                }
+            }
+        }
 
         div()
             .absolute()
@@ -99,7 +174,7 @@ impl AtriumShellView {
                     )
                     .child(div().w(s.px(220.0))),
             )
-            // Center filters + 4 result cards
+            // Center filters + fixed 4-column result track (NEVER stretches 1 result!)
             .child(
                 div()
                     .w_full()
@@ -150,99 +225,209 @@ impl AtriumShellView {
                                     .child(lbl)
                             })),
                     )
-                    // 4 equal-width result cards (3 library matches + 1 Settings match)
-                    .child(
+                    .child(if hits.is_empty() {
+                        components::empty_state_card(
+                            "search",
+                            "No Matching Results",
+                            "Try a shorter query or clear the active filter pill.",
+                            s,
+                            opaque,
+                        )
+                        .into_any_element()
+                    } else {
                         div()
                             .w_full()
                             .flex()
                             .flex_row()
                             .gap(s.gutter_sm())
-                            .children(game_matches.into_iter().map(|(orig_idx, item)| {
-                                components::glass_surface(GlassVariant::Card, s, opaque)
-                                    .flex_1()
-                                    .min_w_0()
-                                    .p(s.px(14.0))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(s.px(12.0))
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        gpui::MouseButton::Left,
-                                        cx.listener(move |v, _, _, cx| {
-                                            v.close_overlay(cx);
-                                            v.router.navigate(
-                                                ShellRoute::GameDetail(orig_idx),
-                                                Instant::now(),
-                                            );
-                                            v.focus.reset_to("detail:play");
-                                            cx.notify();
-                                        }),
-                                    )
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .h(s.px(146.0))
-                                            .rounded(s.r_tag())
-                                            .overflow_hidden()
-                                            .child(components::cover_image(item.thumb, s.r_tag())),
-                                    )
-                                    .child(
-                                        div()
+                            .children((0..4usize).map(|slot| {
+                                let Some(hit) = hits.get(slot) else {
+                                    // Invisible equal spacer keeps 1/2/3 results strictly 1/4 width!
+                                    return div().flex_1().min_w_0().into_any_element();
+                                };
+                                match hit {
+                                    SearchHit::Library {
+                                        idx,
+                                        title,
+                                        subtitle,
+                                        cover_key,
+                                        icon,
+                                    } => {
+                                        let idx = *idx;
+                                        components::glass_surface(GlassVariant::Card, s, opaque)
+                                            .flex_1()
+                                            .min_w_0()
+                                            .p(s.px(14.0))
                                             .flex()
                                             .flex_col()
-                                            .gap(s.px(2.0))
-                                            .child(s.title_card(div()).child(item.title))
-                                            .child(s.caption_meta(div()).child(format!(
-                                                "{}  •  {}",
-                                                item.genre_meta,
-                                                item.source.label()
-                                            ))),
-                                    )
+                                            .gap(s.px(12.0))
+                                            .cursor_pointer()
+                                            .on_mouse_down(
+                                                gpui::MouseButton::Left,
+                                                cx.listener(move |v, _, _, cx| {
+                                                    v.close_overlay(cx);
+                                                    v.detail_target = DetailTarget::Installed(idx);
+                                                    v.router.navigate(
+                                                        ShellRoute::GameDetail(idx),
+                                                        Instant::now(),
+                                                    );
+                                                    v.focus.reset_to("detail:play");
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w_full()
+                                                    .h(s.px(146.0))
+                                                    .rounded(s.r_tag())
+                                                    .overflow_hidden()
+                                                    .child(components::async_cover_image(
+                                                        cover_key.as_deref(),
+                                                        icon,
+                                                        s.r_tag(),
+                                                        s,
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap(s.px(2.0))
+                                                    .child(
+                                                        s.title_card(div())
+                                                            .truncate()
+                                                            .child(title.clone()),
+                                                    )
+                                                    .child(
+                                                        s.caption_meta(div())
+                                                            .child(subtitle.clone()),
+                                                    ),
+                                            )
+                                            .into_any_element()
+                                    }
+                                    SearchHit::Store {
+                                        idx,
+                                        title,
+                                        subtitle,
+                                        cover_key,
+                                        icon,
+                                    } => {
+                                        let idx = *idx;
+                                        components::glass_surface(GlassVariant::Card, s, opaque)
+                                            .flex_1()
+                                            .min_w_0()
+                                            .p(s.px(14.0))
+                                            .flex()
+                                            .flex_col()
+                                            .gap(s.px(12.0))
+                                            .cursor_pointer()
+                                            .on_mouse_down(
+                                                gpui::MouseButton::Left,
+                                                cx.listener(move |v, _, _, cx| {
+                                                    v.close_overlay(cx);
+                                                    v.detail_target = DetailTarget::Store(idx);
+                                                    v.router.navigate(
+                                                        ShellRoute::GameDetail(idx),
+                                                        Instant::now(),
+                                                    );
+                                                    v.focus.reset_to("detail:play");
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w_full()
+                                                    .h(s.px(146.0))
+                                                    .rounded(s.r_tag())
+                                                    .overflow_hidden()
+                                                    .child(components::async_cover_image(
+                                                        cover_key.as_deref(),
+                                                        icon,
+                                                        s.r_tag(),
+                                                        s,
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap(s.px(2.0))
+                                                    .child(
+                                                        s.title_card(div())
+                                                            .truncate()
+                                                            .child(title.clone()),
+                                                    )
+                                                    .child(
+                                                        s.caption_meta(div())
+                                                            .child(subtitle.clone()),
+                                                    ),
+                                            )
+                                            .into_any_element()
+                                    }
+                                    SearchHit::Setting {
+                                        cat,
+                                        cat_idx,
+                                        title,
+                                        icon,
+                                    } => {
+                                        let cat = *cat;
+                                        let cat_idx = *cat_idx;
+                                        components::glass_surface(GlassVariant::Card, s, opaque)
+                                            .flex_1()
+                                            .min_w_0()
+                                            .p(s.px(14.0))
+                                            .flex()
+                                            .flex_col()
+                                            .gap(s.px(12.0))
+                                            .cursor_pointer()
+                                            .on_mouse_down(
+                                                gpui::MouseButton::Left,
+                                                cx.listener(move |v, _, _, cx| {
+                                                    v.close_overlay(cx);
+                                                    v.router.navigate(
+                                                        ShellRoute::Settings(cat),
+                                                        Instant::now(),
+                                                    );
+                                                    v.focus.reset_to(format!(
+                                                        "settings:cat:{cat_idx}"
+                                                    ));
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w_full()
+                                                    .h(s.px(146.0))
+                                                    .rounded(s.r_tag())
+                                                    .bg(theme::surface_inset())
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .child(theme::icon_svg(icon, s.px(48.0), true)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap(s.px(2.0))
+                                                    .child(
+                                                        s.title_card(div())
+                                                            .truncate()
+                                                            .child(*title),
+                                                    )
+                                                    .child(
+                                                        s.caption_meta(div()).child("Settings"),
+                                                    ),
+                                            )
+                                            .into_any_element()
+                                    }
+                                }
                             }))
-                            .child(
-                                components::glass_surface(GlassVariant::Card, s, opaque)
-                                    .flex_1()
-                                    .min_w_0()
-                                    .p(s.px(14.0))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(s.px(12.0))
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        gpui::MouseButton::Left,
-                                        cx.listener(|v, _, _, cx| {
-                                            v.close_overlay(cx);
-                                            v.router.navigate(
-                                                ShellRoute::Settings(
-                                                    SettingsCategory::DisplayAndUpscaling,
-                                                ),
-                                                Instant::now(),
-                                            );
-                                            v.focus.reset_to("settings:cat:0");
-                                            cx.notify();
-                                        }),
-                                    )
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .h(s.px(146.0))
-                                            .rounded(s.r_tag())
-                                            .bg(theme::surface_inset())
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .child(theme::icon_svg("sliders", s.px(52.0), true)),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .gap(s.px(2.0))
-                                            .child(s.title_card(div()).child("Display & Upscaling"))
-                                            .child(s.caption_meta(div()).child("Settings")),
-                                    ),
-                            ),
-                    ),
+                            .into_any_element()
+                    }),
             )
             // Docked full-width bottom QWERTY OSK sheet
             .child(
@@ -306,7 +491,6 @@ impl AtriumShellView {
                                 )
                             }))
                     }))
-                    // Inline OSK bottom prompt bar
                     .child(
                         div()
                             .w_full()

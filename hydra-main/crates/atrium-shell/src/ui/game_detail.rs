@@ -1,29 +1,67 @@
 //! Screen 2 — Game Detail Screen (Match Reference 2).
 //!
-//! Full-bleed dark hero artwork with smooth bottom and left charcoal scrims.
-//! Lower-left editorial lockup (title, frosted meta pills, 2-line synopsis, action row
-//! with solid white `PLAY`/`INSTALL` + `2px` outer focus ring).
-//! Lower-right lockup (3 aligned 16:9 gameplay thumbnails + `Friends Playing` social pill).
+//! Dynamically bound to real `InstalledItem` (Library) or live `StoreEntry` (Storefront).
+//! `PLAY` invokes real `launcher::launch_installed_item`; `INSTALL` enqueues a real install task
+//! via `launcher::spawn_real_install` and opens `Downloads & Storage`.
 
 use std::time::Instant;
 
+use atrium_shell::artwork;
 use atrium_shell::router::{OverlayMode, SettingsCategory, ShellRoute};
 use gpui::{Context, InteractiveElement, IntoElement, ParentElement, Styled, div};
 
-use super::catalog::LIBRARY_ITEMS;
 use super::components::{self, GlassVariant};
 use super::theme::{self, Scale};
-use crate::AtriumShellView;
+use crate::{AtriumShellView, DetailTarget};
 
 impl AtriumShellView {
     pub(crate) fn render_game_detail(
         &mut self,
-        index: usize,
+        _route_index: usize,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let s = Scale::from_viewport_height(self.viewport_h);
         let opaque = self.opaque_glass;
-        let item = &LIBRARY_ITEMS[index.min(LIBRARY_ITEMS.len().saturating_sub(1))];
+
+        let (title, source, runtime, size_or_playtime, synopsis, cover_key, is_installed, eac, target_clone) =
+            match self.detail_target {
+                DetailTarget::Installed(idx) => {
+                    if let Some(it) = self.library_items.get(idx) {
+                        (
+                            it.title.clone(),
+                            it.source,
+                            it.runtime.clone(),
+                            format!("{}  •  {}", it.playtime_label, it.size_label),
+                            it.synopsis.clone(),
+                            it.hero_key.clone().or_else(|| it.cover_key.clone()),
+                            true,
+                            it.eac_protected,
+                            DetailTarget::Installed(idx),
+                        )
+                    } else {
+                        return self.render_detail_empty(s, opaque, cx).into_any_element();
+                    }
+                }
+                DetailTarget::Store(idx) => {
+                    if let Some(st) = self.store_catalog.get(idx) {
+                        (
+                            st.title.clone(),
+                            st.source,
+                            st.genre_meta.clone(),
+                            st.price_label.clone(),
+                            st.description.clone(),
+                            st.cover_key.clone(),
+                            false,
+                            false,
+                            DetailTarget::Store(idx),
+                        )
+                    } else {
+                        return self.render_detail_empty(s, opaque, cx).into_any_element();
+                    }
+                }
+            };
+
+        let backdrop_img = cover_key.as_deref().and_then(artwork::get_cached);
         let upscaler_label = self.active_upscaler_label();
         let safe_mode_label = if self.anticheat_safe_mode {
             "Safe Mode"
@@ -31,10 +69,11 @@ impl AtriumShellView {
             "Standard Mode"
         };
         let friends_label = if self.party_members.is_empty() {
-            "Party Voice • Ready".to_string()
+            "Party Voice  •  Ready".to_string()
         } else {
             format!("{} Friends in Party", self.party_members.len())
         };
+        let cta_label = if is_installed { "PLAY" } else { "INSTALL" };
 
         div()
             .relative()
@@ -43,9 +82,9 @@ impl AtriumShellView {
             .flex_col()
             .justify_between()
             .overflow_hidden()
-            .child(theme::ambient_backdrop(
-                Some(item.backdrop),
-                0.0,
+            .child(theme::ambient_backdrop_dynamic(
+                backdrop_img,
+                8.0,
                 false,
                 opaque,
             ))
@@ -139,7 +178,7 @@ impl AtriumShellView {
                             ),
                     ),
             )
-            // Lower editorial lockup split (left CTA / right 3 thumbs + social pill)
+            // Lower editorial lockup
             .child(
                 div()
                     .relative()
@@ -155,11 +194,11 @@ impl AtriumShellView {
                     // Lower-left editorial block
                     .child(
                         div()
-                            .w(s.px(620.0))
+                            .w(s.px(660.0))
                             .flex()
                             .flex_col()
                             .gap(s.px(16.0))
-                            .child(s.display_hero(div()).child(item.title.to_uppercase()))
+                            .child(s.display_hero(div()).child(title.to_uppercase()))
                             .child(
                                 div()
                                     .flex()
@@ -167,12 +206,16 @@ impl AtriumShellView {
                                     .flex_wrap()
                                     .items_center()
                                     .gap(s.px(10.0))
-                                    .child(components::badge_pill(item.source.label(), true, s))
-                                    .child(components::badge_pill(item.runtime, true, s))
-                                    .child(components::badge_pill(item.playtime, true, s))
-                                    .child(components::badge_pill(item.achievements, true, s)),
+                                    .child(components::badge_pill(source.label(), true, s))
+                                    .child(components::badge_pill(&runtime, true, s))
+                                    .child(components::badge_pill(&size_or_playtime, true, s))
+                                    .child(components::badge_pill(
+                                        if eac { "EAC Protected" } else { "Ready" },
+                                        false,
+                                        s,
+                                    )),
                             )
-                            .child(s.body(div()).max_w(s.px(540.0)).child(item.synopsis))
+                            .child(s.body(div()).max_w(s.px(560.0)).child(synopsis))
                             .child(
                                 div()
                                     .pt(s.px(6.0))
@@ -182,7 +225,7 @@ impl AtriumShellView {
                                     .gap(s.px(12.0))
                                     .child(
                                         components::primary_pill_button(
-                                            item.cta_label,
+                                            cta_label,
                                             None,
                                             self.focus.is_focused("detail:play"),
                                             false,
@@ -192,23 +235,21 @@ impl AtriumShellView {
                                         .on_mouse_down(
                                             gpui::MouseButton::Left,
                                             cx.listener(move |v, _, _, cx| {
-                                                if item.eac_protected {
-                                                    v.router.navigate(
-                                                        ShellRoute::EacMode,
-                                                        Instant::now(),
-                                                    );
-                                                    v.focus.reset_to("eac:enable");
-                                                } else if !item.installed {
-                                                    v.router.navigate(
-                                                        ShellRoute::Downloads,
-                                                        Instant::now(),
-                                                    );
-                                                    v.focus.reset_to("downloads:pause");
-                                                } else {
-                                                    v.set_toast(format!(
-                                                        "Launching {}…",
-                                                        item.title
-                                                    ));
+                                                match target_clone {
+                                                    DetailTarget::Installed(idx) => {
+                                                        if eac {
+                                                            v.router.navigate(
+                                                                ShellRoute::EacMode,
+                                                                Instant::now(),
+                                                            );
+                                                            v.focus.reset_to("eac:enable");
+                                                        } else {
+                                                            v.launch_library_item(idx, cx);
+                                                        }
+                                                    }
+                                                    DetailTarget::Store(idx) => {
+                                                        v.start_store_install(idx, cx);
+                                                    }
                                                 }
                                                 cx.notify();
                                             }),
@@ -270,36 +311,28 @@ impl AtriumShellView {
                                     ),
                             ),
                     )
-                    // Lower-right 3 gameplay thumbnails + Friends Playing pill
+                    // Lower-right cover card + Party Voice pill
                     .child(
                         div()
                             .flex()
                             .flex_col()
-                            .items_start()
+                            .items_end()
                             .gap(s.px(14.0))
                             .child(
                                 div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(s.px(12.0))
-                                    .children(
-                                        [item.shot_a, item.shot_b, item.shot_c].into_iter().map(
-                                            |path| {
-                                                div()
-                                                    .w(s.px(164.0))
-                                                    .h(s.px(92.0))
-                                                    .rounded(s.r_card())
-                                                    .border_1()
-                                                    .border_color(theme::border_card())
-                                                    .overflow_hidden()
-                                                    .child(components::cover_image(
-                                                        path,
-                                                        s.r_card(),
-                                                    ))
-                                            },
-                                        ),
-                                    ),
+                                    .w(s.px(320.0))
+                                    .h(s.px(180.0))
+                                    .rounded(s.r_card())
+                                    .border_1()
+                                    .border_color(theme::border_card())
+                                    .shadow(theme::card_shadow())
+                                    .overflow_hidden()
+                                    .child(components::async_cover_image(
+                                        cover_key.as_deref(),
+                                        source.icon_name(),
+                                        s.r_card(),
+                                        s,
+                                    )),
                             )
                             .child(
                                 components::glass_surface(GlassVariant::Pill, s, opaque)
@@ -331,7 +364,63 @@ impl AtriumShellView {
             )
             .child(components::bottom_telemetry_bar(
                 &self.telemetry,
-                &[("A", "Play"), ("X", "Game Options"), ("B", "Back")],
+                &[
+                    ("A", if is_installed { "Play" } else { "Install" }),
+                    ("X", "Game Options"),
+                    ("B", "Back"),
+                ],
+                s,
+                opaque,
+            ))
+            .into_any_element()
+    }
+
+    fn render_detail_empty(
+        &self,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .justify_between()
+            .child(theme::ambient_backdrop_dynamic(None, 0.0, true, opaque))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .px(s.margin_x())
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(s.px(16.0))
+                    .child(components::empty_state_card(
+                        "gamepad",
+                        "Title Unavailable",
+                        "Return to Library or Store to pick another game or app.",
+                        s,
+                        opaque,
+                    ))
+                    .child(
+                        components::primary_pill_button("Back", None, true, false, s)
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(|v, _, _, cx| {
+                                    v.router.back(Instant::now());
+                                    v.focus.reset_to("home:hero");
+                                    cx.notify();
+                                }),
+                            ),
+                    ),
+            )
+            .child(components::bottom_telemetry_bar(
+                &self.telemetry,
+                &[("B", "Back")],
                 s,
                 opaque,
             ))

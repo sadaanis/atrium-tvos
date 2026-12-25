@@ -158,6 +158,7 @@ pub fn run_nested(control: Arc<Mutex<SharedControlState>>, opts: NestedOptions) 
                                 time: event.time_msec(),
                             },
                         );
+                        pointer.frame(state);
                     }
                 }
                 InputEvent::PointerButton { event } => {
@@ -180,6 +181,7 @@ pub fn run_nested(control: Arc<Mutex<SharedControlState>>, opts: NestedOptions) 
                                 time: event.time_msec(),
                             },
                         );
+                        pointer.frame(state);
                     }
                 }
                 InputEvent::Keyboard { event } => {
