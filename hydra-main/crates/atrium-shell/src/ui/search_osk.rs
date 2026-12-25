@@ -326,13 +326,7 @@ impl AtriumShellView {
                                                 gpui::MouseButton::Left,
                                                 cx.listener(move |v, _, _, cx| {
                                                     v.close_overlay(cx);
-                                                    v.detail_target = DetailTarget::Store(idx);
-                                                    v.router.navigate(
-                                                        ShellRoute::GameDetail(idx),
-                                                        Instant::now(),
-                                                    );
-                                                    v.focus.reset_to("detail:play");
-                                                    cx.notify();
+                                                    v.open_store_detail(idx, cx);
                                                 }),
                                             )
                                             .child(

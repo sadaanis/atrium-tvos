@@ -420,7 +420,7 @@ pub fn ambient_backdrop_crossfade(
             if fade_generation > 0 {
                 layer = layer.child(art.with_animation(
                     ("backdrop-fade", fade_generation),
-                    Animation::new(Duration::from_millis(320)).with_easing(ease_out_quint()),
+                    Animation::new(Duration::from_millis(300)).with_easing(ease_out_quint()),
                     move |el, delta| el.opacity(delta * target_opacity),
                 ));
             } else {

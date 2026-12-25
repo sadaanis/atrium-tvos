@@ -1,5 +1,6 @@
 //! Core Smithay compositor state shared between the nested (`winit`) and DRM/KMS backends.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use atrium_ipc::{CompositorPlane, Sharpness, SpatialScaler};
@@ -76,6 +77,8 @@ impl ClientData for AtriumClientState {
 pub struct AtriumCompositorState {
     pub display_handle: DisplayHandle,
     pub space: Space<Window>,
+    pub surface_ids: HashMap<WlSurface, u64>,
+    pub hidden_shell_windows: Vec<Window>,
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
     pub shm_state: ShmState,
@@ -104,6 +107,8 @@ impl AtriumCompositorState {
         Self {
             display_handle,
             space: Space::default(),
+            surface_ids: HashMap::new(),
+            hidden_shell_windows: Vec::new(),
             compositor_state,
             xdg_shell_state,
             shm_state,
@@ -173,6 +178,66 @@ impl AtriumCompositorState {
             }
         } else {
             set_data_device_focus(&self.display_handle, &self.seat, None);
+        }
+    }
+
+    /// Hides active `Shell` windows while a foreground `Content` client (game, Steam BPM,
+    /// Jellyfin/Delfin) is mapped, keeping the Shell Wayland client alive for `xdg_wm_base::ping`.
+    pub fn hide_shell_for_content(&mut self) {
+        let shell_windows: Vec<Window> = self
+            .space
+            .elements()
+            .filter(|win| {
+                let (app_id, title) = window_identity(win);
+                PlaneManager::classify_plane(&app_id, &title) == CompositorPlane::Shell
+            })
+            .cloned()
+            .collect();
+        if !shell_windows.is_empty() {
+            for win in shell_windows {
+                self.space.unmap_elem(&win);
+                if !self
+                    .hidden_shell_windows
+                    .iter()
+                    .any(|h| h.toplevel() == win.toplevel())
+                {
+                    self.hidden_shell_windows.push(win);
+                }
+            }
+            if let Ok(mut ctrl) = self.control.lock() {
+                ctrl.planes.set_plane_visible(CompositorPlane::Shell, false);
+            }
+        }
+    }
+
+    /// Restores any stashed `Shell` windows when no foreground `Content` window remains mapped.
+    pub fn restore_shell_if_no_content(&mut self) {
+        let has_content = self.space.elements().any(|win| {
+            let (app_id, title) = window_identity(win);
+            PlaneManager::classify_plane(&app_id, &title) == CompositorPlane::Content
+        });
+        if has_content {
+            return;
+        }
+        let target_size = self.output_size;
+        let restored = std::mem::take(&mut self.hidden_shell_windows);
+        if !restored.is_empty() {
+            for win in restored {
+                if let Some(toplevel) = win.toplevel() {
+                    toplevel.with_pending_state(|s| {
+                        s.size = Some(target_size.into());
+                        s.states.set(
+                            smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::Activated,
+                        );
+                    });
+                    toplevel.send_configure();
+                }
+                self.space.map_element(win.clone(), (0, 0), true);
+                self.space.raise_element(&win, true);
+            }
+            if let Ok(mut ctrl) = self.control.lock() {
+                ctrl.planes.set_plane_visible(CompositorPlane::Shell, true);
+            }
         }
     }
 
@@ -294,6 +359,30 @@ impl CompositorHandler for AtriumCompositorState {
                 .cloned();
             if let Some(window) = found {
                 window.on_commit();
+                let (app_id, title) = window_identity(&window);
+                if let Some(&id) = self.surface_ids.get(&root) {
+                    let plane_change = self
+                        .control
+                        .lock()
+                        .ok()
+                        .and_then(|mut ctrl| ctrl.planes.update_identity(id, &app_id, &title));
+                    if let Some((old_plane, new_plane)) = plane_change
+                        && old_plane != new_plane
+                    {
+                        tracing::info!(
+                            app_id = %app_id,
+                            title = %title,
+                            ?old_plane,
+                            ?new_plane,
+                            "reclassified surface on commit"
+                        );
+                        if new_plane == CompositorPlane::Content {
+                            self.hide_shell_for_content();
+                        } else if old_plane == CompositorPlane::Content {
+                            self.restore_shell_if_no_content();
+                        }
+                    }
+                }
                 let current_focus = self.seat.get_keyboard().and_then(|kb| kb.current_focus());
                 let desired = self
                     .focused_window()
@@ -313,6 +402,7 @@ impl XdgShellHandler for AtriumCompositorState {
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         let target_size = self.output_size;
+        let wl_surface = surface.wl_surface().clone();
         surface.with_pending_state(|state| {
             state.size = Some(target_size.into());
             state.states.set(
@@ -325,11 +415,18 @@ impl XdgShellHandler for AtriumCompositorState {
         surface.send_configure();
         let window = Window::new_wayland_window(surface);
         let (app_id, title) = window_identity(&window);
+        let mut plane = CompositorPlane::Content;
         if let Ok(mut ctrl) = self.control.lock() {
-            let (_, plane) = ctrl.planes.register(&app_id, &title, true, true);
+            let (id, assigned) = ctrl.planes.register(&app_id, &title, true, true);
+            self.surface_ids.insert(wl_surface, id);
+            plane = assigned;
             tracing::info!(app_id = %app_id, title = %title, ?plane, size = ?target_size, "mapped toplevel");
         }
-        self.space.map_element(window, (0, 0), false);
+        if plane == CompositorPlane::Content {
+            self.hide_shell_for_content();
+        }
+        self.space.map_element(window.clone(), (0, 0), true);
+        self.space.raise_element(&window, true);
         self.sync_focus(smithay::utils::SERIAL_COUNTER.next_serial());
     }
 
@@ -358,6 +455,12 @@ impl XdgShellHandler for AtriumCompositorState {
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
+        let wl_surface = surface.wl_surface().clone();
+        if let Some(id) = self.surface_ids.remove(&wl_surface)
+            && let Ok(mut ctrl) = self.control.lock()
+        {
+            ctrl.planes.unregister(id);
+        }
         let found = self
             .space
             .elements()
@@ -366,6 +469,9 @@ impl XdgShellHandler for AtriumCompositorState {
         if let Some(window) = found {
             self.space.unmap_elem(&window);
         }
+        self.hidden_shell_windows
+            .retain(|w| w.toplevel() != Some(&surface));
+        self.restore_shell_if_no_content();
         self.sync_focus(smithay::utils::SERIAL_COUNTER.next_serial());
     }
 }

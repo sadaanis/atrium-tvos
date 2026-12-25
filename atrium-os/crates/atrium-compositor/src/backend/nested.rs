@@ -32,8 +32,10 @@ use smithay::wayland::socket::ListeningSocketSource;
 
 use crate::ipc;
 use crate::pacing::auto_scale_for_output;
+use crate::planes::PlaneManager;
 use crate::state::{
     AtriumClientState, AtriumCompositorState, SharedControlState, surface_under_pointer_trapped,
+    window_identity,
 };
 
 /// Obsidian background color from `DESIGN_SYSTEM.md` (`#07080D`).
@@ -43,6 +45,13 @@ const OBSIDIAN_BG: Color32F = Color32F::new(0.027, 0.031, 0.051, 1.0);
 const XKB_F12: u32 = 96;
 /// Linux evdev keycode for `KEY_ESC` (1) -> xkb keysym offset +8 = 9.
 const XKB_ESC: u32 = 9;
+/// Linux evdev modifier & close shortcut keycodes (+8 xkb offset).
+const XKB_LCTRL: u32 = 37;
+const XKB_RCTRL: u32 = 105;
+const XKB_LALT: u32 = 64;
+const XKB_RALT: u32 = 108;
+const XKB_F4: u32 = 70;
+const XKB_Q: u32 = 24;
 
 pub struct NestedOptions {
     pub width: i32,
@@ -117,6 +126,8 @@ pub fn run_nested(control: Arc<Mutex<SharedControlState>>, opts: NestedOptions) 
 
     let pointer_activity = Arc::new(Mutex::new((Instant::now(), false)));
     let pointer_activity_evt = Arc::clone(&pointer_activity);
+    let mut alt_held = false;
+    let mut ctrl_held = false;
 
     handle
         .insert_source(winit_evt_loop, move |event, _, state| match event {
@@ -130,7 +141,11 @@ pub fn run_nested(control: Arc<Mutex<SharedControlState>>, opts: NestedOptions) 
                 };
                 output.change_current_state(Some(new_mode), None, None, None);
                 output.set_preferred(new_mode);
-                for win in state.space.elements() {
+                for win in state
+                    .space
+                    .elements()
+                    .chain(state.hidden_shell_windows.iter())
+                {
                     if let Some(toplevel) = win.toplevel() {
                         toplevel.with_pending_state(|s| {
                             s.size = Some((new_w, new_h).into());
@@ -196,10 +211,28 @@ pub fn run_nested(control: Arc<Mutex<SharedControlState>>, opts: NestedOptions) 
                 InputEvent::Keyboard { event } => {
                     let raw_code = event.key_code().raw();
                     let pressed = event.state() == KeyState::Pressed;
+                    match raw_code {
+                        XKB_LALT | XKB_RALT => alt_held = pressed,
+                        XKB_LCTRL | XKB_RCTRL => ctrl_held = pressed,
+                        _ => {}
+                    }
                     if pressed
                         && let Ok(mut pa) = pointer_activity_evt.lock()
                     {
                         pa.1 = true;
+                    }
+                    if pressed
+                        && ((alt_held && raw_code == XKB_F4) || (ctrl_held && raw_code == XKB_Q))
+                        && let Some(focused) = state.focused_window()
+                    {
+                        let (app_id, title) = window_identity(&focused);
+                        if PlaneManager::classify_plane(&app_id, &title) == CompositorPlane::Content
+                            && let Some(toplevel) = focused.toplevel()
+                        {
+                            tracing::info!(app_id = %app_id, title = %title, "closing foreground Content window via shortcut");
+                            toplevel.send_close();
+                            return;
+                        }
                     }
                     if pressed && raw_code == XKB_F12 {
                         let (routing, has_dedicated_overlay) = state
@@ -295,9 +328,9 @@ pub fn run_nested(control: Arc<Mutex<SharedControlState>>, opts: NestedOptions) 
         let _ = display.dispatch_clients(&mut state);
         state.sync_presentation();
 
-        // Auto-hide cursor after 2s inactivity or immediately on keyboard/gamepad input.
+        // Auto-hide cursor after 1.5s inactivity or immediately on keyboard/gamepad input.
         if let Ok(pa) = pointer_activity.lock() {
-            let want_visible = !pa.1 && pa.0.elapsed() < Duration::from_secs(2);
+            let want_visible = !pa.1 && pa.0.elapsed() < Duration::from_millis(1500);
             if want_visible != cursor_visible {
                 cursor_visible = want_visible;
                 backend.window().set_cursor_visible(want_visible);

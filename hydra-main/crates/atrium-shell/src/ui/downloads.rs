@@ -7,12 +7,69 @@
 
 use std::time::Instant;
 
+use atrium_shell::artwork;
 use atrium_shell::router::{OverlayMode, SettingsCategory, ShellRoute, StoreTab};
 use gpui::{Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div};
 
+use super::catalog::DownloadItem;
 use super::components::{self, GlassVariant};
 use super::theme::{self, Scale, WhenExt};
 use crate::AtriumShellView;
+
+fn render_download_thumb(
+    dl: &DownloadItem,
+    radius: gpui::Pixels,
+    icon_px: f32,
+    s: Scale,
+) -> gpui::AnyElement {
+    if dl.is_runtime {
+        return div()
+            .size_full()
+            .rounded(radius)
+            .bg(theme::surface_inset())
+            .border_1()
+            .border_color(theme::border_sheen())
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(theme::icon_svg("cpu", s.px(icon_px), true))
+            .into_any_element();
+    }
+    if dl.source == atrium_shell::library_scanner::SourceKind::Flathub {
+        return components::app_icon_tile(
+            dl.cover_key.as_deref(),
+            dl.source.icon_name(),
+            radius,
+            s,
+        )
+        .into_any_element();
+    }
+    if dl
+        .cover_key
+        .as_deref()
+        .and_then(artwork::get_cached)
+        .is_some()
+    {
+        return components::async_cover_image(
+            dl.cover_key.as_deref(),
+            dl.source.icon_name(),
+            radius,
+            s,
+        )
+        .into_any_element();
+    }
+    div()
+        .size_full()
+        .rounded(radius)
+        .bg(theme::surface_inset())
+        .border_1()
+        .border_color(theme::border_sheen())
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(theme::icon_svg(dl.source.icon_name(), s.px(icon_px), true))
+        .into_any_element()
+}
 
 impl AtriumShellView {
     pub(crate) fn render_downloads(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -151,23 +208,7 @@ impl AtriumShellView {
                                             .flex_none()
                                             .rounded(s.r_card())
                                             .overflow_hidden()
-                                            .child(if dl.source == atrium_shell::library_scanner::SourceKind::Flathub {
-                                                components::app_icon_tile(
-                                                    dl.cover_key.as_deref(),
-                                                    dl.source.icon_name(),
-                                                    s.r_card(),
-                                                    s,
-                                                )
-                                                .into_any_element()
-                                            } else {
-                                                components::async_cover_image(
-                                                    dl.cover_key.as_deref(),
-                                                    dl.source.icon_name(),
-                                                    s.r_card(),
-                                                    s,
-                                                )
-                                                .into_any_element()
-                                            }),
+                                            .child(render_download_thumb(&dl, s.r_card(), 36.0, s)),
                                     )
                                     .child(
                                         div()
@@ -335,14 +376,12 @@ impl AtriumShellView {
                                                                 .h(s.px(50.0))
                                                                 .rounded(s.r_tag())
                                                                 .overflow_hidden()
-                                                                .child(
-                                                                    components::async_cover_image(
-                                                                        q.cover_key.as_deref(),
-                                                                        q.source.icon_name(),
-                                                                        s.r_tag(),
-                                                                        s,
-                                                                    ),
-                                                                ),
+                                                                .child(render_download_thumb(
+                                                                    &q,
+                                                                    s.r_tag(),
+                                                                    24.0,
+                                                                    s,
+                                                                )),
                                                         )
                                                         .child(
                                                             div()

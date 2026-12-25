@@ -49,6 +49,7 @@ pub struct DownloadItem {
     pub speed_eta: String,
     pub active: bool,
     pub paused: bool,
+    pub is_runtime: bool,
 }
 
 /// Live TV EPG program entry for Screen 18b (populated from synced playlist or empty state).

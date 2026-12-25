@@ -68,6 +68,7 @@ pub struct InstalledItem {
     pub favorite: bool,
     pub eac_protected: bool,
     pub is_desktop_utility: bool,
+    pub steam_achievements: Option<(u32, u32)>,
 }
 
 impl InstalledItem {
@@ -218,7 +219,7 @@ pub(crate) fn parse_vdf_kv(raw: &str, key: &str) -> Option<String> {
     None
 }
 
-fn is_steam_runtime_or_tool(name: &str, appid: u32) -> bool {
+pub(crate) fn is_steam_runtime_or_tool(name: &str, appid: u32) -> bool {
     let lower = name.to_ascii_lowercase();
     appid == 228980
         || lower.contains("steamworks common redistributables")
@@ -226,6 +227,33 @@ fn is_steam_runtime_or_tool(name: &str, appid: u32) -> bool {
         || lower.starts_with("proton-")
         || lower.contains("steam linux runtime")
         || lower.contains("steamvr")
+        || lower.contains("shader")
+}
+
+/// Reads local Steam achievement stats only if verified counts can be parsed.
+/// NEVER fabricates placeholder denominators like `0 / 100`.
+#[must_use]
+pub fn read_local_steam_achievement_stats(appid: u32) -> Option<(u32, u32)> {
+    let home = std::env::var("HOME").ok()?;
+    let stats_dir = PathBuf::from(home).join(".local/share/Steam/appcache/stats");
+    let schema = stats_dir.join(format!("UserGameStatsSchema_{appid}.bin"));
+    if !schema.is_file() {
+        return None;
+    }
+    // Steam stores UserGameStats in Valve binary VDF. Until a full binary VDF parser decodes
+    // verified unlocked/total counts, return `None` rather than showing a fabricated ratio.
+    let _ = fs::metadata(&schema).ok()?;
+    None
+}
+
+/// Background sync helper for the Trophies modal `"Sync Steam"` button.
+#[must_use]
+pub fn sync_steam_achievements(appids: &[u32]) -> Vec<(u32, Option<(u32, u32)>)> {
+    appids
+        .iter()
+        .copied()
+        .map(|appid| (appid, read_local_steam_achievement_stats(appid)))
+        .collect()
 }
 
 pub(crate) fn steam_library_dirs(home: &Path) -> Vec<PathBuf> {
@@ -376,6 +404,7 @@ fn scan_steam_games(home: &Path) -> Vec<InstalledItem> {
                 favorite: false,
                 eac_protected: false,
                 is_desktop_utility: false,
+                steam_achievements: read_local_steam_achievement_stats(appid),
             });
         }
     }
@@ -421,6 +450,7 @@ fn scan_heroic_epic(home: &Path) -> Vec<InstalledItem> {
                 favorite: false,
                 eac_protected: false,
                 is_desktop_utility: false,
+                steam_achievements: None,
             });
         }
     }
@@ -472,6 +502,7 @@ fn scan_atrium_manifest(path: &Path) -> Vec<InstalledItem> {
                 favorite: false,
                 eac_protected: v["eac"].as_bool().unwrap_or(false),
                 is_desktop_utility: false,
+                steam_achievements: None,
             })
         })
         .collect()
@@ -558,6 +589,7 @@ fn scan_flatpaks(home: Option<&Path>) -> Vec<InstalledItem> {
             favorite: false,
             eac_protected: false,
             is_desktop_utility: is_utility,
+            steam_achievements: None,
         });
     }
     items

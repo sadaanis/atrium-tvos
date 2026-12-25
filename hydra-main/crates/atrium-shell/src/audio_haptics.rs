@@ -1,5 +1,11 @@
 //! Synthesized Liquid Glass UI audio cues & controller haptic impulses (`DESIGN_SYSTEM.md`).
 
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, SyncSender};
+use std::time::{Duration, Instant};
+
 /// Synthesized UI feedback sound cue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiCue {
@@ -60,6 +66,133 @@ impl UiCue {
     }
 }
 
+/// Encodes mono `f32` PCM samples into a standard 44-byte RIFF/WAVE PCM16 byte buffer.
+#[must_use]
+pub fn encode_wav_pcm16(samples: &[f32], sample_rate: u32) -> Vec<u8> {
+    let data_len = (samples.len() * 2) as u32;
+    let riff_size = 36u32.saturating_add(data_len);
+    let byte_rate = sample_rate.saturating_mul(2);
+    let mut out = Vec::with_capacity(44 + data_len as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&riff_size.to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes()); // PCM chunk size
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM format
+    out.extend_from_slice(&1u16.to_le_bytes()); // mono
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&byte_rate.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes()); // block align
+    out.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_len.to_le_bytes());
+    for &s in samples {
+        let clamped = (s.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16;
+        out.extend_from_slice(&clamped.to_le_bytes());
+    }
+    out
+}
+
+/// Non-blocking synthesized UI audio player backed by a single bounded worker thread.
+/// Uses `pw-play` (PipeWire) with `paplay` fallback, rate-limiting `FocusTick` to 45 ms.
+pub struct UiAudioPlayer {
+    tx: Option<SyncSender<UiCue>>,
+}
+
+impl Default for UiAudioPlayer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl UiAudioPlayer {
+    #[must_use]
+    pub fn new() -> Self {
+        let player_bin = if which_exists("pw-play") {
+            Some("pw-play")
+        } else if which_exists("paplay") {
+            Some("paplay")
+        } else {
+            None
+        };
+        let Some(bin) = player_bin else {
+            return Self { tx: None };
+        };
+
+        let base_dir = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp"))
+            .join("atrium-ui-cues");
+        if fs::create_dir_all(&base_dir).is_err() {
+            return Self { tx: None };
+        }
+
+        let tick_path = base_dir.join("tick.wav");
+        let confirm_path = base_dir.join("confirm.wav");
+        let back_path = base_dir.join("back.wav");
+        let _ = fs::write(
+            &tick_path,
+            encode_wav_pcm16(&UiCue::FocusTick.synthesize_pcm(48_000), 48_000),
+        );
+        let _ = fs::write(
+            &confirm_path,
+            encode_wav_pcm16(&UiCue::ConfirmChime.synthesize_pcm(48_000), 48_000),
+        );
+        let _ = fs::write(
+            &back_path,
+            encode_wav_pcm16(&UiCue::BackThud.synthesize_pcm(48_000), 48_000),
+        );
+
+        let (tx, rx) = mpsc::sync_channel::<UiCue>(4);
+        std::thread::spawn(move || {
+            let mut last_tick: Option<Instant> = None;
+            while let Ok(cue) = rx.recv() {
+                if cue == UiCue::FocusTick {
+                    if let Some(prev) = last_tick
+                        && prev.elapsed() < Duration::from_millis(45)
+                    {
+                        continue;
+                    }
+                    last_tick = Some(Instant::now());
+                }
+                let path = match cue {
+                    UiCue::FocusTick => &tick_path,
+                    UiCue::ConfirmChime => &confirm_path,
+                    UiCue::BackThud => &back_path,
+                };
+                let mut cmd = Command::new(bin);
+                if bin == "pw-play" {
+                    cmd.args(["--volume", "0.35"]).arg(path);
+                } else {
+                    cmd.arg(path);
+                }
+                if let Ok(mut child) = cmd
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                {
+                    let _ = child.wait();
+                }
+            }
+        });
+        Self { tx: Some(tx) }
+    }
+
+    pub fn play(&self, cue: UiCue) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.try_send(cue);
+        }
+    }
+}
+
+fn which_exists(bin: &str) -> bool {
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path_var).any(|dir| dir.join(bin).is_file())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -72,5 +205,14 @@ mod tests {
             let peak = samples.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
             assert!(peak > 0.01 && peak <= 0.2);
         }
+    }
+
+    #[test]
+    fn wav_encoder_writes_valid_pcm16_header() {
+        let samples = UiCue::FocusTick.synthesize_pcm(48_000);
+        let wav = encode_wav_pcm16(&samples, 48_000);
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[8..12], b"WAVE");
+        assert_eq!(wav.len(), 44 + samples.len() * 2);
     }
 }

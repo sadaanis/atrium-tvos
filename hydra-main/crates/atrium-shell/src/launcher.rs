@@ -11,10 +11,12 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader};
+use std::net::{SocketAddr, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::Sender;
+use std::time::Duration;
 
 use crate::library_scanner::{self, InstalledItem, SourceKind};
 use crate::store_api::StoreEntry;
@@ -28,6 +30,15 @@ pub struct ActiveSteamDownload {
     pub downloaded_bytes: u64,
     pub total_bytes: u64,
     pub progress: f32,
+    pub is_runtime: bool,
+}
+
+/// Outcome of attempting to launch Jellyfin / Delfin media client.
+#[derive(Debug, Clone)]
+pub enum MediaLaunchOutcome {
+    Launched(String),
+    NeedsMediaHubSetup,
+    NotInstalled(String),
 }
 
 /// Outcome of requesting an install from the Storefront.
@@ -182,6 +193,77 @@ pub fn launch_installed_item(item: &InstalledItem) -> Result<String, String> {
     }
 
     Err(format!("No launcher installed for {}", item.title))
+}
+
+/// Probes whether a local Jellyfin server is listening on `127.0.0.1:8096`.
+#[must_use]
+pub fn probe_local_jellyfin() -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], 8096));
+    TcpStream::connect_timeout(&addr, Duration::from_millis(250)).is_ok()
+}
+
+/// Seeds the local Atrium Jellyfin server (`http://127.0.0.1:8096`) into Delfin's Flatpak v2
+/// config so users land straight in their Media Hub instead of `"No Servers Available"`.
+/// Returns `Ok(true)` if the config was updated, `Ok(false)` if already seeded.
+pub fn seed_delfin_local_server() -> Result<bool, String> {
+    let home = std::env::var("HOME").map_err(|e| format!("HOME unset: {e}"))?;
+    let cfg_path = PathBuf::from(home).join(".var/app/cafe.avery.Delfin/config/delfin/config.toml");
+    let server_block = "[[servers]]\nid = \"atrium-local-jellyfin\"\nname = \"Atrium Media Hub\"\nurl = \"http://127.0.0.1:8096\"\naccounts = []\n";
+
+    if cfg_path.is_file() {
+        let existing =
+            fs::read_to_string(&cfg_path).map_err(|e| format!("read delfin config: {e}"))?;
+        if existing.contains("127.0.0.1:8096") || existing.contains("localhost:8096") {
+            return Ok(false);
+        }
+        let updated = if existing.contains("servers = []") {
+            existing.replacen("servers = []", server_block.trim_end(), 1)
+        } else {
+            format!("{}\n\n{server_block}", existing.trim_end())
+        };
+        fs::write(&cfg_path, updated).map_err(|e| format!("write delfin config: {e}"))?;
+        return Ok(true);
+    }
+
+    if let Some(parent) = cfg_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create delfin config dir: {e}"))?;
+    }
+    let initial = format!("version = 2\n\n{server_block}\n[window]\nmaximized = true\n");
+    fs::write(&cfg_path, initial).map_err(|e| format!("write delfin config: {e}"))?;
+    Ok(true)
+}
+
+/// Background-thread helper to probe local Jellyfin, auto-seed Delfin config when reachable,
+/// and launch the media client cleanly detached (`Stdio::null()`).
+pub fn launch_jellyfin_or_delfin(
+    aio_media_hub_enabled: bool,
+    force_launch: bool,
+) -> MediaLaunchOutcome {
+    let local_up = probe_local_jellyfin();
+    if local_up {
+        let _ = seed_delfin_local_server();
+    } else if !aio_media_hub_enabled && !force_launch {
+        return MediaLaunchOutcome::NeedsMediaHubSetup;
+    }
+
+    match try_spawn_verified(&[
+        ("jellyfinmediaplayer", &[], "Jellyfin Media Player"),
+        (
+            "flatpak",
+            &["run", "com.github.iwalton3.jellyfin-media-player"],
+            "Jellyfin Media Player",
+        ),
+        ("flatpak", &["run", "cafe.avery.Delfin"], "Delfin"),
+    ]) {
+        Ok(msg) => MediaLaunchOutcome::Launched(if local_up {
+            format!("{msg} (Atrium Media Hub)")
+        } else {
+            msg
+        }),
+        Err(_) => MediaLaunchOutcome::NotInstalled(
+            "Jellyfin is not installed — install from Store → Apps".to_string(),
+        ),
+    }
 }
 
 /// Launches a Home Quick App tile directly (`jellyfin`, `moonfin`, `steam`, `epic`).
@@ -462,6 +544,7 @@ pub fn scan_active_steam_downloads() -> Vec<ActiveSteamDownload> {
                 let title = library_scanner::parse_vdf_kv(&raw, "name")
                     .unwrap_or_else(|| format!("Steam App {appid}"));
                 let progress = (done as f64 / total as f64).clamp(0.0, 1.0) as f32;
+                let is_runtime = library_scanner::is_steam_runtime_or_tool(&title, appid);
                 active.push(ActiveSteamDownload {
                     id: format!("steam:{appid}"),
                     title,
@@ -469,6 +552,7 @@ pub fn scan_active_steam_downloads() -> Vec<ActiveSteamDownload> {
                     downloaded_bytes: done,
                     total_bytes: total,
                     progress,
+                    is_runtime,
                 });
             }
         }
@@ -485,24 +569,38 @@ fn extract_percent(line: &str) -> Option<f32> {
     Some((num / 100.0).clamp(0.0, 1.0))
 }
 
-/// Applies real PipeWire / PulseAudio sink volume (`wpctl` or `pactl`).
+/// Applies real PipeWire / PulseAudio sink volume (`wpctl` or `pactl`) off the UI thread.
 pub fn set_system_volume(volume_pct: u8) {
     let pct = volume_pct.min(100);
-    let frac = format!("{:.2}", f32::from(pct) / 100.0);
-    if Command::new("wpctl")
-        .args(["set-volume", "@DEFAULT_AUDIO_SINK@", &frac])
-        .status()
-        .is_err()
-    {
-        let _ = Command::new("pactl")
-            .args(["set-sink-volume", "@DEFAULT_SINK@", &format!("{pct}%")])
-            .status();
-    }
+    std::thread::spawn(move || {
+        let frac = format!("{:.2}", f32::from(pct) / 100.0);
+        if Command::new("wpctl")
+            .args(["set-volume", "@DEFAULT_AUDIO_SINK@", &frac])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_err()
+        {
+            let _ = Command::new("pactl")
+                .args(["set-sink-volume", "@DEFAULT_SINK@", &format!("{pct}%")])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    });
 }
 
-/// Switches the real default audio sink via `pactl set-default-sink`.
+/// Switches the real default audio sink via `pactl set-default-sink` off the UI thread.
 pub fn set_default_audio_sink(sink_name: &str) {
-    let _ = Command::new("pactl")
-        .args(["set-default-sink", sink_name])
-        .status();
+    let name = sink_name.to_string();
+    std::thread::spawn(move || {
+        let _ = Command::new("pactl")
+            .args(["set-default-sink", &name])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    });
 }

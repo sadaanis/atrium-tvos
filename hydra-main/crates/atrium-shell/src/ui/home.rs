@@ -537,9 +537,13 @@ impl AtriumShellView {
                             )),
                     ),
             )
-            // Real Trophies & Achievements modal (never a no-op!)
+            // Real Trophies & Achievements modal (never a no-op or fake 0/100!)
             .when(self.trophies_modal_open, |d| {
                 d.child(self.render_trophies_modal(s, opaque, cx))
+            })
+            // Zero-config Media Hub prompt when local Jellyfin isn't enabled yet
+            .when(self.media_hub_prompt_open, |d| {
+                d.child(self.render_media_hub_prompt_modal(s, opaque, cx))
             })
             // Bottom telemetry bar (`56px` at 1080p)
             .child(components::bottom_telemetry_bar(
@@ -573,7 +577,7 @@ impl AtriumShellView {
             .p(s.margin_x())
             .child(
                 components::glass_surface(GlassVariant::Panel, s, opaque)
-                    .w(s.px(740.0))
+                    .w(s.px(820.0))
                     .p(s.px(32.0))
                     .flex()
                     .flex_col()
@@ -584,6 +588,7 @@ impl AtriumShellView {
                             .flex_row()
                             .items_center()
                             .justify_between()
+                            .gap(s.px(16.0))
                             .child(
                                 div()
                                     .flex()
@@ -594,14 +599,42 @@ impl AtriumShellView {
                                     .child(s.title_page(div()).child("TROPHIES & ACHIEVEMENTS")),
                             )
                             .child(
-                                components::glass_pill_button("Close", None, true, s, opaque)
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        gpui::MouseButton::Left,
-                                        cx.listener(|v, _, _, cx| {
-                                            v.trophies_modal_open = false;
-                                            cx.notify();
-                                        }),
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(s.px(10.0))
+                                    .child(
+                                        components::glass_pill_button(
+                                            "Sync Steam",
+                                            Some("refresh"),
+                                            false,
+                                            s,
+                                            opaque,
+                                        )
+                                        .cursor_pointer()
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Left,
+                                            cx.listener(|v, _, _, cx| {
+                                                v.trigger_sync_steam_achievements(cx);
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        components::glass_pill_button(
+                                            "Close", None, true, s, opaque,
+                                        )
+                                        .cursor_pointer()
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Left,
+                                            cx.listener(|v, _, _, cx| {
+                                                v.trophies_modal_open = false;
+                                                v.play_cue(
+                                                    atrium_shell::audio_haptics::UiCue::BackThud,
+                                                );
+                                                cx.notify();
+                                            }),
+                                        ),
                                     ),
                             ),
                     )
@@ -620,32 +653,155 @@ impl AtriumShellView {
                             .flex_col()
                             .gap(s.px(12.0))
                             .children(games.into_iter().take(6).map(|g| {
+                                let (status_text, progress) = match g.steam_achievements {
+                                    Some((unlocked, total)) if total > 0 => (
+                                        format!("{unlocked} / {total}"),
+                                        (unlocked as f32 / total as f32).clamp(0.0, 1.0),
+                                    ),
+                                    _ => (
+                                        "Not synced yet — Press Sync Steam".to_string(),
+                                        0.0_f32,
+                                    ),
+                                };
                                 components::glass_surface(GlassVariant::Card, s, opaque)
                                     .w_full()
-                                    .px(s.px(20.0))
+                                    .px(s.px(22.0))
                                     .py(s.px(16.0))
                                     .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_between()
+                                    .flex_col()
+                                    .gap(s.px(10.0))
                                     .child(
                                         div()
                                             .flex()
-                                            .flex_col()
-                                            .gap(s.px(3.0))
-                                            .child(s.title_card(div()).child(g.title))
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(s.px(16.0))
                                             .child(
-                                                s.caption_meta(div()).child(format!(
-                                                    "{}  •  {}",
-                                                    g.source.label(),
-                                                    g.size_label
-                                                )),
+                                                div()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap(s.px(2.0))
+                                                    .child(s.title_card(div()).child(g.title))
+                                                    .child(s.caption_meta(div()).child(format!(
+                                                        "{}  •  {}",
+                                                        g.source.label(),
+                                                        g.size_label
+                                                    ))),
+                                            )
+                                            .child(
+                                                s.caption_meta(div())
+                                                    .font_features(theme::tabular_nums())
+                                                    .text_color(theme::text_primary())
+                                                    .child(status_text),
                                             ),
                                     )
-                                    .child(components::badge_pill("Sync Ready", true, s))
+                                    .child(components::monochrome_progress_bar(progress, 5.0, s))
                             }))
                             .into_any_element()
                     }),
+            )
+    }
+
+    fn render_media_hub_prompt_modal(
+        &self,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .absolute()
+            .inset_0()
+            .bg(theme::scrim_deep())
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(s.margin_x())
+            .child(
+                components::glass_surface(GlassVariant::Panel, s, opaque)
+                    .w(s.px(660.0))
+                    .p(s.px(32.0))
+                    .flex()
+                    .flex_col()
+                    .gap(s.px(18.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(s.px(12.0))
+                            .child(theme::icon_svg("jellyfin", s.px(28.0), true))
+                            .child(s.title_page(div()).child("Media Hub Not Running")),
+                    )
+                    .child(s.body(div()).child(
+                        "Local Jellyfin (127.0.0.1:8096) is not active yet. Enable Media Hub in Settings to auto-seed your server, or launch Delfin anyway to add a remote server.",
+                    ))
+                    .child(
+                        div()
+                            .pt(s.px(8.0))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(s.px(12.0))
+                            .child(
+                                components::primary_pill_button(
+                                    "Enable in Settings",
+                                    Some("settings"),
+                                    true,
+                                    false,
+                                    s,
+                                )
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(|v, _, _, cx| {
+                                        v.media_hub_prompt_open = false;
+                                        v.router.navigate(
+                                            ShellRoute::Settings(
+                                                atrium_shell::router::SettingsCategory::MediaHub,
+                                            ),
+                                            Instant::now(),
+                                        );
+                                        v.focus.reset_to("settings:cat:4");
+                                        v.play_cue(
+                                            atrium_shell::audio_haptics::UiCue::ConfirmChime,
+                                        );
+                                        cx.notify();
+                                    }),
+                                ),
+                            )
+                            .child(
+                                components::glass_pill_button(
+                                    "Launch Delfin Anyway",
+                                    None,
+                                    false,
+                                    s,
+                                    opaque,
+                                )
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(|v, _, _, cx| {
+                                        v.media_hub_prompt_open = false;
+                                        v.launch_delfin_force(cx);
+                                    }),
+                                ),
+                            )
+                            .child(
+                                components::glass_pill_button(
+                                    "Dismiss", None, false, s, opaque,
+                                )
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(|v, _, _, cx| {
+                                        v.media_hub_prompt_open = false;
+                                        v.play_cue(atrium_shell::audio_haptics::UiCue::BackThud);
+                                        cx.notify();
+                                    }),
+                                ),
+                            ),
+                    ),
             )
     }
 

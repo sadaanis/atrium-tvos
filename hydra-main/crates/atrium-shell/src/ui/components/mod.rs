@@ -98,7 +98,7 @@ pub fn glass_surface(variant: GlassVariant, s: Scale, opaque_fallback: bool) -> 
     }
 }
 
-/// Applies tactile `140ms` ease-out lift + crisp `2px` white focus border on the active element.
+/// Applies tactile `130ms` ease-out lift + crisp `2px` white focus border on the active element.
 #[must_use]
 pub fn apply_focus_motion(
     el: Div,
@@ -115,7 +115,7 @@ pub fn apply_focus_motion(
         lifted
             .with_animation(
                 ("focus-lift", focus_gen),
-                Animation::new(Duration::from_millis(140)).with_easing(ease_out_quint()),
+                Animation::new(Duration::from_millis(130)).with_easing(ease_out_quint()),
                 move |d, delta| d.mb(px(s.val(6.0) * delta)),
             )
             .into_any_element()

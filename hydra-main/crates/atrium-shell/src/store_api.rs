@@ -20,6 +20,9 @@ pub struct StoreEntry {
     pub description: String,
     pub cover_url: Option<String>,
     pub cover_key: Option<String>,
+    pub hero_url: Option<String>,
+    pub banner_url: Option<String>,
+    pub hero_key: Option<String>,
     pub steam_appid: Option<u32>,
     pub flatpak_id: Option<String>,
     pub epic_slug: Option<String>,
@@ -93,19 +96,104 @@ pub async fn prefetch_store_artwork(
             .filter(|e| !e.is_app_icon && !e.is_featured_pick),
     );
     for entry in ordered.into_iter().take(80) {
-        if let Some(url) = entry.cover_url.clone() {
+        let mut urls = Vec::new();
+        if let Some(u) = &entry.cover_url {
+            urls.push(u.clone());
+        }
+        if !entry.is_app_icon {
+            if let Some(u) = &entry.banner_url
+                && !urls.contains(u)
+            {
+                urls.push(u.clone());
+            }
+            if let Some(u) = &entry.hero_url
+                && !urls.contains(u)
+            {
+                urls.push(u.clone());
+            }
+        }
+        if !urls.is_empty() {
             let client = client.clone();
             let entry_id = entry.id.clone();
             let key = format!("store:{entry_id}");
             let cb = std::sync::Arc::clone(&on_loaded);
             join_set.spawn(async move {
-                if let Some(k) = artwork::fetch_remote_image(&client, &key, &url).await {
-                    cb(entry_id, k);
+                for url in urls {
+                    if let Some(k) = artwork::fetch_remote_image(&client, &key, &url).await {
+                        cb(entry_id, k);
+                        break;
+                    }
                 }
             });
         }
     }
     while join_set.join_next().await.is_some() {}
+}
+
+/// Fetches wide hero/banner art for `GameDetailView` with a deterministic fallback chain
+/// (`hero_url` -> Steam CDN `library_hero.jpg` -> `banner_url` -> Steam CDN `header.jpg`).
+pub async fn ensure_store_detail_art(entry: &StoreEntry) -> (Option<String>, Option<String>) {
+    let Ok(client) = reqwest::Client::builder()
+        .user_agent("AtriumTVOS/1.0")
+        .timeout(std::time::Duration::from_secs(7))
+        .build()
+    else {
+        return (None, None);
+    };
+
+    let mut hero_candidates: Vec<String> = Vec::new();
+    if let Some(u) = &entry.hero_url {
+        hero_candidates.push(u.clone());
+    }
+    if let Some(appid) = entry.steam_appid {
+        hero_candidates.push(format!(
+            "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}/library_hero.jpg"
+        ));
+    }
+    if let Some(u) = &entry.banner_url
+        && !hero_candidates.contains(u)
+    {
+        hero_candidates.push(u.clone());
+    }
+    if let Some(appid) = entry.steam_appid {
+        let header = format!(
+            "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}/header.jpg"
+        );
+        if !hero_candidates.contains(&header) {
+            hero_candidates.push(header);
+        }
+    }
+
+    let hero_key = format!("store:hero:{}", entry.id);
+    let mut resolved_hero = None;
+    for url in hero_candidates {
+        if let Some(k) = artwork::fetch_remote_image(&client, &hero_key, &url).await {
+            resolved_hero = Some(k);
+            break;
+        }
+    }
+
+    let mut resolved_cover = None;
+    if entry.cover_key.is_none() {
+        let cover_key = format!("store:{}", entry.id);
+        let mut cover_candidates: Vec<String> = Vec::new();
+        if let Some(u) = &entry.cover_url {
+            cover_candidates.push(u.clone());
+        }
+        if let Some(u) = &entry.banner_url
+            && !cover_candidates.contains(u)
+        {
+            cover_candidates.push(u.clone());
+        }
+        for url in cover_candidates {
+            if let Some(k) = artwork::fetch_remote_image(&client, &cover_key, &url).await {
+                resolved_cover = Some(k);
+                break;
+            }
+        }
+    }
+
+    (resolved_hero, resolved_cover)
 }
 
 async fn fetch_hydra_hot(client: &reqwest::Client) -> Vec<StoreEntry> {
@@ -147,10 +235,12 @@ async fn fetch_hydra_hot(client: &reqwest::Client) -> Vec<StoreEntry> {
             })
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "Trending".to_string());
-        let cover_url = item["libraryHeroImageUrl"]
+        let hero_url = item["libraryHeroImageUrl"].as_str().map(ToString::to_string);
+        let banner_url = item["coverImageUrl"].as_str().map(ToString::to_string);
+        let cover_url = item["libraryImageUrl"]
             .as_str()
             .or_else(|| item["coverImageUrl"].as_str())
-            .or_else(|| item["libraryImageUrl"].as_str())
+            .or_else(|| item["libraryHeroImageUrl"].as_str())
             .map(ToString::to_string);
         out.push(StoreEntry {
             id: format!("hydra:{shop}:{object_id}"),
@@ -161,6 +251,9 @@ async fn fetch_hydra_hot(client: &reqwest::Client) -> Vec<StoreEntry> {
             description: format!("Trending game from the Hydra catalog ({title})."),
             cover_url,
             cover_key: None,
+            hero_url,
+            banner_url,
+            hero_key: None,
             steam_appid,
             flatpak_id: None,
             epic_slug: None,
@@ -217,15 +310,21 @@ async fn fetch_steam_featured(client: &reqwest::Client) -> Vec<StoreEntry> {
                 } else {
                     format!("${:.2}", final_price as f64 / 100.0)
                 };
-                let cover_url = item["large_capsule_image"]
+                let banner_url = item["header_image"]
                     .as_str()
-                    .or_else(|| item["header_image"].as_str())
                     .map(ToString::to_string)
                     .or_else(|| {
                         Some(format!(
                             "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}/header.jpg"
                         ))
                     });
+                let hero_url = Some(format!(
+                    "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}/library_hero.jpg"
+                ));
+                let cover_url = item["large_capsule_image"]
+                    .as_str()
+                    .map(ToString::to_string)
+                    .or_else(|| banner_url.clone());
                 out.push(StoreEntry {
                     id: format!("steam:{appid}"),
                     title: title.to_string(),
@@ -235,6 +334,9 @@ async fn fetch_steam_featured(client: &reqwest::Client) -> Vec<StoreEntry> {
                     description: format!("Steam catalog title (App ID {appid})."),
                     cover_url,
                     cover_key: None,
+                    hero_url,
+                    banner_url,
+                    hero_key: None,
                     steam_appid: Some(appid),
                     flatpak_id: None,
                     epic_slug: None,
@@ -272,10 +374,21 @@ async fn fetch_steam_featured(client: &reqwest::Client) -> Vec<StoreEntry> {
             } else {
                 format!("${:.2}", final_price as f64 / 100.0)
             };
+            let banner_url = item["header_image"]
+                .as_str()
+                .map(ToString::to_string)
+                .or_else(|| {
+                    Some(format!(
+                        "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}/header.jpg"
+                    ))
+                });
+            let hero_url = Some(format!(
+                "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}/library_hero.jpg"
+            ));
             let cover_url = item["large_capsule_image"]
                 .as_str()
-                .or_else(|| item["header_image"].as_str())
-                .map(ToString::to_string);
+                .map(ToString::to_string)
+                .or_else(|| banner_url.clone());
             out.push(StoreEntry {
                 id: format!("steam:{appid}"),
                 title: title.to_string(),
@@ -285,6 +398,9 @@ async fn fetch_steam_featured(client: &reqwest::Client) -> Vec<StoreEntry> {
                 description: format!("Featured on Steam (App ID {appid})."),
                 cover_url,
                 cover_key: None,
+                hero_url,
+                banner_url,
+                hero_key: None,
                 steam_appid: Some(appid),
                 flatpak_id: None,
                 epic_slug: None,
@@ -326,6 +442,7 @@ async fn fetch_epic_catalog(client: &reqwest::Client) -> Vec<StoreEntry> {
                         continue;
                     }
                     let cover_url = slide["image"]["src"].as_str().map(ToString::to_string);
+                    let hero_url = cover_url.clone();
                     let slug = slide["link"]["src"].as_str().map(|s| {
                         s.trim_start_matches("/p/")
                             .trim_matches('/')
@@ -345,6 +462,9 @@ async fn fetch_epic_catalog(client: &reqwest::Client) -> Vec<StoreEntry> {
                         description: desc,
                         cover_url,
                         cover_key: None,
+                        hero_url,
+                        banner_url: None,
+                        hero_key: None,
                         steam_appid: None,
                         flatpak_id: None,
                         epic_slug: slug,
@@ -382,18 +502,25 @@ async fn fetch_epic_catalog(client: &reqwest::Client) -> Vec<StoreEntry> {
                     } else {
                         format!("${:.2}", discount_price as f64 / 100.0)
                     };
-                    let cover_url = of["keyImages"].as_array().and_then(|imgs| {
+                    let hero_url = of["keyImages"].as_array().and_then(|imgs| {
+                        imgs.iter()
+                            .find(|i| matches!(i["type"].as_str(), Some("OfferImageWide")))
+                            .and_then(|i| i["url"].as_str())
+                            .map(ToString::to_string)
+                    });
+                    let banner_url = of["keyImages"].as_array().and_then(|imgs| {
                         imgs.iter()
                             .find(|i| {
                                 matches!(
                                     i["type"].as_str(),
-                                    Some("OfferImageWide" | "DieselStoreFrontWide" | "Thumbnail")
+                                    Some("DieselStoreFrontWide" | "Thumbnail")
                                 )
                             })
                             .or_else(|| imgs.first())
                             .and_then(|i| i["url"].as_str())
                             .map(ToString::to_string)
                     });
+                    let cover_url = hero_url.clone().or_else(|| banner_url.clone());
                     let slug = of["productSlug"]
                         .as_str()
                         .or_else(|| of["urlSlug"].as_str())
@@ -408,6 +535,9 @@ async fn fetch_epic_catalog(client: &reqwest::Client) -> Vec<StoreEntry> {
                         description: format!("Epic Games Store title ({title})."),
                         cover_url,
                         cover_key: None,
+                        hero_url,
+                        banner_url,
+                        hero_key: None,
                         steam_appid: None,
                         flatpak_id: None,
                         epic_slug: slug,
@@ -459,18 +589,25 @@ async fn fetch_epic_catalog(client: &reqwest::Client) -> Vec<StoreEntry> {
                         format!("${:.2}", discount_price as f64 / 100.0)
                     }
                 });
-            let cover_url = el["keyImages"].as_array().and_then(|imgs| {
+            let hero_url = el["keyImages"].as_array().and_then(|imgs| {
+                imgs.iter()
+                    .find(|i| matches!(i["type"].as_str(), Some("OfferImageWide")))
+                    .and_then(|i| i["url"].as_str())
+                    .map(ToString::to_string)
+            });
+            let banner_url = el["keyImages"].as_array().and_then(|imgs| {
                 imgs.iter()
                     .find(|i| {
                         matches!(
                             i["type"].as_str(),
-                            Some("OfferImageWide" | "DieselStoreFrontWide" | "Thumbnail")
+                            Some("DieselStoreFrontWide" | "Thumbnail")
                         )
                     })
                     .or_else(|| imgs.first())
                     .and_then(|i| i["url"].as_str())
                     .map(ToString::to_string)
             });
+            let cover_url = hero_url.clone().or_else(|| banner_url.clone());
             let id_part = slug.as_deref().unwrap_or(title);
             out.push(StoreEntry {
                 id: format!("epic:{id_part}"),
@@ -485,6 +622,9 @@ async fn fetch_epic_catalog(client: &reqwest::Client) -> Vec<StoreEntry> {
                 description: desc,
                 cover_url,
                 cover_key: None,
+                hero_url,
+                banner_url,
+                hero_key: None,
                 steam_appid: None,
                 flatpak_id: None,
                 epic_slug: slug,
@@ -535,6 +675,9 @@ async fn fetch_flathub_apps(client: &reqwest::Client) -> Vec<StoreEntry> {
                 description: desc,
                 cover_url,
                 cover_key: None,
+                hero_url: None,
+                banner_url: None,
+                hero_key: None,
                 steam_appid: None,
                 flatpak_id: Some(id),
                 epic_slug: None,
@@ -588,6 +731,9 @@ async fn fetch_flathub_apps(client: &reqwest::Client) -> Vec<StoreEntry> {
                 description: desc,
                 cover_url,
                 cover_key: None,
+                hero_url: None,
+                banner_url: None,
+                hero_key: None,
                 steam_appid: None,
                 flatpak_id: Some(id.to_string()),
                 epic_slug: None,

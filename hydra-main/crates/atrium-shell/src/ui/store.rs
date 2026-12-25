@@ -12,14 +12,14 @@ use atrium_shell::artwork;
 use atrium_shell::router::{LibraryFilter, OverlayMode, SettingsCategory, ShellRoute, StoreTab};
 use atrium_shell::store_api::StoreEntry;
 use gpui::{
-    Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div,
-    linear_color_stop, linear_gradient,
+    Context, FontWeight, ImageSource, InteractiveElement, IntoElement, ObjectFit, ParentElement,
+    Styled, StyledImage, div, img, linear_color_stop, linear_gradient, rgb, rgba,
 };
 
 use super::catalog::SourceKind;
 use super::components::{self, GlassVariant};
 use super::theme::{self, Scale};
-use crate::{AtriumShellView, DetailTarget};
+use crate::AtriumShellView;
 
 fn matches_store_tab(entry: &StoreEntry, tab: StoreTab) -> bool {
     match tab {
@@ -237,13 +237,68 @@ impl AtriumShellView {
                 let right_cards: Vec<(usize, StoreEntry)> =
                     filtered.iter().skip(1).take(4).cloned().collect();
                 let spot_media = if spot_item.is_app_icon {
-                    components::app_icon_tile(
-                        spot_item.cover_key.as_deref(),
-                        spot_item.source.icon_name(),
-                        s.r_panel(),
-                        s,
-                    )
-                    .into_any_element()
+                    let tint = spot_item
+                        .cover_key
+                        .as_deref()
+                        .map(artwork::get_tint_rgb)
+                        .unwrap_or(0x19212c);
+                    let tint_rgba = (tint << 8) | 0xff;
+                    let emblem_content = match spot_item
+                        .cover_key
+                        .as_deref()
+                        .and_then(artwork::get_cached)
+                    {
+                        Some(image) => img(ImageSource::Image(image))
+                            .size(s.px(112.0))
+                            .rounded(s.px(20.0))
+                            .object_fit(ObjectFit::Contain)
+                            .into_any_element(),
+                        None => theme::icon_svg(spot_item.source.icon_name(), s.px(64.0), true)
+                            .into_any_element(),
+                    };
+                    div()
+                        .relative()
+                        .size_full()
+                        .rounded(s.r_panel())
+                        .overflow_hidden()
+                        .bg(linear_gradient(
+                            155.0,
+                            linear_color_stop(rgba(tint_rgba), 0.0),
+                            linear_color_stop(rgb(theme::BG_BASE), 1.0),
+                        ))
+                        .child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .right_0()
+                                .h(gpui::relative(0.45))
+                                .bg(theme::specular_top_gradient()),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .top(gpui::relative(0.14))
+                                .left_0()
+                                .right_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    div()
+                                        .size(s.px(144.0))
+                                        .rounded(s.px(28.0))
+                                        .bg(theme::surface_elevated(opaque))
+                                        .border_1()
+                                        .border_color(theme::border_sheen())
+                                        .shadow(theme::card_shadow())
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(emblem_content),
+                                ),
+                        )
+                        .into_any_element()
                 } else {
                     components::async_cover_image(
                         spot_item.cover_key.as_deref(),
@@ -258,6 +313,17 @@ impl AtriumShellView {
                 let spot_meta =
                     components::dedup_badges(&[&spot_item.genre_meta, spot_item.source.label()])
                         .join("  •  ");
+                let spot_desc = if spot_item.is_app_icon && !spot_item.description.trim().is_empty()
+                {
+                    let trimmed: String = spot_item.description.trim().chars().take(120).collect();
+                    Some(if spot_item.description.trim().chars().count() > 120 {
+                        format!("{trimmed}…")
+                    } else {
+                        trimmed
+                    })
+                } else {
+                    None
+                };
 
                 div()
                     .relative()
@@ -284,11 +350,7 @@ impl AtriumShellView {
                             .on_mouse_down(
                                 gpui::MouseButton::Left,
                                 cx.listener(move |v, _, _, cx| {
-                                    v.detail_target = DetailTarget::Store(spot_idx);
-                                    v.router
-                                        .navigate(ShellRoute::GameDetail(spot_idx), Instant::now());
-                                    v.focus.reset_to("detail:play");
-                                    cx.notify();
+                                    v.open_store_detail(spot_idx, cx);
                                 }),
                             )
                             .child(spot_media)
@@ -317,6 +379,13 @@ impl AtriumShellView {
                                         s.display_hero(div())
                                             .child(spot_item.title.to_uppercase()),
                                     )
+                                    .children(spot_desc.map(|desc| {
+                                        s.body(div())
+                                            .max_w_full()
+                                            .max_h(s.px(48.0))
+                                            .overflow_hidden()
+                                            .child(desc)
+                                    }))
                                     .child(
                                         components::primary_pill_button(
                                             "INSTALL",
@@ -461,11 +530,7 @@ impl AtriumShellView {
                         .on_mouse_down(
                             gpui::MouseButton::Left,
                             cx.listener(move |v, _, _, cx| {
-                                v.detail_target = DetailTarget::Store(orig_idx);
-                                v.router
-                                    .navigate(ShellRoute::GameDetail(orig_idx), Instant::now());
-                                v.focus.reset_to("detail:play");
-                                cx.notify();
+                                v.open_store_detail(orig_idx, cx);
                             }),
                         )
                         .child(

@@ -800,6 +800,22 @@ impl AtriumShellView {
                     cx.notify();
                 },
             ))
+            .child(self.setting_toggle_row(
+                "volume",
+                "UI Sound Effects",
+                Some("Subtle tactile focus, confirm, and back cues"),
+                self.ui_sounds_enabled,
+                s,
+                opaque,
+                cx,
+                |v, cx| {
+                    v.ui_sounds_enabled = !v.ui_sounds_enabled;
+                    if v.ui_sounds_enabled {
+                        v.play_cue(atrium_shell::audio_haptics::UiCue::FocusTick);
+                    }
+                    cx.notify();
+                },
+            ))
             .child(self.setting_value_row(
                 "headphones",
                 "Active Audio Output",

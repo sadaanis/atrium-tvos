@@ -23,7 +23,7 @@ impl AtriumShellView {
         let s = Scale::from_viewport_height(self.viewport_h);
         let opaque = self.opaque_glass;
 
-        let (title, source, runtime, size_or_playtime, synopsis, cover_key, is_installed, is_app_card, eac, target_clone) =
+        let (title, source, runtime, size_or_playtime, synopsis, hero_key, cover_key, is_installed, is_app_card, eac, target_clone) =
             match self.detail_target {
                 DetailTarget::Installed(idx) => {
                     if let Some(it) = self.library_items.get(idx) {
@@ -33,7 +33,8 @@ impl AtriumShellView {
                             it.runtime.clone(),
                             format!("{}  •  {}", it.playtime_label, it.size_label),
                             it.synopsis.clone(),
-                            it.hero_key.clone().or_else(|| it.cover_key.clone()),
+                            it.hero_key.clone(),
+                            it.cover_key.clone(),
                             true,
                             it.is_app_card(),
                             it.eac_protected,
@@ -51,6 +52,7 @@ impl AtriumShellView {
                             st.genre_meta.clone(),
                             st.price_label.clone(),
                             st.description.clone(),
+                            st.hero_key.clone(),
                             st.cover_key.clone(),
                             false,
                             st.is_app_icon,
@@ -63,9 +65,23 @@ impl AtriumShellView {
                 }
             };
 
-        let backdrop_img = cover_key.as_deref().and_then(|k| {
-            artwork::get_blurred_backdrop(k).or_else(|| artwork::get_cached(k))
-        });
+        // Deterministic 3-tier backdrop chain:
+        // 1) Wide hero image (crisp, light scrim)
+        // 2) Vertical/fallback cover scaled to fill with heavy ~28px Gaussian blur + dark scrim
+        // 3) Calm slate atmospheric gradient (never a blank black void)
+        let (backdrop_img, backdrop_blur, deep_scrim) = if let Some(hk) = hero_key.as_deref()
+            && let Some(img) = artwork::get_cached(hk)
+        {
+            (Some(img), 0.0, false)
+        } else if let Some(ck) = cover_key.as_deref()
+            && let Some(img) =
+                artwork::get_blurred_backdrop(ck).or_else(|| artwork::get_cached(ck))
+        {
+            (Some(img), 18.0, true)
+        } else {
+            (None, 0.0, true)
+        };
+        let preview_key = cover_key.clone().or_else(|| hero_key.clone());
         let badges = components::dedup_badges(&[
             source.label(),
             &runtime,
@@ -94,8 +110,8 @@ impl AtriumShellView {
             .overflow_hidden()
             .child(theme::ambient_backdrop_dynamic(
                 backdrop_img,
-                8.0,
-                false,
+                backdrop_blur,
+                deep_scrim,
                 opaque,
             ))
             // Top bar
@@ -336,7 +352,7 @@ impl AtriumShellView {
                                     .overflow_hidden()
                                     .child(if is_app_card {
                                         components::app_icon_tile(
-                                            cover_key.as_deref(),
+                                            preview_key.as_deref(),
                                             source.icon_name(),
                                             s.r_card(),
                                             s,
@@ -344,7 +360,7 @@ impl AtriumShellView {
                                         .into_any_element()
                                     } else {
                                         components::async_cover_image(
-                                            cover_key.as_deref(),
+                                            preview_key.as_deref(),
                                             source.icon_name(),
                                             s.r_card(),
                                             s,

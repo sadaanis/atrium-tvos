@@ -123,6 +123,42 @@ impl PlaneManager {
         (id, plane)
     }
 
+    /// Updates an existing tracked surface's `app_id` and `title` after late Wayland commits
+    /// (for example when a client sets `app_id` after `xdg_surface.get_toplevel`), returning
+    /// `Some((old_plane, new_plane))` if the surface existed.
+    pub fn update_identity(
+        &mut self,
+        id: u64,
+        app_id: &str,
+        title: &str,
+    ) -> Option<(CompositorPlane, CompositorPlane)> {
+        let surface = self.surfaces.iter_mut().find(|s| s.id == id)?;
+        if surface.app_id == app_id && surface.title == title {
+            return Some((surface.plane, surface.plane));
+        }
+        let old_plane = surface.plane;
+        let new_plane = Self::classify_plane(app_id, title);
+        surface.app_id = app_id.to_string();
+        surface.title = title.to_string();
+        surface.plane = new_plane;
+        match new_plane {
+            CompositorPlane::Shell => self.shell_visible = true,
+            CompositorPlane::Modal => self.modal_visible = true,
+            CompositorPlane::Overlay => self.overlay_visible = true,
+            CompositorPlane::Content => {}
+        }
+        if old_plane == CompositorPlane::Modal && !self.has_visible_surface_on(CompositorPlane::Modal)
+        {
+            self.modal_visible = false;
+        }
+        if old_plane == CompositorPlane::Overlay
+            && !self.has_visible_surface_on(CompositorPlane::Overlay)
+        {
+            self.overlay_visible = false;
+        }
+        Some((old_plane, new_plane))
+    }
+
     /// Removes a surface by ID.
     pub fn unregister(&mut self, id: u64) {
         self.surfaces.retain(|s| s.id != id);
@@ -327,5 +363,19 @@ mod tests {
         assert!(planes.can_direct_scanout());
         planes.set_spatial_shader_active(true);
         assert!(!planes.can_direct_scanout());
+    }
+
+    #[test]
+    fn update_identity_reclassifies_late_app_id_to_shell() {
+        let mut planes = PlaneManager::new();
+        planes.set_plane_visible(CompositorPlane::Shell, false);
+        let (id, initial) = planes.register("", "", true, true);
+        assert_eq!(initial, CompositorPlane::Content);
+        assert!(!planes.is_plane_visible(CompositorPlane::Shell));
+
+        let change = planes.update_identity(id, "atrium-shell", "Atrium TVOS");
+        assert_eq!(change, Some((CompositorPlane::Content, CompositorPlane::Shell)));
+        assert!(planes.is_plane_visible(CompositorPlane::Shell));
+        assert_eq!(planes.focused_plane(), CompositorPlane::Shell);
     }
 }
