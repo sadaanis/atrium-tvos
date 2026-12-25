@@ -21,7 +21,7 @@ jobs:
           df -h
       - uses: actions/checkout@v4
       - name: Install archiso and github-cli
-        run: pacman -Syu --noconfirm archiso github-cli mtools dosfstools
+        run: pacman -Syu --noconfirm archiso github-cli mtools dosfstools git
       - name: Bootstrap selective CachyOS repositories
         run: bash archiso/bootstrap-cachyos-repos.sh
       - name: Build ISO
@@ -31,12 +31,26 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd archiso/out
+          ls -lh
           TAG="${GITHUB_REF_NAME}"
           if [[ "$GITHUB_REF_TYPE" != "tag" ]]; then
             TAG="iso-latest"
           fi
-          sha256sum atrium-tvos-*.iso > SHA256SUMS.txt
-          gh release upload "$TAG" --clobber atrium-tvos-*.iso SHA256SUMS.txt || \
-            gh release create "$TAG" --title "Atrium TVOS ${TAG}" \
-              --notes "Atrium TVOS ISO release (hosted exclusively on GitHub Releases, zero R2 overage)." \
-              atrium-tvos-*.iso SHA256SUMS.txt
+          ISO_FILE="$(ls atrium-tvos-*.iso | head -n 1)"
+          ISO_BYTES="$(stat -c %s "$ISO_FILE")"
+          LIMIT=$((1950 * 1024 * 1024))
+          if (( ISO_BYTES > LIMIT )); then
+            echo "ISO exceeds 1.9 GiB single-asset GitHub Releases limit; splitting into 1900M chunks."
+            split -b 1900M -d "$ISO_FILE" "${ISO_FILE}.part"
+            rm -f "$ISO_FILE"
+            sha256sum "${ISO_FILE}.part"* > SHA256SUMS.txt
+            ASSETS=("${ISO_FILE}.part"* SHA256SUMS.txt)
+          else
+            sha256sum "$ISO_FILE" > SHA256SUMS.txt
+            ASSETS=("$ISO_FILE" SHA256SUMS.txt)
+          fi
+          if ! gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "${GITHUB_REPOSITORY}" --title "Atrium TVOS ${TAG}" \
+              --notes "Atrium TVOS ISO release (hosted exclusively on GitHub Releases, zero R2 overage)."
+          fi
+          gh release upload "$TAG" --repo "${GITHUB_REPOSITORY}" --clobber "${ASSETS[@]}"
