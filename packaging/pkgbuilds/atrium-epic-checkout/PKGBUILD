@@ -8,6 +8,7 @@ url='https://github.com/sadaanis/atrium-tvos'
 license=('GPL-3.0-or-later')
 depends=('webkit2gtk-4.1' 'gtk3' 'atrium-tvd')
 makedepends=('cargo' 'pkgconf')
+options=('!lto' '!debug')
 
 build() {
   cd "${startdir}/../../../atrium-os"

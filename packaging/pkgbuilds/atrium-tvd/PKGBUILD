@@ -8,6 +8,7 @@ url='https://github.com/sadaanis/atrium-tvos'
 license=('GPL-3.0-or-later')
 depends=('dbus' 'polkit' 'flatpak' 'networkmanager' 'bluez' 'pipewire' 'wireplumber')
 makedepends=('cargo' 'pkgconf')
+options=('!lto' '!debug')
 
 build() {
   cd "${startdir}/../../../atrium-os"

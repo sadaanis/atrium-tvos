@@ -8,6 +8,7 @@ url='https://github.com/sadaanis/atrium-tvos'
 license=('GPL-3.0-or-later')
 depends=('wayland' 'libdrm' 'mesa' 'libinput' 'seatd' 'libxkbcommon' 'xorg-xwayland')
 makedepends=('cargo' 'pkgconf')
+options=('!lto' '!debug')
 
 build() {
   cd "${startdir}/../../../atrium-os"

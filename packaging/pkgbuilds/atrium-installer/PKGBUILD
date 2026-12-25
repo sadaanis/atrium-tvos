@@ -8,6 +8,7 @@ url='https://github.com/sadaanis/atrium-tvos'
 license=('GPL-3.0-or-later')
 depends=('btrfs-progs' 'dosfstools' 'parted' 'efibootmgr' 'arch-install-scripts')
 makedepends=('cargo' 'pkgconf')
+options=('!lto' '!debug')
 
 build() {
   cd "${startdir}/../../../hydra-main"
