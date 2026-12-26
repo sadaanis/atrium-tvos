@@ -106,6 +106,7 @@ impl MediaTab {
 pub enum SettingsCategory {
     #[default]
     DisplayAndUpscaling,
+    Appearance,
     AudioAndTvControl,
     Controllers,
     Accounts,
@@ -116,8 +117,9 @@ pub enum SettingsCategory {
 }
 
 impl SettingsCategory {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::DisplayAndUpscaling,
+        Self::Appearance,
         Self::AudioAndTvControl,
         Self::Controllers,
         Self::Accounts,
@@ -131,6 +133,7 @@ impl SettingsCategory {
     pub const fn label(self) -> &'static str {
         match self {
             Self::DisplayAndUpscaling => "Display & Upscaling",
+            Self::Appearance => "Appearance",
             Self::AudioAndTvControl => "Audio & TV Control",
             Self::Controllers => "Controllers",
             Self::Accounts => "Accounts",
@@ -145,6 +148,7 @@ impl SettingsCategory {
     pub const fn icon_name(self) -> &'static str {
         match self {
             Self::DisplayAndUpscaling => "monitor",
+            Self::Appearance => "palette",
             Self::AudioAndTvControl => "volume",
             Self::Controllers => "gamepad",
             Self::Accounts => "user",
@@ -152,6 +156,26 @@ impl SettingsCategory {
             Self::AntiCheat => "shield",
             Self::CouchAi => "sparkle",
             Self::System => "settings",
+        }
+    }
+}
+
+/// Sub-tabs inside `Settings -> Appearance`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AppearanceSubTab {
+    #[default]
+    Themes,
+    Wallpaper,
+}
+
+impl AppearanceSubTab {
+    pub const ALL: [Self; 2] = [Self::Themes, Self::Wallpaper];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Themes => "Themes",
+            Self::Wallpaper => "Wallpaper",
         }
     }
 }

@@ -69,7 +69,7 @@ impl AtriumShellView {
             .flex_col()
             .justify_between()
             .overflow_hidden()
-            .child(theme::ambient_backdrop(None, 0.0, true, opaque))
+            // Lets root WallpaperLayer refract cleanly behind Liquid Glass.
             // Header: <- ▲ | shield ANTI-CHEAT MODE (EAC v2)
             .child(
                 div()
@@ -98,7 +98,7 @@ impl AtriumShellView {
                                         gpui::MouseButton::Left,
                                         cx.listener(|v, _, _, cx| {
                                             v.router.back(Instant::now());
-                                            v.focus.reset_to("settings:cat:5");
+                                            v.focus.reset_to("settings:cat:6");
                                             cx.notify();
                                         }),
                                     )
@@ -119,7 +119,7 @@ impl AtriumShellView {
                                         ShellRoute::Settings(SettingsCategory::AntiCheat),
                                         Instant::now(),
                                     );
-                                    v.focus.reset_to("settings:cat:5");
+                                    v.focus.reset_to("settings:cat:6");
                                     cx.notify();
                                 }),
                             )

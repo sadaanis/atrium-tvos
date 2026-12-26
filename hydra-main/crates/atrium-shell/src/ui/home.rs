@@ -88,6 +88,9 @@ impl AtriumShellView {
             .as_deref()
             .filter(|k| curr_key.as_deref() != Some(*k))
             .and_then(|k| artwork::get_blurred_backdrop(k).or_else(|| artwork::get_cached(k)));
+        let show_local_backdrop = self.wallpaper.backend
+            == atrium_shell::wallpaper::WallpaperBackendKind::GameReactive
+            && curr_blurred.is_some();
 
         div()
             .relative()
@@ -96,13 +99,16 @@ impl AtriumShellView {
             .flex_col()
             .justify_between()
             .overflow_hidden()
-            .child(theme::ambient_backdrop_crossfade(
-                prev_blurred,
-                curr_blurred,
-                self.backdrop_generation,
-                false,
-                opaque,
-            ))
+            .when(show_local_backdrop, |d| {
+                d.child(theme::ambient_backdrop_crossfade_ms(
+                    prev_blurred,
+                    curr_blurred,
+                    self.backdrop_generation,
+                    false,
+                    opaque,
+                    350,
+                ))
+            })
             // Top bar (`68px` at 1080p)
             .child(
                 div()
@@ -774,7 +780,7 @@ impl AtriumShellView {
                                             ),
                                             Instant::now(),
                                         );
-                                        v.focus.reset_to("settings:cat:4");
+                                        v.focus.reset_to("settings:cat:5");
                                         v.play_cue(
                                             atrium_shell::audio_haptics::UiCue::ConfirmChime,
                                         );

@@ -19,7 +19,7 @@ use gpui::{
 use super::catalog::SourceKind;
 use super::components::{self, GlassVariant};
 use super::input::{ActionPrompt, UiAction};
-use super::theme::{self, Scale};
+use super::theme::{self, Scale, WhenExt};
 use crate::AtriumShellView;
 
 fn matches_store_tab(entry: &StoreEntry, tab: StoreTab) -> bool {
@@ -78,12 +78,11 @@ impl AtriumShellView {
             .flex_col()
             .justify_between()
             .overflow_hidden()
-            .child(theme::ambient_backdrop_dynamic(
-                backdrop_img,
-                0.0,
-                true,
-                opaque,
-            ))
+            .when(
+                self.wallpaper.backend
+                    == atrium_shell::wallpaper::WallpaperBackendKind::GameReactive,
+                |d| d.child(theme::ambient_backdrop_dynamic(backdrop_img, 0.0, true, opaque)),
+            )
             // Header (`68px` at 1080p)
             .child(
                 div()

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use atrium_ipc::{EacDiagnostic, FeatureFlags, GpuInfo, ProfileKind};
 use atrium_shell::{
     assets, audio_haptics, eac_wizard, flathub, focus, greetd, input, launcher, library_scanner,
-    onboarding, profiles, router, store_api, telemetry, tvd_client,
+    onboarding, profiles, router, store_api, telemetry, theme_manager, tvd_client, wallpaper,
 };
 use clap::Parser;
 use gpui::{
@@ -33,14 +33,18 @@ use launcher::{ActiveSteamDownload, InstallDispatch, InstallProgressEvent, Media
 use library_scanner::InstalledItem;
 use profiles::ConsoleProfile;
 use router::{
-    DisplaySubTab, LibraryFilter, MediaTab, OverlayMode, SettingsCategory, ShellRoute, ShellRouter,
-    StoreTab,
+    AppearanceSubTab, DisplaySubTab, LibraryFilter, MediaTab, OverlayMode, SettingsCategory,
+    ShellRoute, ShellRouter, StoreTab,
 };
 use store_api::StoreEntry;
 use telemetry::SystemTelemetry;
+use theme_manager::{AppearanceConfig, DiscoveredTheme};
 use ui::catalog::{DownloadItem, EpgProgram};
 use ui::social_ai::PartyMember;
 use ui::theme;
+use ui::theme_css::{self, ActiveCssTheme};
+use ui::wallpaper::WallpaperRenderer;
+use wallpaper::{ProceduralPreset, WallpaperBackendKind, WallpaperController};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DetailTarget {
@@ -116,6 +120,18 @@ struct Cli {
     #[arg(long)]
     input_device: Option<String>,
 
+    /// Initial wallpaper backend override (`shader`, `video`, `web`, `anim`, `reactive`).
+    #[arg(long)]
+    wallpaper: Option<String>,
+
+    /// Initial procedural shader preset override (`orbital`, `ribbon`, `monolith`).
+    #[arg(long)]
+    shader: Option<String>,
+
+    /// Initial Hydra CSS theme id override (`atrium-default`, `obsidian-frost`, `midnight-slate`).
+    #[arg(long)]
+    theme: Option<String>,
+
     /// Run non-GUI diagnostics and exit 0.
     #[arg(long)]
     smoke_test: bool,
@@ -146,6 +162,7 @@ fn parse_route(cli: &Cli) -> (ShellRoute, OverlayMode) {
     }
     if let Some(cat) = cli.settings_tab.as_deref() {
         let parsed = match cat.trim().to_ascii_lowercase().as_str() {
+            "appearance" | "themes" | "wallpaper" => SettingsCategory::Appearance,
             "audio" | "tv" => SettingsCategory::AudioAndTvControl,
             "controllers" => SettingsCategory::Controllers,
             "accounts" => SettingsCategory::Accounts,
@@ -245,6 +262,9 @@ enum ShellEvent {
     Navigate(ShellRoute, &'static str),
     ShowMediaHubPrompt,
     GamepadInput(GamepadInputEvent),
+    ActiveClientChanged(bool, Option<String>),
+    ThemesLoaded(Vec<DiscoveredTheme>),
+    ThemeImported(Result<DiscoveredTheme, String>),
     Telemetry(Box<SystemTelemetry>),
     Toast(String),
 }
@@ -297,6 +317,14 @@ pub(crate) struct AtriumShellView {
     pub(crate) hwaccel_label: Option<String>,
     pub(crate) couch_ai_tier_label: Option<String>,
     pub(crate) db_report: Option<atrium_db::DbOpenReport>,
+    pub(crate) wallpaper: WallpaperController,
+    pub(crate) wallpaper_view: WallpaperRenderer,
+    pub(crate) appearance_sub_tab: AppearanceSubTab,
+    pub(crate) discovered_themes: Vec<DiscoveredTheme>,
+    pub(crate) active_theme: ActiveCssTheme,
+    pub(crate) theme_import_modal_open: bool,
+    pub(crate) theme_import_input: String,
+    pub(crate) tvd_active_client: Option<String>,
     pub(crate) profiles: Vec<ConsoleProfile>,
     pub(crate) active_profile: String,
     pub(crate) selected_profile_idx: usize,
@@ -341,6 +369,10 @@ struct ShellLaunchConfig {
     initial_h: f32,
     reduced_motion: bool,
     initial_device: ActiveInputDevice,
+    initial_wallpaper: Option<WallpaperBackendKind>,
+    initial_shader: Option<ProceduralPreset>,
+    initial_theme: Option<String>,
+    initial_appearance_tab: AppearanceSubTab,
 }
 
 impl AtriumShellView {
@@ -352,6 +384,10 @@ impl AtriumShellView {
             initial_h,
             reduced_motion,
             initial_device,
+            initial_wallpaper,
+            initial_shader,
+            initial_theme,
+            initial_appearance_tab,
         } = config;
         let active_user = std::env::var("USER").unwrap_or_else(|_| "Player".to_string());
         let initial_telemetry = SystemTelemetry {
@@ -456,6 +492,7 @@ impl AtriumShellView {
                         .as_ref()
                         .is_some_and(|g| !format!("{:?}", g.vendor).contains("Unknown"));
                     let ai_tier = client.couch_ai_tier_label(ram_gib, has_dgpu).await;
+                    let active_client = client.active_client().await;
                     let connected = gpu.is_some() || eac.is_some();
                     let _ = tx_tvd.send(ShellEvent::TvdHydrated(Box::new(TvdSnapshot {
                         connected,
@@ -465,6 +502,19 @@ impl AtriumShellView {
                         hwaccel,
                         ai_tier,
                     })));
+                    if let Some((active, cname)) = active_client {
+                        let _ = tx_tvd.send(ShellEvent::ActiveClientChanged(active, cname));
+                    }
+                    // Subscribe to live ActiveClientChanged D-Bus signals (0% in-game guard).
+                    let tx_sig = tx_tvd.clone();
+                    let client_sub = client.clone();
+                    tokio::spawn(async move {
+                        client_sub
+                            .subscribe_active_client_changes(move |active, cname| {
+                                let _ = tx_sig.send(ShellEvent::ActiveClientChanged(active, cname));
+                            })
+                            .await;
+                    });
                 }
                 let live = flathub::fetch_tv_shelf_live().await;
                 if !live.is_empty() {
@@ -501,10 +551,45 @@ impl AtriumShellView {
             }
         });
 
+        let tx_themes = event_tx.clone();
+        std::thread::spawn(move || {
+            let discovered = theme_manager::discover_themes(&theme_manager::themes_dir());
+            let _ = tx_themes.send(ShellEvent::ThemesLoaded(discovered));
+        });
+
+        let saved_appearance =
+            theme_manager::load_appearance_config(&theme_manager::appearance_config_path());
+        let wp_backend = initial_wallpaper.unwrap_or(saved_appearance.wallpaper_kind);
+        let wp_preset = initial_shader.unwrap_or(saved_appearance.shader_preset);
+        let mut wallpaper = WallpaperController::new(
+            wp_backend,
+            wp_preset,
+            theme_manager::themes_dir(),
+            reduced_motion,
+        );
+        wallpaper.video_path = saved_appearance.video_path.map(std::path::PathBuf::from);
+        wallpaper.animated_image_path = saved_appearance
+            .animated_image_path
+            .map(std::path::PathBuf::from);
+        wallpaper.ensure_running();
+        let mut wallpaper_view = WallpaperRenderer::new();
+        if let Some(first_frame) = wallpaper.take_pending_frame() {
+            wallpaper_view.upload_frame(first_frame);
+        }
+
+        let builtin_themes = theme_manager::builtin_themes();
+        let want_theme_id = initial_theme.unwrap_or(saved_appearance.active_theme_id);
+        let active_theme = builtin_themes
+            .iter()
+            .find(|t| t.id == want_theme_id)
+            .map(|t| ActiveCssTheme::from_discovered(t, reduced_motion))
+            .unwrap_or_else(|| ActiveCssTheme::from_discovered(&builtin_themes[0], reduced_motion));
+        theme_css::set_active_css_theme(active_theme.clone());
+
         cx.spawn(async move |this, cx| {
             let mut active_poll = window_active;
             loop {
-                let wait_ms = if active_poll { 120 } else { 400 };
+                let wait_ms = if active_poll { 42 } else { 400 };
                 cx.background_executor()
                     .timer(Duration::from_millis(wait_ms))
                     .await;
@@ -727,6 +812,44 @@ impl AtriumShellView {
                                 view.handle_gamepad_event(gp_ev, cx);
                                 changed = true;
                             }
+                            ShellEvent::ActiveClientChanged(active, cname) => {
+                                view.tvd_active_client = if active { cname } else { None };
+                                view.wallpaper.set_suspended(
+                                    view.tvd_active_client.is_some() || !view.window_active,
+                                );
+                                changed = true;
+                            }
+                            ShellEvent::ThemesLoaded(list) => {
+                                let cur_id = view.active_theme.id.clone();
+                                if let Some(found) = list.iter().find(|t| t.id == cur_id) {
+                                    let compiled = ActiveCssTheme::from_discovered(
+                                        found,
+                                        view.router.policy.reduced_motion,
+                                    );
+                                    theme_css::register_theme_fonts(&compiled.font_files, cx);
+                                    theme_css::set_active_css_theme(compiled.clone());
+                                    view.wallpaper.web_html_path = compiled.html_path.clone();
+                                    view.active_theme = compiled;
+                                }
+                                view.discovered_themes = list;
+                                changed = true;
+                            }
+                            ShellEvent::ThemeImported(res) => match res {
+                                Ok(imported) => {
+                                    let name = imported.name.clone();
+                                    let id = imported.id.clone();
+                                    if !view.discovered_themes.iter().any(|t| t.id == id) {
+                                        view.discovered_themes.push(imported);
+                                    }
+                                    view.apply_theme_by_id(&id, cx);
+                                    view.set_toast(format!("Imported theme: {name}"));
+                                    changed = true;
+                                }
+                                Err(err) => {
+                                    view.set_toast(err);
+                                    changed = true;
+                                }
+                            },
                             ShellEvent::Telemetry(snap) => {
                                 view.telemetry = *snap;
                                 changed = true;
@@ -741,6 +864,14 @@ impl AtriumShellView {
                         && ts.elapsed() > Duration::from_secs(3)
                     {
                         view.toast = None;
+                        changed = true;
+                    }
+                    let should_suspend = view.tvd_active_client.is_some() || !view.window_active;
+                    view.wallpaper.set_suspended(should_suspend);
+                    view.wallpaper
+                        .set_reduced_motion(view.router.policy.reduced_motion);
+                    if !should_suspend && let Some(frame) = view.wallpaper.take_pending_frame() {
+                        view.wallpaper_view.upload_frame(frame);
                         changed = true;
                     }
                     if view.window_active
@@ -823,6 +954,14 @@ impl AtriumShellView {
             hwaccel_label: None,
             couch_ai_tier_label: None,
             db_report: None,
+            wallpaper,
+            wallpaper_view,
+            appearance_sub_tab: initial_appearance_tab,
+            discovered_themes: builtin_themes,
+            active_theme,
+            theme_import_modal_open: false,
+            theme_import_input: String::new(),
+            tvd_active_client: None,
             profiles: profiles_loaded,
             active_profile: active_user,
             selected_profile_idx: 0,
@@ -1041,6 +1180,132 @@ impl AtriumShellView {
         }
         self.play_cue(UiCue::BackThud);
         cx.notify();
+    }
+
+    pub(crate) fn apply_theme_by_id(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(found) = self.discovered_themes.iter().find(|t| t.id == id).cloned() {
+            let compiled =
+                ActiveCssTheme::from_discovered(&found, self.router.policy.reduced_motion);
+            theme_css::register_theme_fonts(&compiled.font_files, cx);
+            theme_css::set_active_css_theme(compiled.clone());
+            self.wallpaper.web_html_path = compiled.html_path.clone();
+            if self.wallpaper.backend == WallpaperBackendKind::WebDynamicTheme {
+                self.wallpaper.ensure_running();
+            }
+            self.active_theme = compiled;
+            self.persist_appearance_async();
+            self.set_toast(format!("Applied theme: {}", found.name));
+            self.play_cue(UiCue::ConfirmChime);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn reload_themes_async(&mut self, cx: &mut Context<Self>) {
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            let list = theme_manager::discover_themes(&theme_manager::themes_dir());
+            let _ = tx.send(ShellEvent::ThemesLoaded(list));
+        });
+        self.set_toast("Reloading themes from disk…");
+        self.play_cue(UiCue::FocusTick);
+        cx.notify();
+    }
+
+    pub(crate) fn open_theme_import_modal(&mut self, cx: &mut Context<Self>) {
+        if !self.theme_import_modal_open {
+            self.theme_import_modal_open = true;
+            self.theme_import_input.clear();
+            self.focus.push_modal("modal:theme_import:input");
+        }
+        self.play_cue(UiCue::ConfirmChime);
+        cx.notify();
+    }
+
+    pub(crate) fn close_theme_import_modal(&mut self, cx: &mut Context<Self>) {
+        if self.theme_import_modal_open {
+            self.theme_import_modal_open = false;
+            let _ = self.focus.pop_modal();
+        }
+        self.play_cue(UiCue::BackThud);
+        cx.notify();
+    }
+
+    pub(crate) fn submit_theme_import(&mut self, cx: &mut Context<Self>) {
+        let source = self.theme_import_input.trim().to_string();
+        self.close_theme_import_modal(cx);
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                let res = rt.block_on(theme_manager::import_theme_from_source(
+                    &source,
+                    &theme_manager::themes_dir(),
+                ));
+                let _ = tx.send(ShellEvent::ThemeImported(res));
+            }
+        });
+        self.set_toast("Importing theme…");
+        cx.notify();
+    }
+
+    pub(crate) fn set_wallpaper_backend(
+        &mut self,
+        backend: WallpaperBackendKind,
+        cx: &mut Context<Self>,
+    ) {
+        self.wallpaper.set_backend(backend);
+        if let Some(frame) = self.wallpaper.take_pending_frame() {
+            self.wallpaper_view.upload_frame(frame);
+        }
+        self.persist_appearance_async();
+        self.set_toast(format!("Wallpaper: {}", backend.label()));
+        self.play_cue(UiCue::FocusTick);
+        cx.notify();
+    }
+
+    pub(crate) fn set_shader_preset(&mut self, preset: ProceduralPreset, cx: &mut Context<Self>) {
+        self.wallpaper.set_preset(preset);
+        if let Some(frame) = self.wallpaper.take_pending_frame() {
+            self.wallpaper_view.upload_frame(frame);
+        }
+        self.persist_appearance_async();
+        self.set_toast(format!("Shader: {}", preset.label()));
+        self.play_cue(UiCue::FocusTick);
+        cx.notify();
+    }
+
+    fn persist_appearance_async(&self) {
+        let cfg = AppearanceConfig {
+            active_theme_id: self.active_theme.id.clone(),
+            wallpaper_kind: self.wallpaper.backend,
+            shader_preset: self.wallpaper.preset,
+            video_path: self
+                .wallpaper
+                .video_path
+                .as_ref()
+                .map(|p| p.display().to_string()),
+            animated_image_path: self
+                .wallpaper
+                .animated_image_path
+                .as_ref()
+                .map(|p| p.display().to_string()),
+            web_theme_id: self
+                .wallpaper
+                .web_html_path
+                .as_ref()
+                .and_then(|p| p.parent())
+                .and_then(|d| d.file_name())
+                .and_then(|n| n.to_str())
+                .map(ToString::to_string),
+        };
+        std::thread::spawn(move || {
+            let _ = theme_manager::save_appearance_config(
+                &theme_manager::appearance_config_path(),
+                &cfg,
+            );
+        });
     }
 
     pub(crate) fn activate_quick_app(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -1773,6 +2038,15 @@ impl AtriumShellView {
                 self.display_sub_tab = all[step(i, all.len())];
                 ShellRoute::Settings(SettingsCategory::DisplayAndUpscaling)
             }
+            ShellRoute::Settings(SettingsCategory::Appearance) => {
+                let all = AppearanceSubTab::ALL;
+                let i = all
+                    .iter()
+                    .position(|t| *t == self.appearance_sub_tab)
+                    .unwrap_or(0);
+                self.appearance_sub_tab = all[step(i, all.len())];
+                ShellRoute::Settings(SettingsCategory::Appearance)
+            }
             ShellRoute::Home => ShellRoute::Store(StoreTab::Featured),
             _ => ShellRoute::Home,
         };
@@ -1808,7 +2082,7 @@ impl AtriumShellView {
                         ShellRoute::Settings(SettingsCategory::MediaHub),
                         Instant::now(),
                     );
-                    self.focus.reset_to("settings:cat:4");
+                    self.focus.reset_to("settings:cat:5");
                     cx.notify();
                 }
                 2 => self.launch_delfin_force(cx),
@@ -1982,6 +2256,32 @@ impl AtriumShellView {
             self.open_overlay(OverlayMode::GlobalSearch, "search:input", cx);
             return;
         }
+        // Live physical keyboard typing on Theme Import modal
+        if self.theme_import_modal_open {
+            match key {
+                "escape" => {
+                    self.close_theme_import_modal(cx);
+                    return;
+                }
+                "enter" => {
+                    self.submit_theme_import(cx);
+                    return;
+                }
+                "backspace" => {
+                    self.theme_import_input.pop();
+                    cx.notify();
+                    return;
+                }
+                ch if ch.len() == 1 => {
+                    if self.theme_import_input.len() < 240 {
+                        self.theme_import_input.push_str(ch);
+                        cx.notify();
+                    }
+                    return;
+                }
+                _ => return,
+            }
+        }
         // Live physical keyboard typing on Create Profile Step 2 form
         if self.router.current() == ShellRoute::CreateProfile
             && let CreateProfileStep::Configure(kind) = self.create_profile_step
@@ -2083,6 +2383,49 @@ impl Render for AtriumShellView {
             ShellRoute::MediaHub(tab) => self.render_media_hub(tab, cx).into_any_element(),
         };
 
+        let hero_pool = self.home_hero_items();
+        let hero_opt = if hero_pool.is_empty() {
+            None
+        } else {
+            Some(hero_pool[self.hero_index % hero_pool.len()].1.clone())
+        };
+        let react_curr_key = hero_opt
+            .as_ref()
+            .and_then(|it| it.hero_key.clone().or_else(|| it.cover_key.clone()));
+        let react_curr = react_curr_key.as_deref().and_then(|k| {
+            atrium_shell::artwork::get_blurred_backdrop(k)
+                .or_else(|| atrium_shell::artwork::get_cached(k))
+        });
+        let react_prev = self
+            .prev_backdrop_key
+            .as_deref()
+            .filter(|k| react_curr_key.as_deref() != Some(*k))
+            .and_then(|k| {
+                atrium_shell::artwork::get_blurred_backdrop(k)
+                    .or_else(|| atrium_shell::artwork::get_cached(k))
+            });
+        let suspended = self.wallpaper.is_suspended();
+        let elapsed = self.wallpaper.elapsed_secs();
+        let keyframe_opacity = self.active_theme.keyframe_opacity(
+            elapsed,
+            self.router.policy.reduced_motion,
+            suspended,
+        );
+        let wallpaper_bg = self
+            .wallpaper_view
+            .render_layer(ui::wallpaper::WallpaperLayerParams {
+                backend: self.wallpaper.backend,
+                web_surface_active: self.wallpaper.is_web_surface_active(),
+                suspended,
+                reduced_motion: self.router.policy.reduced_motion,
+                elapsed_secs: elapsed,
+                keyframe_opacity,
+                opaque_fallback: self.opaque_glass,
+                reactive_prev: react_prev,
+                reactive_curr: react_curr,
+                reactive_fade_gen: self.backdrop_generation,
+            });
+
         let mut root = div()
             .relative()
             .track_focus(&self.focus_handle)
@@ -2125,6 +2468,7 @@ impl Render for AtriumShellView {
             .font_family(theme::FONT_FAMILY)
             .size_full()
             .bg(rgb(theme::BG_BASE))
+            .child(wallpaper_bg)
             .child(base_view);
 
         match self.router.overlay {
@@ -2219,6 +2563,21 @@ fn main() -> anyhow::Result<()> {
             "reduced_motion": cli.reduced_motion,
             "active_input_device": initial_device.as_key(),
             "nintendo_swap_confirm": false,
+            "wallpaper_backend": cli
+                .wallpaper
+                .as_deref()
+                .and_then(WallpaperBackendKind::parse_cli)
+                .unwrap_or_default()
+                .as_key(),
+            "shader_preset": cli
+                .shader
+                .as_deref()
+                .and_then(ProceduralPreset::parse_cli)
+                .unwrap_or_default()
+                .label(),
+            "active_theme_id": cli.theme.as_deref().unwrap_or("atrium-default"),
+            "discovered_themes_count": theme_manager::discover_themes(&theme_manager::themes_dir()).len(),
+            "video_hwaccel": wallpaper::detect_video_hwaccel_label(),
             "gpui_wgpu_max_backdrop_blur_px": theme::MAX_BACKDROP_BLUR_PX,
             "atrium_db": db_summary,
             "atrium_id_iroh_len": identity.iroh_endpoint_id_hex.len(),
@@ -2242,6 +2601,21 @@ fn main() -> anyhow::Result<()> {
         .as_deref()
         .and_then(ActiveInputDevice::parse_cli)
         .unwrap_or(ActiveInputDevice::KeyboardMouse);
+    let initial_wallpaper = cli
+        .wallpaper
+        .as_deref()
+        .and_then(WallpaperBackendKind::parse_cli);
+    let initial_shader = cli.shader.as_deref().and_then(ProceduralPreset::parse_cli);
+    let initial_theme = cli.theme.clone();
+    let initial_appearance_tab = match cli
+        .settings_tab
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("wallpaper") => AppearanceSubTab::Wallpaper,
+        _ => AppearanceSubTab::Themes,
+    };
     let initial_tile = cli.tile;
     let win_w = cli.width;
     let win_h = cli.height;
@@ -2265,6 +2639,10 @@ fn main() -> anyhow::Result<()> {
                             initial_h: win_h,
                             reduced_motion: reduced,
                             initial_device,
+                            initial_wallpaper,
+                            initial_shader,
+                            initial_theme,
+                            initial_appearance_tab,
                         },
                         window,
                         cx,

@@ -365,12 +365,34 @@ pub fn take_pending_eac_launch(path: &Path) -> Option<PendingEacLaunch> {
 
 /// D-Bus service implementing `org.atrium.GameLauncher`.
 #[derive(Debug, Default)]
-pub struct GameLauncherService;
+pub struct GameLauncherService {
+    active_client: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+}
 
 impl GameLauncherService {
     #[must_use]
     pub fn new() -> Self {
-        Self
+        Self {
+            active_client: std::sync::Arc::new(std::sync::Mutex::new(None)),
+        }
+    }
+
+    fn set_active_client_state(&self, client_name: &str, active: bool) {
+        if let Ok(mut guard) = self.active_client.lock() {
+            *guard = if active && !client_name.trim().is_empty() {
+                Some(client_name.trim().to_string())
+            } else {
+                None
+            };
+        }
+    }
+
+    fn active_client_snapshot(&self) -> (bool, Option<String>) {
+        self.active_client
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .map_or((false, None), |name| (true, Some(name)))
     }
 }
 
@@ -485,6 +507,37 @@ impl GameLauncherService {
     fn steam_big_picture_args(&self, steamos_session_select_mapped: bool) -> Vec<String> {
         crate::steam::steam_big_picture_command(steamos_session_select_mapped)
     }
+
+    /// Updates the currently active fullscreen game, emulator, or media client and emits
+    /// `ActiveClientChanged` so `AtriumShell` suspends wallpapers to 0% GPU/CPU overhead.
+    async fn set_active_client(
+        &self,
+        #[zbus(signal_emitter)] emitter: zbus::object_server::SignalEmitter<'_>,
+        client_name: &str,
+        active: bool,
+    ) -> zbus::fdo::Result<()> {
+        self.set_active_client_state(client_name, active);
+        Self::active_client_changed(&emitter, active, client_name)
+            .await
+            .map_err(|e| zbus::fdo::Error::Failed(format!("signal emit failed: {e}")))
+    }
+
+    /// Returns JSON `{"active": bool, "client_name": Option<String>}`.
+    fn active_client_json(&self) -> String {
+        let (active, client_name) = self.active_client_snapshot();
+        serde_json::json!({
+            "active": active,
+            "client_name": client_name,
+        })
+        .to_string()
+    }
+
+    #[zbus(signal)]
+    async fn active_client_changed(
+        emitter: &zbus::object_server::SignalEmitter<'_>,
+        active: bool,
+        client_name: &str,
+    ) -> zbus::Result<()>;
 }
 
 #[cfg(test)]
@@ -653,5 +706,26 @@ mod tests {
         assert!(write_pending_eac_launch(&flag_path, &pending).is_ok());
         assert_eq!(take_pending_eac_launch(&flag_path), Some(pending));
         assert!(!flag_path.exists());
+    }
+
+    #[test]
+    fn active_client_state_defaults_inactive_and_toggles_cleanly() {
+        let svc = GameLauncherService::new();
+        let initial: serde_json::Value =
+            serde_json::from_str(&svc.active_client_json()).unwrap_or_default();
+        assert_eq!(initial["active"], false);
+        assert!(initial["client_name"].is_null());
+
+        svc.set_active_client_state("Operation: Harsh Doorstop", true);
+        let active: serde_json::Value =
+            serde_json::from_str(&svc.active_client_json()).unwrap_or_default();
+        assert_eq!(active["active"], true);
+        assert_eq!(active["client_name"], "Operation: Harsh Doorstop");
+
+        svc.set_active_client_state("", false);
+        let cleared: serde_json::Value =
+            serde_json::from_str(&svc.active_client_json()).unwrap_or_default();
+        assert_eq!(cleared["active"], false);
+        assert!(cleared["client_name"].is_null());
     }
 }

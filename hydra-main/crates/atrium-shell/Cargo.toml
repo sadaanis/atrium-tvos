@@ -17,7 +17,10 @@ ed25519-dalek = { version = "2", features = ["rand_core"] }
 gpui.workspace = true
 gpui_platform.workspace = true
 hex = "0.4"
+futures-util = "0.3"
+hydra-anim = { path = "../hydra-anim" }
 hydra-bp-nav = { path = "../hydra-bp-nav" }
+hydra-theme = { path = "../hydra-theme" }
 image.workspace = true
 libc = "0.2"
 rand_core = { version = "0.6", features = ["getrandom"] }

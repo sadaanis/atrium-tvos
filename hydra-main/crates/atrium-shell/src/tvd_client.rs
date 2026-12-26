@@ -260,6 +260,71 @@ impl TvdClient {
         let raw: String = reply.body().deserialize().ok()?;
         serde_json::from_str(&raw).ok()
     }
+
+    /// Reports whether an external game, emulator, or fullscreen media client is active.
+    pub async fn report_active_client(
+        &self,
+        client_name: &str,
+        active: bool,
+    ) -> Result<(), String> {
+        self.conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_GAME_LAUNCHER,
+                Some(IFACE_GAME_LAUNCHER),
+                "SetActiveClient",
+                &(client_name, active),
+            )
+            .await
+            .map_err(|e| format!("SetActiveClient failed: {e}"))?;
+        Ok(())
+    }
+
+    /// Queries the current active fullscreen client state from `org.atrium.GameLauncher`.
+    pub async fn active_client(&self) -> Option<(bool, Option<String>)> {
+        let reply = self
+            .conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_GAME_LAUNCHER,
+                Some(IFACE_GAME_LAUNCHER),
+                "ActiveClientJson",
+                &(),
+            )
+            .await
+            .ok()?;
+        let raw: String = reply.body().deserialize().ok()?;
+        let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        let active = val["active"].as_bool().unwrap_or(false);
+        let name = val["client_name"].as_str().map(ToString::to_string);
+        Some((active, name))
+    }
+
+    /// Subscribes to `ActiveClientChanged` signals so `AtriumShell` suspends wallpapers to 0% GPU.
+    pub async fn subscribe_active_client_changes(
+        &self,
+        on_change: impl Fn(bool, Option<String>) + Send + 'static,
+    ) {
+        let Ok(proxy) =
+            zbus::Proxy::new(&self.conn, BUS_TVD, PATH_GAME_LAUNCHER, IFACE_GAME_LAUNCHER).await
+        else {
+            return;
+        };
+        let Ok(mut stream) = proxy.receive_signal("ActiveClientChanged").await else {
+            return;
+        };
+        use futures_util::StreamExt;
+        while let Some(msg) = stream.next().await {
+            if let Ok((active, name)) = msg.body().deserialize::<(bool, String)>() {
+                let opt_name = if active && !name.is_empty() {
+                    Some(name)
+                } else {
+                    None
+                };
+                on_change(active, opt_name);
+            }
+        }
+    }
 }
 
 /// Parses feature flags JSON, falling back to Spec §4.3 recommended defaults on error.

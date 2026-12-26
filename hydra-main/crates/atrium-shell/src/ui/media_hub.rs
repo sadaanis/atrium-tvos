@@ -36,7 +36,7 @@ impl AtriumShellView {
             .flex_col()
             .justify_between()
             .overflow_hidden()
-            .child(theme::ambient_backdrop(None, 0.0, true, opaque))
+            // Lets root WallpaperLayer refract cleanly behind Liquid Glass.
             // Header
             .child(
                 div()
@@ -154,7 +154,7 @@ impl AtriumShellView {
                                                 ShellRoute::Settings(SettingsCategory::MediaHub),
                                                 Instant::now(),
                                             );
-                                            v.focus.reset_to("settings:cat:4");
+                                            v.focus.reset_to("settings:cat:5");
                                             cx.notify();
                                         }),
                                     )

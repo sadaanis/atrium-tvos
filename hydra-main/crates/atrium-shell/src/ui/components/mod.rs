@@ -24,18 +24,40 @@ pub enum GlassVariant {
     Inset,
 }
 
-/// Returns a styled Smoked Liquid-Glass container with native GPU backdrop blur (`26px`),
+/// Returns a styled Smoked Liquid-Glass container with native GPU backdrop blur (`26px`,
+/// or active Hydra CSS theme `backdrop-filter: blur()` clamped to `<= 40px`),
 /// inner top-edge specular gradient, `1px` hairline perimeter border, sheen, and opaque fallback.
 #[must_use]
 pub fn glass_surface(variant: GlassVariant, s: Scale, opaque_fallback: bool) -> Div {
+    let css_card_bg = if opaque_fallback {
+        None
+    } else {
+        super::theme_css::card_bg_override()
+    };
+    let css_chrome_bg = if opaque_fallback {
+        None
+    } else {
+        super::theme_css::chrome_bg_override()
+    };
+    let css_border = if opaque_fallback {
+        None
+    } else {
+        super::theme_css::border_card_override()
+    };
+    let css_blur = if opaque_fallback {
+        None
+    } else {
+        super::theme_css::backdrop_blur_override()
+    };
+
     let base = match variant {
         GlassVariant::Panel => div()
             .relative()
             .overflow_hidden()
             .rounded(s.r_panel())
-            .bg(theme::surface_panel(opaque_fallback))
+            .bg(css_card_bg.unwrap_or_else(|| theme::surface_panel(opaque_fallback)))
             .border_1()
-            .border_color(theme::border_card())
+            .border_color(css_border.unwrap_or_else(theme::border_card))
             .shadow(theme::card_shadow())
             .child(
                 div()
@@ -59,9 +81,9 @@ pub fn glass_surface(variant: GlassVariant, s: Scale, opaque_fallback: bool) -> 
             .relative()
             .overflow_hidden()
             .rounded(s.r_card())
-            .bg(theme::surface_card(opaque_fallback))
+            .bg(css_card_bg.unwrap_or_else(|| theme::surface_card(opaque_fallback)))
             .border_1()
-            .border_color(theme::border_card())
+            .border_color(css_border.unwrap_or_else(theme::border_card))
             .shadow(theme::card_shadow())
             .child(
                 div()
@@ -83,9 +105,9 @@ pub fn glass_surface(variant: GlassVariant, s: Scale, opaque_fallback: bool) -> 
             ),
         GlassVariant::Pill => div()
             .rounded(s.r_pill())
-            .bg(theme::surface_chrome(opaque_fallback))
+            .bg(css_chrome_bg.unwrap_or_else(|| theme::surface_chrome(opaque_fallback)))
             .border_1()
-            .border_color(theme::border_chrome()),
+            .border_color(css_border.unwrap_or_else(theme::border_chrome)),
         GlassVariant::Inset => div()
             .rounded(s.r_tag())
             .bg(theme::surface_inset())
@@ -93,7 +115,8 @@ pub fn glass_surface(variant: GlassVariant, s: Scale, opaque_fallback: bool) -> 
             .border_color(theme::border_chrome()),
     };
     if !opaque_fallback && !matches!(variant, GlassVariant::Inset) {
-        base.backdrop_blur(theme::clamped_backdrop_blur(26.0, s))
+        let blur_px = css_blur.unwrap_or(26.0);
+        base.backdrop_blur(theme::clamped_backdrop_blur(blur_px, s))
     } else {
         base
     }

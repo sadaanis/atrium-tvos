@@ -172,6 +172,29 @@ pub fn scrim_overlay_vignette() -> Rgba {
     rgba(0x0b0e13e6)
 }
 
+#[must_use]
+pub fn wallpaper_web_scrim() -> Rgba {
+    rgba(0x0b0e1358)
+}
+
+#[must_use]
+pub fn wallpaper_contrast_scrim() -> gpui::Background {
+    linear_gradient(
+        180.0,
+        linear_color_stop(rgba(0x0b0e1340), 0.0),
+        linear_color_stop(rgba(0x0b0e1399), 1.0),
+    )
+}
+
+#[must_use]
+pub fn wallpaper_fallback_gradient() -> gpui::Background {
+    linear_gradient(
+        145.0,
+        linear_color_stop(rgba(0x1b2433ff), 0.0),
+        linear_color_stop(rgba(0x0b0e13ff), 0.78),
+    )
+}
+
 /// Maximum native element backdrop blur radius supported cleanly by our patched
 /// `gpui-ce 0.3.0` + `gpui_ce_wgpu` Linux renderer pipeline.
 pub const MAX_BACKDROP_BLUR_PX: f32 = 40.0;
@@ -384,26 +407,7 @@ pub fn diagram_svg(path: &str, w: Pixels, h: Pixels) -> impl IntoElement {
 }
 
 /// Ambient full-bleed backdrop backed by a downsampled Gaussian-blurred `gpui::Image`
-/// with smooth `300ms` crossfade on hero switches and a balanced charcoal scrim.
-#[must_use]
-pub fn ambient_backdrop_crossfade(
-    prev_image: Option<Arc<gpui::Image>>,
-    curr_image: Option<Arc<gpui::Image>>,
-    fade_generation: u64,
-    deep_scrim: bool,
-    opaque_fallback: bool,
-) -> impl IntoElement {
-    ambient_backdrop_crossfade_ms(
-        prev_image,
-        curr_image,
-        fade_generation,
-        deep_scrim,
-        opaque_fallback,
-        300,
-    )
-}
-
-/// Same as [`ambient_backdrop_crossfade`] with an explicit transition duration in milliseconds.
+/// with an explicit crossfade duration in milliseconds and a balanced charcoal scrim.
 #[must_use]
 pub fn ambient_backdrop_crossfade_ms(
     prev_image: Option<Arc<gpui::Image>>,

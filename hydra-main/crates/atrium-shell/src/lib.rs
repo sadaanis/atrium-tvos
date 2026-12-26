@@ -14,4 +14,6 @@ pub mod profiles;
 pub mod router;
 pub mod store_api;
 pub mod telemetry;
+pub mod theme_manager;
 pub mod tvd_client;
+pub mod wallpaper;

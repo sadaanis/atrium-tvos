@@ -12,8 +12,11 @@ use std::time::Instant;
 
 use atrium_ipc::GpuVendor;
 use atrium_shell::launcher;
-use atrium_shell::router::{DisplaySubTab, OverlayMode, SettingsCategory, ShellRoute, StoreTab};
-use gpui::{Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div};
+use atrium_shell::router::{
+    AppearanceSubTab, DisplaySubTab, OverlayMode, SettingsCategory, ShellRoute, StoreTab,
+};
+use atrium_shell::wallpaper::{ProceduralPreset, WallpaperBackendKind, detect_video_hwaccel_label};
+use gpui::{Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div, rgb};
 
 use super::components::{self, GlassVariant};
 use super::input::{ActionPrompt, UiAction};
@@ -38,7 +41,7 @@ impl AtriumShellView {
             .flex_col()
             .justify_between()
             .overflow_hidden()
-            .child(theme::ambient_backdrop_dynamic(None, 0.0, true, opaque))
+            // Transparent backdrop lets the root WallpaperLayer visibly refract behind Liquid Glass!
             // Header
             .child(
                 div()
@@ -229,6 +232,9 @@ impl AtriumShellView {
                                 SettingsCategory::DisplayAndUpscaling => self
                                     .render_settings_display(s, opaque, cx)
                                     .into_any_element(),
+                                SettingsCategory::Appearance => self
+                                    .render_settings_appearance(s, opaque, cx)
+                                    .into_any_element(),
                                 SettingsCategory::AudioAndTvControl => {
                                     self.render_settings_audio(s, opaque, cx).into_any_element()
                                 }
@@ -265,6 +271,638 @@ impl AtriumShellView {
                 s,
                 opaque,
             ))
+            .when(self.theme_import_modal_open, |d| {
+                d.child(self.render_theme_import_modal(s, opaque, cx))
+            })
+    }
+
+    fn render_settings_appearance(
+        &self,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap(s.px(18.0))
+            // [PrevTab] Themes | Wallpaper [NextTab]
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(s.px(10.0))
+                    .child(components::action_badge(UiAction::PrevTab, &self.input, s))
+                    .children(
+                        AppearanceSubTab::ALL
+                            .into_iter()
+                            .enumerate()
+                            .map(|(ti, tab)| {
+                                let active = tab == self.appearance_sub_tab;
+                                let fid = format!("settings:appearance_tab:{ti}");
+                                let focused = self.focus.is_focused(&fid);
+                                components::apply_focus_border(
+                                    components::apply_selected_surface(
+                                        components::glass_surface(GlassVariant::Pill, s, opaque)
+                                            .px(s.px(20.0))
+                                            .py(s.px(8.0))
+                                            .cursor_pointer()
+                                            .on_mouse_down(
+                                                gpui::MouseButton::Left,
+                                                cx.listener(move |v, _, _, cx| {
+                                                    v.appearance_sub_tab = tab;
+                                                    v.focus.set(format!(
+                                                        "settings:appearance_tab:{ti}"
+                                                    ));
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .text_size(s.px(14.0))
+                                            .font_weight(if active {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::MEDIUM
+                                            })
+                                            .text_color(if active {
+                                                theme::text_primary()
+                                            } else {
+                                                theme::text_secondary()
+                                            })
+                                            .child(tab.label()),
+                                        active && !focused,
+                                        opaque,
+                                    ),
+                                    focused,
+                                )
+                            }),
+                    )
+                    .child(components::action_badge(UiAction::NextTab, &self.input, s)),
+            )
+            .child(match self.appearance_sub_tab {
+                AppearanceSubTab::Themes => self
+                    .render_appearance_themes_tab(s, opaque, cx)
+                    .into_any_element(),
+                AppearanceSubTab::Wallpaper => self
+                    .render_appearance_wallpaper_tab(s, opaque, cx)
+                    .into_any_element(),
+            })
+    }
+
+    fn render_appearance_themes_tab(
+        &self,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let active_id = self.active_theme.id.clone();
+        let themes_root_label = atrium_shell::theme_manager::themes_dir()
+            .display()
+            .to_string();
+        let pointer_mode = self.input.is_pointer_mode();
+        let cards_per_row = 3usize;
+        let rows: Vec<Vec<_>> = self
+            .discovered_themes
+            .chunks(cards_per_row)
+            .map(|c| c.to_vec())
+            .collect();
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(s.px(16.0))
+            .children(rows.into_iter().enumerate().map(|(ri, row)| {
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .gap(s.gutter_sm())
+                    .children(row.into_iter().enumerate().map(|(ci, th)| {
+                        let idx = ri * cards_per_row + ci;
+                        let is_active = th.id == active_id;
+                        let fid = format!("settings:theme:{idx}");
+                        let focused = self.focus.is_focused(&fid);
+                        let th_id = th.id.clone();
+                        let compiled = atrium_shell::theme_manager::compile_hydra_css(
+                            &th.css_code,
+                            self.router.policy.reduced_motion,
+                        );
+                        let meta_line = if th.is_builtin {
+                            if compiled.has_animations {
+                                format!("Built-in • {} rules • @keyframes", compiled.css_rule_count)
+                            } else if compiled.css_rule_count > 0 {
+                                format!("Built-in • {} rules", compiled.css_rule_count)
+                            } else {
+                                "Built-in • Default Liquid Glass".to_string()
+                            }
+                        } else if th.html_path.is_some() {
+                            "Custom • HTML5 + CSS Bundle".to_string()
+                        } else {
+                            format!("Custom • {} rules", compiled.css_rule_count)
+                        };
+                        let has_sound = th.achievement_sound.is_some();
+                        let swatch_bg = th.swatch_bg;
+                        let swatch_card = th.swatch_card;
+                        let swatch_accent = th.swatch_accent;
+                        components::apply_focus_border(
+                            components::apply_pointer_hover(
+                                components::apply_selected_surface(
+                                    components::glass_surface(GlassVariant::Card, s, opaque)
+                                        .flex_1()
+                                        .min_w_0()
+                                        .h(s.px(196.0))
+                                        .flex()
+                                        .flex_col()
+                                        .overflow_hidden()
+                                        .cursor_pointer()
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Left,
+                                            cx.listener(move |v, _, _, cx| {
+                                                v.apply_theme_by_id(&th_id, cx);
+                                                v.focus.set(format!("settings:theme:{idx}"));
+                                            }),
+                                        )
+                                        // Live visual swatch preview strip
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .h(s.px(100.0))
+                                                .bg(rgb(swatch_bg))
+                                                .p(s.px(14.0))
+                                                .flex()
+                                                .flex_row()
+                                                .items_end()
+                                                .justify_between()
+                                                .child(
+                                                    div()
+                                                        .w(gpui::relative(0.62))
+                                                        .h(s.px(52.0))
+                                                        .rounded(s.r_tag())
+                                                        .bg(rgb(swatch_card))
+                                                        .border_1()
+                                                        .border_color(theme::border_sheen())
+                                                        .p(s.px(10.0))
+                                                        .flex()
+                                                        .flex_col()
+                                                        .justify_center()
+                                                        .gap(s.px(5.0))
+                                                        .child(
+                                                            div()
+                                                                .w(gpui::relative(0.65))
+                                                                .h(s.px(5.0))
+                                                                .rounded(s.r_pill())
+                                                                .bg(rgb(swatch_accent)),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .w(gpui::relative(0.42))
+                                                                .h(s.px(4.0))
+                                                                .rounded(s.r_pill())
+                                                                .bg(theme::text_muted()),
+                                                        ),
+                                                )
+                                                .when(has_sound, |d| {
+                                                    d.child(components::badge_pill(
+                                                        "Sound", true, s,
+                                                    ))
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .p(s.px(14.0))
+                                                .flex()
+                                                .flex_col()
+                                                .gap(s.px(4.0))
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_row()
+                                                        .items_center()
+                                                        .justify_between()
+                                                        .gap(s.px(8.0))
+                                                        .child(
+                                                            s.title_card(div())
+                                                                .truncate()
+                                                                .child(th.name),
+                                                        )
+                                                        .when(is_active, |d| {
+                                                            d.child(components::badge_pill(
+                                                                "Active", true, s,
+                                                            ))
+                                                        }),
+                                                )
+                                                .child(
+                                                    s.caption_meta(div())
+                                                        .truncate()
+                                                        .child(meta_line),
+                                                ),
+                                        ),
+                                    is_active && !focused,
+                                    opaque,
+                                ),
+                                pointer_mode && !focused,
+                                opaque,
+                            ),
+                            focused,
+                        )
+                    }))
+                    .children(
+                        (0..cards_per_row.saturating_sub(0)).filter_map(|_| None::<gpui::Div>),
+                    )
+            }))
+            .child(self.setting_action_row(
+                "plus",
+                "Import Hydra CSS Theme",
+                format!("Scan folder: {themes_root_label}"),
+                "Import",
+                s,
+                opaque,
+                cx,
+                |v, cx| {
+                    v.open_theme_import_modal(cx);
+                },
+            ))
+            .child(self.setting_action_row(
+                "refresh",
+                "Reload Themes from Disk",
+                "Rescans theme.css, index.html, custom fonts, and achievement sounds".to_string(),
+                "Reload",
+                s,
+                opaque,
+                cx,
+                |v, cx| {
+                    v.reload_themes_async(cx);
+                },
+            ))
+            .child(
+                self.setting_action_row(
+                    "volume",
+                    "Test Achievement Unlock Sound",
+                    self.active_theme
+                        .achievement_sound
+                        .as_ref()
+                        .and_then(|p| p.file_name())
+                        .map(|n| format!("Custom sound: {}", n.to_string_lossy()))
+                        .unwrap_or_else(|| {
+                            format!(
+                                "Active theme: {} (built-in console unlock chime)",
+                                self.active_theme.name
+                            )
+                        }),
+                    "Play",
+                    s,
+                    opaque,
+                    cx,
+                    |v, cx| {
+                        if !atrium_shell::theme_manager::play_achievement_sound(
+                            v.active_theme.achievement_sound.as_deref(),
+                        ) {
+                            v.play_cue(atrium_shell::audio_haptics::UiCue::ConfirmChime);
+                        }
+                        v.set_toast("Played unlock sound preview");
+                        cx.notify();
+                    },
+                ),
+            )
+    }
+
+    fn render_appearance_wallpaper_tab(
+        &self,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let active_backend = self.wallpaper.backend;
+        let pointer_mode = self.input.is_pointer_mode();
+        let guard_label = if self.wallpaper.is_suspended() {
+            "Suspended • 0% GPU/CPU"
+        } else {
+            "Active • Behind Glass"
+        };
+        let guard_detail = if let Some(client) = &self.tvd_active_client {
+            format!("Paused for fullscreen client: {client}")
+        } else {
+            self.wallpaper.last_status.clone()
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(s.px(16.0))
+            // 5 Backend selector cards (3 + 2 clean rows)
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .gap(s.gutter_sm())
+                    .child(self.render_wallpaper_backend_card(
+                        0,
+                        WallpaperBackendKind::ALL[0],
+                        active_backend == WallpaperBackendKind::ALL[0],
+                        pointer_mode,
+                        s,
+                        opaque,
+                        cx,
+                    ))
+                    .child(self.render_wallpaper_backend_card(
+                        1,
+                        WallpaperBackendKind::ALL[1],
+                        active_backend == WallpaperBackendKind::ALL[1],
+                        pointer_mode,
+                        s,
+                        opaque,
+                        cx,
+                    ))
+                    .child(self.render_wallpaper_backend_card(
+                        2,
+                        WallpaperBackendKind::ALL[2],
+                        active_backend == WallpaperBackendKind::ALL[2],
+                        pointer_mode,
+                        s,
+                        opaque,
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .gap(s.gutter_sm())
+                    .child(self.render_wallpaper_backend_card(
+                        3,
+                        WallpaperBackendKind::ALL[3],
+                        active_backend == WallpaperBackendKind::ALL[3],
+                        pointer_mode,
+                        s,
+                        opaque,
+                        cx,
+                    ))
+                    .child(self.render_wallpaper_backend_card(
+                        4,
+                        WallpaperBackendKind::ALL[4],
+                        active_backend == WallpaperBackendKind::ALL[4],
+                        pointer_mode,
+                        s,
+                        opaque,
+                        cx,
+                    )),
+            )
+            // Contextual backend options
+            .when(
+                active_backend == WallpaperBackendKind::ProceduralShader,
+                |d| {
+                    d.child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .gap(s.gutter_sm())
+                            .children(ProceduralPreset::ALL.into_iter().enumerate().map(
+                                |(pi, preset)| {
+                                    let selected = self.wallpaper.preset == preset;
+                                    let fid = format!("settings:shader:{pi}");
+                                    let focused = self.focus.is_focused(&fid);
+                                    components::apply_focus_border(
+                                        components::apply_pointer_hover(
+                                            components::apply_selected_surface(
+                                                components::glass_surface(
+                                                    GlassVariant::Card,
+                                                    s,
+                                                    opaque,
+                                                )
+                                                .flex_1()
+                                                .min_w_0()
+                                                .p(s.px(16.0))
+                                                .flex()
+                                                .flex_col()
+                                                .gap(s.px(4.0))
+                                                .cursor_pointer()
+                                                .on_mouse_down(
+                                                    gpui::MouseButton::Left,
+                                                    cx.listener(move |v, _, _, cx| {
+                                                        v.set_shader_preset(preset, cx);
+                                                        v.focus
+                                                            .set(format!("settings:shader:{pi}"));
+                                                    }),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_row()
+                                                        .items_center()
+                                                        .justify_between()
+                                                        .child(
+                                                            s.title_card(div())
+                                                                .child(preset.label()),
+                                                        )
+                                                        .when(selected, |dd| {
+                                                            dd.child(components::badge_pill(
+                                                                "Active", true, s,
+                                                            ))
+                                                        }),
+                                                )
+                                                .child(
+                                                    s.caption_meta(div())
+                                                        .child(preset.description()),
+                                                ),
+                                                selected && !focused,
+                                                opaque,
+                                            ),
+                                            pointer_mode && !focused,
+                                            opaque,
+                                        ),
+                                        focused,
+                                    )
+                                },
+                            )),
+                    )
+                },
+            )
+            .when(active_backend == WallpaperBackendKind::LoopingVideo, |d| {
+                d.child(self.setting_value_row(
+                    "film",
+                    "Hardware Video Decoder",
+                    detect_video_hwaccel_label(),
+                    s,
+                    opaque,
+                    cx,
+                    |_, _| {},
+                ))
+            })
+            // Mandatory 0% In-Game Overhead Guard telemetry card
+            .child(
+                components::glass_surface(GlassVariant::Card, s, opaque)
+                    .w_full()
+                    .p(s.px(20.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(s.px(4.0))
+                            .child(s.micro_label(div()).child("IN-GAME OVERHEAD GUARD"))
+                            .child(s.body(div()).child(guard_detail)),
+                    )
+                    .child(components::badge_pill(guard_label, true, s)),
+            )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_wallpaper_backend_card(
+        &self,
+        idx: usize,
+        kind: WallpaperBackendKind,
+        selected: bool,
+        pointer_mode: bool,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let fid = format!("settings:wp:{idx}");
+        let focused = self.focus.is_focused(&fid);
+        components::apply_focus_border(
+            components::apply_pointer_hover(
+                components::apply_selected_surface(
+                    components::glass_surface(GlassVariant::Card, s, opaque)
+                        .flex_1()
+                        .min_w_0()
+                        .h(s.px(112.0))
+                        .p(s.px(16.0))
+                        .flex()
+                        .flex_col()
+                        .justify_between()
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(move |v, _, _, cx| {
+                                v.set_wallpaper_backend(kind, cx);
+                                v.focus.set(format!("settings:wp:{idx}"));
+                            }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .child(theme::icon_svg(kind.icon_name(), s.px(20.0), selected))
+                                .when(selected, |d| {
+                                    d.child(components::badge_pill("Active", true, s))
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(s.px(2.0))
+                                .child(s.title_card(div()).truncate().child(kind.label()))
+                                .child(s.caption_meta(div()).truncate().child(kind.description())),
+                        ),
+                    selected && !focused,
+                    opaque,
+                ),
+                pointer_mode && !focused,
+                opaque,
+            ),
+            focused,
+        )
+    }
+
+    fn render_theme_import_modal(
+        &self,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let preview = if self.theme_import_input.is_empty() {
+            "/path/to/theme-folder or https://.../theme.css|".to_string()
+        } else {
+            format!("{}|", self.theme_import_input)
+        };
+        div()
+            .absolute()
+            .inset_0()
+            .bg(theme::scrim_deep())
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(s.margin_x())
+            .child(
+                components::glass_surface(GlassVariant::Panel, s, opaque)
+                    .w(s.px(660.0))
+                    .p(s.px(32.0))
+                    .flex()
+                    .flex_col()
+                    .gap(s.px(18.0))
+                    .child(s.title_page(div()).child("Import Hydra CSS Theme"))
+                    .child(s.body(div()).child(
+                        "Type a local folder path containing theme.css / index.html, or an HTTPS URL to a CSS file.",
+                    ))
+                    .child(components::apply_focus_border(
+                        components::glass_surface(GlassVariant::Inset, s, opaque)
+                            .w_full()
+                            .h(s.px(50.0))
+                            .px(s.px(16.0))
+                            .flex()
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_size(s.px(15.0))
+                                    .text_color(if self.theme_import_input.is_empty() {
+                                        theme::text_muted()
+                                    } else {
+                                        theme::text_primary()
+                                    })
+                                    .truncate()
+                                    .child(preview),
+                            ),
+                        self.focus.is_focused("modal:theme_import:input"),
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_end()
+                            .gap(s.px(12.0))
+                            .child(
+                                components::glass_pill_button(
+                                    "Cancel",
+                                    None,
+                                    self.focus.is_focused("modal:theme_import:cancel"),
+                                    s,
+                                    opaque,
+                                )
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(|v, _, _, cx| {
+                                        v.close_theme_import_modal(cx);
+                                    }),
+                                ),
+                            )
+                            .child(
+                                components::primary_pill_button(
+                                    "Import Theme",
+                                    Some("download"),
+                                    self.focus.is_focused("modal:theme_import:submit"),
+                                    false,
+                                    s,
+                                )
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(|v, _, _, cx| {
+                                        v.submit_theme_import(cx);
+                                    }),
+                                ),
+                            ),
+                    ),
+            )
     }
 
     fn render_settings_display(
