@@ -184,7 +184,8 @@ pub async fn probe_local_jellyfin_public() -> (bool, Option<String>) {
     let Ok(Ok(mut stream)) = connect else {
         return (false, None);
     };
-    let req = b"GET /System/Info/Public HTTP/1.1\r\nHost: 127.0.0.1:8096\r\nConnection: close\r\n\r\n";
+    let req =
+        b"GET /System/Info/Public HTTP/1.1\r\nHost: 127.0.0.1:8096\r\nConnection: close\r\n\r\n";
     if tokio::time::timeout(Duration::from_millis(400), stream.write_all(req))
         .await
         .is_err()
@@ -334,7 +335,11 @@ impl MediaService {
                 &["start", "jellyfin.service"],
                 "Started system Jellyfin service",
             ),
-            ("podman", &["start", "jellyfin"], "Started Jellyfin container"),
+            (
+                "podman",
+                &["start", "jellyfin"],
+                "Started Jellyfin container",
+            ),
         ];
         for (bin, args, ok_msg) in attempts {
             if let Ok(st) = Command::new(bin)

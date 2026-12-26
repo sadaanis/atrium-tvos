@@ -56,10 +56,7 @@ pub fn clean_steam_text(raw: &str) -> String {
         .replace("&nbsp;", " ")
         .replace("&trade;", "™")
         .replace("&reg;", "®");
-    decoded
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    decoded.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// A live store entry from Hydra, Steam, Epic Games, or Flathub.
@@ -232,8 +229,19 @@ pub async fn prefetch_store_artwork(
     while join_set.join_next().await.is_some() {}
 }
 
+/// TTL for persisted API metadata cache rows inside `atrium.db` (`24h`).
+const METADATA_CACHE_TTL_SECS: i64 = 86_400;
+
+/// Cached JSON payload stored inside `atrium.db` `metadata_cache.json_blob`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct PersistedDetailBlob {
+    short_description: Option<String>,
+    screenshot_urls: Vec<String>,
+}
+
 /// Fetches full Game Detail metadata (`hero_key`, `cover_key`, real Steam `short_description`,
-/// and up to 3 aligned 16:9 gameplay screenshot cache keys) asynchronously and caches the result.
+/// and up to 3 aligned 16:9 gameplay screenshot cache keys) asynchronously and caches the result
+/// both in memory and inside crash-safe `atrium.db` (`metadata_cache`, 24h TTL).
 pub async fn fetch_game_detail_metadata(
     entry_id: &str,
     steam_appid: Option<u32>,
@@ -244,6 +252,14 @@ pub async fn fetch_game_detail_metadata(
     if let Some(cached) = get_cached_detail_metadata(entry_id) {
         return cached;
     }
+
+    // Consult crash-safe SQLite metadata_cache (24h TTL) before issuing network requests.
+    let now = atrium_db::now_unix_secs();
+    let db_opt = atrium_db::AtriumDb::open_default().ok().map(|(db, _)| db);
+    let persisted_hit: Option<PersistedDetailBlob> = db_opt
+        .as_ref()
+        .and_then(|db| db.get_fresh_metadata_cache(entry_id, now).ok().flatten())
+        .and_then(|row| serde_json::from_str(&row.json_blob).ok());
 
     let Ok(client) = reqwest::Client::builder()
         .user_agent("AtriumTVOS/1.0")
@@ -307,54 +323,82 @@ pub async fn fetch_game_detail_metadata(
         }
     }
 
-    // 3. Fetch real short_description & up to 3 gameplay screenshots from Steam appdetails.
+    // 3. Fetch real short_description & up to 3 gameplay screenshots (using atrium.db cache if fresh).
     let mut short_description = None;
     let mut screenshot_keys = Vec::new();
     if let Some(appid) = steam_appid {
-        let url = format!("https://store.steampowered.com/api/appdetails?appids={appid}&l=english");
-        if let Ok(resp) = client
-            .get(&url)
-            .timeout(std::time::Duration::from_secs(6))
-            .send()
-            .await
-            && resp.status().is_success()
-            && let Ok(val) = resp.json::<serde_json::Value>().await
-        {
-            let key_str = appid.to_string();
-            let data = &val[&key_str]["data"];
-            if let Some(desc_raw) = data["short_description"].as_str() {
-                let cleaned = clean_steam_text(desc_raw);
-                if !cleaned.is_empty() {
-                    short_description = Some(cleaned);
-                }
-            }
-            if let Some(shots) = data["screenshots"].as_array() {
-                let mut join_set = tokio::task::JoinSet::new();
-                for (i, shot) in shots.iter().take(3).enumerate() {
-                    let Some(shot_url) = shot["path_thumbnail"]
-                        .as_str()
-                        .or_else(|| shot["path_full"].as_str())
-                        .map(ToString::to_string)
-                    else {
-                        continue;
-                    };
-                    let c = client.clone();
-                    let k = format!("detail:ss:{appid}:{i}");
-                    join_set.spawn(async move {
-                        artwork::fetch_remote_image(&c, &k, &shot_url)
-                            .await
-                            .map(|loaded| (i, loaded))
-                    });
-                }
-                let mut ordered_shots: Vec<(usize, String)> = Vec::new();
-                while let Some(res) = join_set.join_next().await {
-                    if let Ok(Some(pair)) = res {
-                        ordered_shots.push(pair);
+        let mut shot_urls: Vec<String> = Vec::new();
+        if let Some(blob) = persisted_hit {
+            short_description = blob.short_description;
+            shot_urls = blob.screenshot_urls;
+        } else {
+            let url =
+                format!("https://store.steampowered.com/api/appdetails?appids={appid}&l=english");
+            if let Ok(resp) = client
+                .get(&url)
+                .timeout(std::time::Duration::from_secs(6))
+                .send()
+                .await
+                && resp.status().is_success()
+                && let Ok(val) = resp.json::<serde_json::Value>().await
+            {
+                let key_str = appid.to_string();
+                let data = &val[&key_str]["data"];
+                if let Some(desc_raw) = data["short_description"].as_str() {
+                    let cleaned = clean_steam_text(desc_raw);
+                    if !cleaned.is_empty() {
+                        short_description = Some(cleaned);
                     }
                 }
-                ordered_shots.sort_by_key(|(i, _)| *i);
-                screenshot_keys = ordered_shots.into_iter().map(|(_, k)| k).collect();
+                if let Some(shots) = data["screenshots"].as_array() {
+                    shot_urls = shots
+                        .iter()
+                        .take(3)
+                        .filter_map(|shot| {
+                            shot["path_thumbnail"]
+                                .as_str()
+                                .or_else(|| shot["path_full"].as_str())
+                                .map(ToString::to_string)
+                        })
+                        .collect();
+                }
+                if let Some(db) = &db_opt
+                    && (short_description.is_some() || !shot_urls.is_empty())
+                    && let Ok(json_blob) = serde_json::to_string(&PersistedDetailBlob {
+                        short_description: short_description.clone(),
+                        screenshot_urls: shot_urls.clone(),
+                    })
+                {
+                    let _ = db.put_metadata_cache(&atrium_db::MetadataCacheEntry {
+                        game_key: entry_id.to_string(),
+                        json_blob,
+                        protondb_tier: None,
+                        fetched_at: now,
+                        ttl_secs: METADATA_CACHE_TTL_SECS,
+                    });
+                }
             }
+        }
+
+        if !shot_urls.is_empty() {
+            let mut join_set = tokio::task::JoinSet::new();
+            for (i, shot_url) in shot_urls.into_iter().take(3).enumerate() {
+                let c = client.clone();
+                let k = format!("detail:ss:{appid}:{i}");
+                join_set.spawn(async move {
+                    artwork::fetch_remote_image(&c, &k, &shot_url)
+                        .await
+                        .map(|loaded| (i, loaded))
+                });
+            }
+            let mut ordered_shots: Vec<(usize, String)> = Vec::new();
+            while let Some(res) = join_set.join_next().await {
+                if let Ok(Some(pair)) = res {
+                    ordered_shots.push(pair);
+                }
+            }
+            ordered_shots.sort_by_key(|(i, _)| *i);
+            screenshot_keys = ordered_shots.into_iter().map(|(_, k)| k).collect();
         }
     }
 
@@ -535,9 +579,11 @@ async fn fetch_steam_featured(client: &reqwest::Client) -> Vec<StoreEntry> {
                     "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}/library_600x900_2x.jpg"
                 ));
                 // Landscape header for 2x2 Store cards.
-                let cover_url = banner_url
-                    .clone()
-                    .or_else(|| item["large_capsule_image"].as_str().map(ToString::to_string));
+                let cover_url = banner_url.clone().or_else(|| {
+                    item["large_capsule_image"]
+                        .as_str()
+                        .map(ToString::to_string)
+                });
                 out.push(StoreEntry {
                     id: format!("steam:{appid}"),
                     title: title.to_string(),
@@ -604,9 +650,11 @@ async fn fetch_steam_featured(client: &reqwest::Client) -> Vec<StoreEntry> {
             let poster_url = Some(format!(
                 "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}/library_600x900_2x.jpg"
             ));
-            let cover_url = banner_url
-                .clone()
-                .or_else(|| item["large_capsule_image"].as_str().map(ToString::to_string));
+            let cover_url = banner_url.clone().or_else(|| {
+                item["large_capsule_image"]
+                    .as_str()
+                    .map(ToString::to_string)
+            });
             out.push(StoreEntry {
                 id: format!("steam:{appid}"),
                 title: title.to_string(),
@@ -664,11 +712,9 @@ async fn fetch_epic_catalog(client: &reqwest::Client) -> Vec<StoreEntry> {
                     }
                     let cover_url = slide["image"]["src"].as_str().map(ToString::to_string);
                     let hero_url = cover_url.clone();
-                    let slug = slide["link"]["src"].as_str().map(|s| {
-                        s.trim_start_matches("/p/")
-                            .trim_matches('/')
-                            .to_string()
-                    });
+                    let slug = slide["link"]["src"]
+                        .as_str()
+                        .map(|s| s.trim_start_matches("/p/").trim_matches('/').to_string());
                     let desc = slide["description"]
                         .as_str()
                         .unwrap_or("Featured on Epic Games Store.")
@@ -1013,7 +1059,6 @@ async fn fetch_flathub_apps(client: &reqwest::Client) -> Vec<StoreEntry> {
 
     out
 }
-
 
 #[cfg(test)]
 mod tests {

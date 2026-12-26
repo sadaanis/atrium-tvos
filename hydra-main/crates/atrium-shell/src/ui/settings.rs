@@ -152,47 +152,50 @@ impl AtriumShellView {
                                     let focused = self.focus.is_focused(&fid);
                                     components::apply_focus_border(
                                         components::apply_selected_surface(
-                                            components::glass_surface(GlassVariant::Card, s, opaque)
-                                                .w_full()
-                                                .h(s.px(54.0))
-                                                .px(s.px(18.0))
-                                                .flex()
-                                                .flex_row()
-                                                .items_center()
-                                                .gap(s.px(12.0))
-                                                .cursor_pointer()
-                                                .on_mouse_down(
-                                                    gpui::MouseButton::Left,
-                                                    cx.listener(move |v, _, _, cx| {
-                                                        v.router.navigate(
-                                                            ShellRoute::Settings(cat),
-                                                            Instant::now(),
-                                                        );
-                                                        v.focus
-                                                            .reset_to(format!("settings:cat:{idx}"));
-                                                        cx.notify();
-                                                    }),
-                                                )
-                                                .child(theme::icon_svg(
-                                                    cat.icon_name(),
-                                                    s.px(19.0),
-                                                    active,
-                                                ))
-                                                .child(
-                                                    div()
-                                                        .text_size(s.px(15.0))
-                                                        .font_weight(if active {
-                                                            FontWeight::SEMIBOLD
-                                                        } else {
-                                                            FontWeight::MEDIUM
-                                                        })
-                                                        .text_color(if active {
-                                                            theme::text_primary()
-                                                        } else {
-                                                            theme::text_secondary()
-                                                        })
-                                                        .child(cat.label()),
-                                                ),
+                                            components::glass_surface(
+                                                GlassVariant::Card,
+                                                s,
+                                                opaque,
+                                            )
+                                            .w_full()
+                                            .h(s.px(54.0))
+                                            .px(s.px(18.0))
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(s.px(12.0))
+                                            .cursor_pointer()
+                                            .on_mouse_down(
+                                                gpui::MouseButton::Left,
+                                                cx.listener(move |v, _, _, cx| {
+                                                    v.router.navigate(
+                                                        ShellRoute::Settings(cat),
+                                                        Instant::now(),
+                                                    );
+                                                    v.focus.reset_to(format!("settings:cat:{idx}"));
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .child(theme::icon_svg(
+                                                cat.icon_name(),
+                                                s.px(19.0),
+                                                active,
+                                            ))
+                                            .child(
+                                                div()
+                                                    .text_size(s.px(15.0))
+                                                    .font_weight(if active {
+                                                        FontWeight::SEMIBOLD
+                                                    } else {
+                                                        FontWeight::MEDIUM
+                                                    })
+                                                    .text_color(if active {
+                                                        theme::text_primary()
+                                                    } else {
+                                                        theme::text_secondary()
+                                                    })
+                                                    .child(cat.label()),
+                                            ),
                                             active && !focused,
                                             opaque,
                                         ),
@@ -535,7 +538,9 @@ impl AtriumShellView {
             .child(self.setting_toggle_row(
                 "refresh",
                 "Variable Refresh Rate (VRR / Adaptive Sync)",
-                Some(&format!("Detected {mode_count} compositor/DRM display mode(s)")),
+                Some(&format!(
+                    "Detected {mode_count} compositor/DRM display mode(s)"
+                )),
                 self.vrr_enabled,
                 s,
                 opaque,

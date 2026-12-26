@@ -299,15 +299,9 @@ impl AtriumShellView {
                                     .render_sidebar_upscaling(s, opaque, cx)
                                     .into_any_element(),
                                 2 => self.render_sidebar_controls(s).into_any_element(),
-                                3 => self
-                                    .render_sidebar_audio(s, opaque, cx)
-                                    .into_any_element(),
-                                4 => self
-                                    .render_sidebar_bridge(s, opaque, cx)
-                                    .into_any_element(),
-                                _ => self
-                                    .render_sidebar_power(s, opaque, cx)
-                                    .into_any_element(),
+                                3 => self.render_sidebar_audio(s, opaque, cx).into_any_element(),
+                                4 => self.render_sidebar_bridge(s, opaque, cx).into_any_element(),
+                                _ => self.render_sidebar_power(s, opaque, cx).into_any_element(),
                             }),
                     ),
             )
@@ -347,7 +341,11 @@ impl AtriumShellView {
             .flex()
             .flex_col()
             .gap(s.px(22.0))
-            .child(panel_header("PERFORMANCE", "Live host telemetry & power limits", s))
+            .child(panel_header(
+                "PERFORMANCE",
+                "Live host telemetry & power limits",
+                s,
+            ))
             .child(
                 div()
                     .w_full()
@@ -414,39 +412,35 @@ impl AtriumShellView {
                 "Per-game temporal & spatial scaling override",
                 s,
             ))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(s.gutter_sm())
-                    .children(options.into_iter().enumerate().map(|(i, label)| {
-                        let selected = self.upscaler_idx == i;
-                        components::apply_selected_surface(
-                            components::glass_surface(GlassVariant::Card, s, opaque)
-                                .flex_1()
-                                .p(s.px(22.0))
-                                .flex()
-                                .flex_col()
-                                .gap(s.px(6.0))
-                                .cursor_pointer()
-                                .on_mouse_down(
-                                    gpui::MouseButton::Left,
-                                    cx.listener(move |v, _, _, cx| {
-                                        v.upscaler_idx = i;
-                                        cx.notify();
-                                    }),
-                                )
-                                .child(s.title_card(div()).child(label))
-                                .child(s.caption_meta(div()).child(if selected {
-                                    "Active"
-                                } else {
-                                    "Click to select"
-                                })),
-                            selected,
-                            opaque,
-                        )
-                    })),
-            )
+            .child(div().flex().flex_row().gap(s.gutter_sm()).children(
+                options.into_iter().enumerate().map(|(i, label)| {
+                    let selected = self.upscaler_idx == i;
+                    components::apply_selected_surface(
+                        components::glass_surface(GlassVariant::Card, s, opaque)
+                            .flex_1()
+                            .p(s.px(22.0))
+                            .flex()
+                            .flex_col()
+                            .gap(s.px(6.0))
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(move |v, _, _, cx| {
+                                    v.upscaler_idx = i;
+                                    cx.notify();
+                                }),
+                            )
+                            .child(s.title_card(div()).child(label))
+                            .child(s.caption_meta(div()).child(if selected {
+                                "Active"
+                            } else {
+                                "Click to select"
+                            })),
+                        selected,
+                        opaque,
+                    )
+                }),
+            ))
             .child(
                 components::glass_surface(GlassVariant::Card, s, opaque)
                     .w_full()
@@ -589,7 +583,11 @@ impl AtriumShellView {
                                         cx.notify();
                                     }),
                                 )
-                                .child(s.body(div()).text_color(theme::text_primary()).child(sink.label))
+                                .child(
+                                    s.body(div())
+                                        .text_color(theme::text_primary())
+                                        .child(sink.label),
+                                )
                                 .when(active, |d| {
                                     d.child(components::badge_pill("Active", true, s))
                                 }),
@@ -683,7 +681,14 @@ impl AtriumShellView {
                         opaque,
                         cx,
                         |v, cx| {
-                            let _ = Command::new("systemctl").arg("suspend").spawn();
+                            std::thread::spawn(|| {
+                                let _ = Command::new("systemctl")
+                                    .arg("suspend")
+                                    .stdin(std::process::Stdio::null())
+                                    .stdout(std::process::Stdio::null())
+                                    .stderr(std::process::Stdio::null())
+                                    .status();
+                            });
                             v.set_toast("Entering sleep…");
                             cx.notify();
                         },
@@ -696,7 +701,14 @@ impl AtriumShellView {
                         opaque,
                         cx,
                         |v, cx| {
-                            let _ = Command::new("systemctl").arg("reboot").spawn();
+                            std::thread::spawn(|| {
+                                let _ = Command::new("systemctl")
+                                    .arg("reboot")
+                                    .stdin(std::process::Stdio::null())
+                                    .stdout(std::process::Stdio::null())
+                                    .stderr(std::process::Stdio::null())
+                                    .status();
+                            });
                             v.set_toast("Rebooting…");
                             cx.notify();
                         },
@@ -709,7 +721,14 @@ impl AtriumShellView {
                         opaque,
                         cx,
                         |v, cx| {
-                            let _ = Command::new("systemctl").arg("poweroff").spawn();
+                            std::thread::spawn(|| {
+                                let _ = Command::new("systemctl")
+                                    .arg("poweroff")
+                                    .stdin(std::process::Stdio::null())
+                                    .stdout(std::process::Stdio::null())
+                                    .stderr(std::process::Stdio::null())
+                                    .status();
+                            });
                             v.set_toast("Shutting down…");
                             cx.notify();
                         },

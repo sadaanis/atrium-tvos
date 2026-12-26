@@ -26,6 +26,7 @@ serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 zbus = { version = "5", default-features = false, features = ["tokio"] }
+atrium-db = { path = "../../../atrium-os/crates/atrium-db" }
 atrium-ipc = { path = "../../../atrium-os/crates/atrium-ipc" }
 
 [lints.clippy]

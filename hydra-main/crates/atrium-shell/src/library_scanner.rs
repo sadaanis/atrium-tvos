@@ -115,7 +115,9 @@ pub fn scan_installed_library() -> Vec<InstalledItem> {
     if let Some(h) = &home {
         items.extend(scan_steam_games(h));
         items.extend(scan_heroic_epic(h));
-        items.extend(scan_atrium_manifest(&h.join(".local/share/atrium/games.json")));
+        items.extend(scan_atrium_manifest(
+            &h.join(".local/share/atrium/games.json"),
+        ));
     }
     items.extend(scan_atrium_manifest(Path::new(
         "/var/lib/atrium/games/manifest.json",
@@ -374,7 +376,8 @@ fn scan_steam_games(home: &Path) -> Vec<InstalledItem> {
                     cover_key = artwork::load_local_image(&key, &p);
                 }
                 if hero_key.is_none()
-                    && let Some(p) = find_steam_art(root, appid, &["library_hero.jpg", "header.jpg"])
+                    && let Some(p) =
+                        find_steam_art(root, appid, &["library_hero.jpg", "header.jpg"])
                 {
                     let key = format!("steam:hero:{appid}");
                     hero_key = artwork::load_local_image(&key, &p);
@@ -629,7 +632,10 @@ mod tests {
             "Steamworks Common Redistributables",
             228980
         ));
-        assert!(!is_steam_runtime_or_tool("Operation: Harsh Doorstop", 736590));
+        assert!(!is_steam_runtime_or_tool(
+            "Operation: Harsh Doorstop",
+            736590
+        ));
     }
 
     #[test]

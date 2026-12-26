@@ -406,9 +406,7 @@ impl AtriumShellView {
                                                             .truncate()
                                                             .child(*title),
                                                     )
-                                                    .child(
-                                                        s.caption_meta(div()).child("Settings"),
-                                                    ),
+                                                    .child(s.caption_meta(div()).child("Settings")),
                                             )
                                             .into_any_element()
                                     }

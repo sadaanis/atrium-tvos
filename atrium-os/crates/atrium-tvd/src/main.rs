@@ -39,6 +39,31 @@ async fn main() -> Result<()> {
         .init();
 
     let cli = Cli::parse();
+
+    // Open crash-safe local SQLite store (WAL + FULL sync) off the async runtime.
+    let db_handle = tokio::task::spawn_blocking(atrium_db::AtriumDb::open_default)
+        .await
+        .ok()
+        .and_then(|res| match res {
+            Ok((db, report)) => {
+                tracing::info!(
+                    path = %report.path.display(),
+                    journal_mode = %report.journal_mode,
+                    synchronous = report.synchronous,
+                    foreign_keys = report.foreign_keys,
+                    schema_version = report.schema_version,
+                    recovered = report.recovered_from_corruption,
+                    "atrium-db ready"
+                );
+                Some(db)
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "continuing without atrium-db");
+                None
+            }
+        });
+    let _db_guard = db_handle;
+
     let builder = if cli.session {
         connection::Builder::session().context("failed to open session D-Bus builder")?
     } else {

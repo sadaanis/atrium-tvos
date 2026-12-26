@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/atrium-ipc",
+    "crates/atrium-db",
     "crates/atrium-compositor",
     "crates/atrium-tvd",
     "crates/atrium-pam-pin",
@@ -21,12 +22,14 @@ publish = false
 
 [workspace.dependencies]
 atrium-ipc = { path = "crates/atrium-ipc" }
+atrium-db = { path = "crates/atrium-db" }
 atrium-pam-pin = { path = "crates/atrium-pam-pin" }
 anyhow = "1"
 argon2 = "0.5"
 clap = { version = "4", features = ["derive"] }
 libc = "0.2"
 rand_core = { version = "0.6", features = ["getrandom"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

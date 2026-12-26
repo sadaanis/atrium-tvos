@@ -59,7 +59,7 @@ pub fn load_profiles(active_user: &str) -> Vec<ConsoleProfile> {
     }]
 }
 
-/// Persists profiles atomically to `~/.local/share/atrium/profiles.json`.
+/// Persists profiles atomically via temporary file + rename (`~/.local/share/atrium/profiles.json`).
 pub fn save_profiles(profiles: &[ConsoleProfile]) -> Result<(), String> {
     let Some(path) = profiles_path() else {
         return Err("HOME is not set".into());
@@ -68,5 +68,7 @@ pub fn save_profiles(profiles: &[ConsoleProfile]) -> Result<(), String> {
         fs::create_dir_all(parent).map_err(|e| format!("failed to create profile dir: {e}"))?;
     }
     let json = serde_json::to_vec_pretty(profiles).map_err(|e| format!("encode error: {e}"))?;
-    fs::write(&path, json).map_err(|e| format!("write error: {e}"))
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, json).map_err(|e| format!("write temp error: {e}"))?;
+    fs::rename(&tmp, &path).map_err(|e| format!("atomic rename error: {e}"))
 }

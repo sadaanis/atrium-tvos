@@ -65,9 +65,9 @@ impl AtriumShellView {
         }
 
         let backdrop_img = filtered.first().and_then(|(_, it)| {
-            it.cover_key.as_deref().and_then(|k| {
-                artwork::get_blurred_backdrop(k).or_else(|| artwork::get_cached(k))
-            })
+            it.cover_key
+                .as_deref()
+                .and_then(|k| artwork::get_blurred_backdrop(k).or_else(|| artwork::get_cached(k)))
         });
 
         div()
@@ -506,8 +506,8 @@ impl AtriumShellView {
                 let fid = format!("store:card:{slot}");
                 let focused = active_focus == fid;
                 let is_app = card.is_app_icon;
-                let genre_badge = (!is_app && !card.genre_meta.is_empty())
-                    .then(|| card.genre_meta.clone());
+                let genre_badge =
+                    (!is_app && !card.genre_meta.is_empty()).then(|| card.genre_meta.clone());
 
                 let media_node = if is_app {
                     div()
@@ -526,7 +526,8 @@ impl AtriumShellView {
                 } else {
                     // Exact 460:215 / landscape container with ObjectFit::Contain so box-art logos
                     // (`Spider-Man`, `Red Dead Redemption 2`, `Ghost of Tsushima`) never slice!
-                    let art_content = match card.cover_key.as_deref().and_then(artwork::get_cached) {
+                    let art_content = match card.cover_key.as_deref().and_then(artwork::get_cached)
+                    {
                         Some(image) => img(ImageSource::Image(image))
                             .size_full()
                             .rounded(s.r_tag())
@@ -619,8 +620,7 @@ impl AtriumShellView {
                                         ),
                                 )
                                 .children(
-                                    genre_badge
-                                        .map(|g| components::badge_pill(&g, false, s)),
+                                    genre_badge.map(|g| components::badge_pill(&g, false, s)),
                                 ),
                         ),
                     focused,

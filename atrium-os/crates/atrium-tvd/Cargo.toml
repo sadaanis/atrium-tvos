@@ -12,6 +12,7 @@ name = "atrium-tvd"
 path = "src/main.rs"
 
 [dependencies]
+atrium-db.workspace = true
 atrium-ipc.workspace = true
 atrium-pam-pin.workspace = true
 anyhow.workspace = true

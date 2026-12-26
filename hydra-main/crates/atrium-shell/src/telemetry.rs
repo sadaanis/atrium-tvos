@@ -140,7 +140,10 @@ pub fn detect_display_modes() -> Vec<DisplayMode> {
 /// Detects real audio output sinks via `pactl list short sinks`.
 #[must_use]
 pub fn detect_audio_sinks() -> Vec<AudioSink> {
-    let Ok(out) = Command::new("pactl").args(["list", "short", "sinks"]).output() else {
+    let Ok(out) = Command::new("pactl")
+        .args(["list", "short", "sinks"])
+        .output()
+    else {
         return Vec::new();
     };
     if !out.status.success() {

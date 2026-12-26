@@ -88,9 +88,8 @@ impl AtriumShellView {
             .as_deref()
             .or(cover_key.as_deref())
             .or(poster_key.as_deref());
-        let prev_blurred_img = seed_key.and_then(|k| {
-            artwork::get_blurred_backdrop(k).or_else(|| artwork::get_cached(k))
-        });
+        let prev_blurred_img = seed_key
+            .and_then(|k| artwork::get_blurred_backdrop(k).or_else(|| artwork::get_cached(k)));
         let (curr_img, deep_scrim) = if let Some(hk) = hero_key.as_deref()
             && let Some(img) = artwork::get_cached(hk)
         {
@@ -272,9 +271,10 @@ impl AtriumShellView {
                                             .map(|b| components::badge_pill(&b, true, s)),
                                     ),
                             )
-                            .children(display_synopsis.map(|text| {
-                                s.body(div()).max_w(s.px(560.0)).child(text)
-                            }))
+                            .children(
+                                display_synopsis
+                                    .map(|text| s.body(div()).max_w(s.px(560.0)).child(text)),
+                            )
                             .child(
                                 div()
                                     .pt(s.px(6.0))

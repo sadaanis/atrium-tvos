@@ -422,9 +422,11 @@ impl AtriumShellView {
                         cx,
                     )),
             )
-            .child(s.caption_meta(div()).text_color(theme::text_muted()).child(
-                "Steam and Epic accounts are linked inside your session after sign-in.",
-            ))
+            .child(
+                s.caption_meta(div())
+                    .text_color(theme::text_muted())
+                    .child("Steam and Epic accounts are linked inside your session after sign-in."),
+            )
     }
 
     fn render_provider_row(
@@ -661,8 +663,15 @@ impl AtriumShellView {
                                     .flex()
                                     .flex_col()
                                     .gap(s.px(2.0))
-                                    .child(s.body(div()).text_color(theme::text_primary()).child("Controller PIN Lock"))
-                                    .child(s.caption_meta(div()).child("Optional 4-button lock on the Greeter")),
+                                    .child(
+                                        s.body(div())
+                                            .text_color(theme::text_primary())
+                                            .child("Controller PIN Lock"),
+                                    )
+                                    .child(
+                                        s.caption_meta(div())
+                                            .child("Optional 4-button lock on the Greeter"),
+                                    ),
                             )
                             .child(components::monochrome_toggle(
                                 self.new_profile_pin_enabled,

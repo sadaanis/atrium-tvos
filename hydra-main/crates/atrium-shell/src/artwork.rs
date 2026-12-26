@@ -234,7 +234,11 @@ pub async fn fetch_remote_image(client: &reqwest::Client, key: &str, url: &str) 
     if !resp.status().is_success() {
         return None;
     }
-    let is_svg = url.to_ascii_lowercase().split('?').next().is_some_and(|p| p.ends_with(".svg"));
+    let is_svg = url
+        .to_ascii_lowercase()
+        .split('?')
+        .next()
+        .is_some_and(|p| p.ends_with(".svg"));
     let bytes = resp.bytes().await.ok()?;
     if store_image_and_meta(key, &bytes, is_svg) {
         Some(key.to_string())
@@ -254,7 +258,10 @@ mod tests {
         let r = (tint >> 16) & 0xff;
         let g = (tint >> 8) & 0xff;
         let b = tint & 0xff;
-        assert!(r <= 52 && g <= 58 && b <= 68, "tint too bright: #{tint:06x}");
+        assert!(
+            r <= 52 && g <= 58 && b <= 68,
+            "tint too bright: #{tint:06x}"
+        );
         assert!(g > r, "expected green-leaning dark tint for Spotify green");
     }
 }

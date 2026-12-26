@@ -4,8 +4,8 @@
 
 use std::time::Duration;
 
-use atrium_shell::{artwork, assets};
 use atrium_shell::telemetry::SystemTelemetry;
+use atrium_shell::{artwork, assets};
 use gpui::{
     Animation, AnimationExt, Div, FontWeight, ImageSource, IntoElement, ObjectFit, ParentElement,
     Pixels, Styled, StyledImage, div, ease_out_quint, img, linear_color_stop, linear_gradient, px,
@@ -92,7 +92,7 @@ pub fn glass_surface(variant: GlassVariant, s: Scale, opaque_fallback: bool) -> 
             .border_color(theme::border_chrome()),
     };
     if !opaque_fallback && !matches!(variant, GlassVariant::Inset) {
-        base.backdrop_blur(s.px(26.0))
+        base.backdrop_blur(theme::clamped_backdrop_blur(26.0, s))
     } else {
         base
     }
@@ -100,12 +100,7 @@ pub fn glass_surface(variant: GlassVariant, s: Scale, opaque_fallback: bool) -> 
 
 /// Applies tactile `130ms` ease-out lift + crisp `2px` white focus border on the active element.
 #[must_use]
-pub fn apply_focus_motion(
-    el: Div,
-    focused: bool,
-    focus_gen: u64,
-    s: Scale,
-) -> gpui::AnyElement {
+pub fn apply_focus_motion(el: Div, focused: bool, focus_gen: u64, s: Scale) -> gpui::AnyElement {
     use gpui::IntoElement;
     if focused {
         let lifted = el
@@ -260,11 +255,7 @@ pub fn badge_pill(label: &str, bordered: bool, s: Scale) -> impl IntoElement + u
 pub fn controller_badge(glyph: &str, s: Scale) -> impl IntoElement {
     let wide = glyph.len() > 1;
     let h_px = s.val(24.0).max(22.0);
-    let min_w = if wide {
-        s.val(38.0).max(32.0)
-    } else {
-        h_px
-    };
+    let min_w = if wide { s.val(38.0).max(32.0) } else { h_px };
     let font_px = s.val(12.0).max(11.0);
     div()
         .min_w(px(min_w))
@@ -624,11 +615,11 @@ pub fn async_cover_image(
                 .size_full()
                 .object_fit(ObjectFit::Cover),
         ),
-        None => frame.child(
-            div()
-                .opacity(0.65)
-                .child(theme::icon_svg(fallback_icon, s.px(36.0), false)),
-        ),
+        None => frame.child(div().opacity(0.65).child(theme::icon_svg(
+            fallback_icon,
+            s.px(36.0),
+            false,
+        ))),
     }
 }
 

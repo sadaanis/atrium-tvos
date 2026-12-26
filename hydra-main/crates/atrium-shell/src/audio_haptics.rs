@@ -126,43 +126,50 @@ impl Default for UiAudioPlayer {
 impl UiAudioPlayer {
     #[must_use]
     pub fn new() -> Self {
-        let player_bin = if which_exists("pw-play") {
-            Some("pw-play")
-        } else if which_exists("paplay") {
-            Some("paplay")
-        } else {
-            None
-        };
-        let Some(bin) = player_bin else {
-            return Self { tx: None };
-        };
-
-        let base_dir = std::env::var_os("XDG_RUNTIME_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/tmp"))
-            .join("atrium-ui-cues");
-        if fs::create_dir_all(&base_dir).is_err() {
-            return Self { tx: None };
-        }
-
-        let tick_path = base_dir.join("tick.wav");
-        let confirm_path = base_dir.join("confirm.wav");
-        let back_path = base_dir.join("back.wav");
-        let _ = fs::write(
-            &tick_path,
-            encode_wav_pcm16_padded(&UiCue::FocusTick.synthesize_pcm(48_000), 48_000, 10, 90),
-        );
-        let _ = fs::write(
-            &confirm_path,
-            encode_wav_pcm16_padded(&UiCue::ConfirmChime.synthesize_pcm(48_000), 48_000, 10, 90),
-        );
-        let _ = fs::write(
-            &back_path,
-            encode_wav_pcm16_padded(&UiCue::BackThud.synthesize_pcm(48_000), 48_000, 10, 90),
-        );
-
         let (tx, rx) = mpsc::sync_channel::<UiCue>(4);
+        // Perform PATH detection and WAV cue synthesis/writes on the worker thread so
+        // constructor never blocks the GPUI/Wayland main thread at startup.
         std::thread::spawn(move || {
+            let player_bin = if which_exists("pw-play") {
+                Some("pw-play")
+            } else if which_exists("paplay") {
+                Some("paplay")
+            } else {
+                None
+            };
+            let Some(bin) = player_bin else {
+                return;
+            };
+
+            let base_dir = std::env::var_os("XDG_RUNTIME_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("/tmp"))
+                .join("atrium-ui-cues");
+            if fs::create_dir_all(&base_dir).is_err() {
+                return;
+            }
+
+            let tick_path = base_dir.join("tick.wav");
+            let confirm_path = base_dir.join("confirm.wav");
+            let back_path = base_dir.join("back.wav");
+            let _ = fs::write(
+                &tick_path,
+                encode_wav_pcm16_padded(&UiCue::FocusTick.synthesize_pcm(48_000), 48_000, 10, 90),
+            );
+            let _ = fs::write(
+                &confirm_path,
+                encode_wav_pcm16_padded(
+                    &UiCue::ConfirmChime.synthesize_pcm(48_000),
+                    48_000,
+                    10,
+                    90,
+                ),
+            );
+            let _ = fs::write(
+                &back_path,
+                encode_wav_pcm16_padded(&UiCue::BackThud.synthesize_pcm(48_000), 48_000, 10, 90),
+            );
+
             let mut last_tick: Option<Instant> = None;
             while let Ok(cue) = rx.recv() {
                 if cue == UiCue::FocusTick {
@@ -180,8 +187,15 @@ impl UiAudioPlayer {
                 };
                 let mut cmd = Command::new(bin);
                 if bin == "pw-play" {
-                    cmd.args(["--volume", "1.0", "--latency", "20ms", "--media-role", "Notification"])
-                        .arg(path);
+                    cmd.args([
+                        "--volume",
+                        "1.0",
+                        "--latency",
+                        "20ms",
+                        "--media-role",
+                        "Notification",
+                    ])
+                    .arg(path);
                 } else {
                     cmd.arg("--volume=65536").arg(path);
                 }

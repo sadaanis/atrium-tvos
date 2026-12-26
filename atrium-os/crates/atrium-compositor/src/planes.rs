@@ -147,7 +147,8 @@ impl PlaneManager {
             CompositorPlane::Overlay => self.overlay_visible = true,
             CompositorPlane::Content => {}
         }
-        if old_plane == CompositorPlane::Modal && !self.has_visible_surface_on(CompositorPlane::Modal)
+        if old_plane == CompositorPlane::Modal
+            && !self.has_visible_surface_on(CompositorPlane::Modal)
         {
             self.modal_visible = false;
         }
@@ -374,7 +375,10 @@ mod tests {
         assert!(!planes.is_plane_visible(CompositorPlane::Shell));
 
         let change = planes.update_identity(id, "atrium-shell", "Atrium TVOS");
-        assert_eq!(change, Some((CompositorPlane::Content, CompositorPlane::Shell)));
+        assert_eq!(
+            change,
+            Some((CompositorPlane::Content, CompositorPlane::Shell))
+        );
         assert!(planes.is_plane_visible(CompositorPlane::Shell));
         assert_eq!(planes.focused_plane(), CompositorPlane::Shell);
     }

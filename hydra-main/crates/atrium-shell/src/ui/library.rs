@@ -43,16 +43,12 @@ impl AtriumShellView {
             .map(|(i, it)| (i, it.clone()))
             .collect();
 
-        let backdrop_img = items
-            .first()
-            .and_then(|(_, item)| {
-                item.hero_key
-                    .as_deref()
-                    .or(item.cover_key.as_deref())
-                    .and_then(|k| {
-                        artwork::get_blurred_backdrop(k).or_else(|| artwork::get_cached(k))
-                    })
-            });
+        let backdrop_img = items.first().and_then(|(_, item)| {
+            item.hero_key
+                .as_deref()
+                .or(item.cover_key.as_deref())
+                .and_then(|k| artwork::get_blurred_backdrop(k).or_else(|| artwork::get_cached(k)))
+        });
 
         div()
             .relative()

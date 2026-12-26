@@ -61,7 +61,8 @@ impl AtriumShellView {
         let store_focused = self.focus.is_focused("home:store");
         let hero_focused = self.focus.is_focused("home:hero");
         let lib_focused = self.focus.is_focused("home:library");
-        let focus_in_right_cluster = (0..4).any(|i| self.focus.is_focused(&format!("home:quick:{i}")))
+        let focus_in_right_cluster = (0..4)
+            .any(|i| self.focus.is_focused(&format!("home:quick:{i}")))
             || self.focus.is_focused("home:util:downloads")
             || self.focus.is_focused("home:util:party")
             || self.focus.is_focused("home:util:trophies");
@@ -393,9 +394,7 @@ impl AtriumShellView {
                                         .justify_center()
                                         .gap(s.px(18.0))
                                         .child(theme::icon_svg("gamepad", s.px(56.0), false))
-                                        .child(
-                                            s.title_page(div()).child("No games installed yet"),
-                                        )
+                                        .child(s.title_page(div()).child("No games installed yet"))
                                         .child(s.body(div()).child(
                                             "Open Store to install Steam, Epic, or Flathub titles.",
                                         ))
@@ -652,10 +651,7 @@ impl AtriumShellView {
                                         format!("{unlocked} / {total}"),
                                         (unlocked as f32 / total as f32).clamp(0.0, 1.0),
                                     ),
-                                    _ => (
-                                        "Not synced yet — Press Sync Steam".to_string(),
-                                        0.0_f32,
-                                    ),
+                                    _ => ("Not synced yet — Press Sync Steam".to_string(), 0.0_f32),
                                 };
                                 components::glass_surface(GlassVariant::Card, s, opaque)
                                     .w_full()

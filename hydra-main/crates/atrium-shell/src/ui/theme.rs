@@ -9,8 +9,8 @@ use std::time::Duration;
 use atrium_shell::assets;
 use gpui::{
     Animation, AnimationExt, BoxShadow, Div, Filter, FontFeatures, FontWeight, ImageSource,
-    IntoElement, ObjectFit, ParentElement, Pixels, Rgba, Styled, StyledImage, div,
-    ease_out_quint, img, linear_color_stop, linear_gradient, px, rgb, rgba, svg,
+    IntoElement, ObjectFit, ParentElement, Pixels, Rgba, Styled, StyledImage, div, ease_out_quint,
+    img, linear_color_stop, linear_gradient, px, rgb, rgba, svg,
 };
 
 pub const FONT_FAMILY: &str = "Inter";
@@ -170,6 +170,16 @@ pub fn scrim_deep() -> Rgba {
 #[must_use]
 pub fn scrim_overlay_vignette() -> Rgba {
     rgba(0x0b0e13e6)
+}
+
+/// Maximum native element backdrop blur radius supported cleanly by our patched
+/// `gpui-ce 0.3.0` + `gpui_ce_wgpu` Linux renderer pipeline.
+pub const MAX_BACKDROP_BLUR_PX: f32 = 40.0;
+
+/// Scales and clamps a backdrop blur radius into `0.0..=MAX_BACKDROP_BLUR_PX`.
+#[must_use]
+pub fn clamped_backdrop_blur(radius_1080: f32, s: Scale) -> Pixels {
+    px(s.val(radius_1080).clamp(0.0, MAX_BACKDROP_BLUR_PX))
 }
 
 #[must_use]
@@ -438,11 +448,14 @@ pub fn ambient_backdrop_crossfade_ms(
                 .size_full()
                 .object_fit(ObjectFit::Cover);
             if fade_generation > 0 {
-                layer = layer.child(art.with_animation(
-                    ("backdrop-fade", fade_generation),
-                    Animation::new(Duration::from_millis(duration_ms)).with_easing(ease_out_quint()),
-                    move |el, delta| el.opacity(delta * target_opacity),
-                ));
+                layer = layer.child(
+                    art.with_animation(
+                        ("backdrop-fade", fade_generation),
+                        Animation::new(Duration::from_millis(duration_ms))
+                            .with_easing(ease_out_quint()),
+                        move |el, delta| el.opacity(delta * target_opacity),
+                    ),
+                );
             } else {
                 layer = layer.child(art.opacity(target_opacity));
             }

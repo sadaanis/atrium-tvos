@@ -28,13 +28,13 @@ use hydra_bp_nav::FocusDirection;
 use audio_haptics::{UiAudioPlayer, UiCue};
 use flathub::FlathubApp;
 use focus::FocusCoordinator;
+use launcher::{ActiveSteamDownload, InstallDispatch, InstallProgressEvent, MediaLaunchOutcome};
+use library_scanner::InstalledItem;
+use profiles::ConsoleProfile;
 use router::{
     DisplaySubTab, LibraryFilter, MediaTab, OverlayMode, SettingsCategory, ShellRoute, ShellRouter,
     StoreTab,
 };
-use launcher::{ActiveSteamDownload, InstallDispatch, InstallProgressEvent, MediaLaunchOutcome};
-use library_scanner::InstalledItem;
-use profiles::ConsoleProfile;
 use store_api::StoreEntry;
 use telemetry::SystemTelemetry;
 use ui::catalog::{DownloadItem, EpgProgram};
@@ -219,6 +219,8 @@ struct TvdSnapshot {
 
 enum ShellEvent {
     TvdHydrated(Box<TvdSnapshot>),
+    DbReady(atrium_db::DbOpenReport),
+    ProfilesLoaded(Vec<ConsoleProfile>),
     FlathubLoaded(Vec<FlathubApp>),
     LibraryScanned(Vec<InstalledItem>),
     LibraryArtReady(Vec<(String, Option<String>, Option<String>)>),
@@ -286,6 +288,7 @@ pub(crate) struct AtriumShellView {
     pub(crate) eac_diag: Option<EacDiagnostic>,
     pub(crate) hwaccel_label: Option<String>,
     pub(crate) couch_ai_tier_label: Option<String>,
+    pub(crate) db_report: Option<atrium_db::DbOpenReport>,
     pub(crate) profiles: Vec<ConsoleProfile>,
     pub(crate) active_profile: String,
     pub(crate) selected_profile_idx: usize,
@@ -352,10 +355,45 @@ impl AtriumShellView {
         let (event_tx, event_rx) = mpsc::channel::<ShellEvent>();
         let ui_audio = UiAudioPlayer::new();
 
+        // Open crash-safe local SQLite store (WAL + FULL sync) and load profiles off the UI thread.
+        let tx_db = event_tx.clone();
+        let user_for_profiles = active_user.clone();
+        std::thread::spawn(move || {
+            if let Ok((_db, report)) = atrium_db::AtriumDb::open_default() {
+                let _ = tx_db.send(ShellEvent::DbReady(report));
+            }
+            let loaded = profiles::load_profiles(&user_for_profiles);
+            let _ = tx_db.send(ShellEvent::ProfilesLoaded(loaded));
+        });
+
         let tx_lib = event_tx.clone();
         std::thread::spawn(move || {
             let scanned = library_scanner::scan_installed_library();
             let missing_check = scanned.clone();
+            // Persist discovered games into atrium.db cleanly off the UI thread.
+            if let Ok((db, _)) = atrium_db::AtriumDb::open_default() {
+                for item in &scanned {
+                    let external_id = item
+                        .steam_appid
+                        .map(|a| a.to_string())
+                        .or_else(|| item.flatpak_id.clone())
+                        .unwrap_or_else(|| item.id.clone());
+                    let _ = db.upsert_game(&atrium_db::GameRecord {
+                        id: item.id.clone(),
+                        source: item.source.label().to_ascii_lowercase(),
+                        external_id,
+                        title: item.title.clone(),
+                        install_path: item.install_dir.as_ref().map(|p| p.display().to_string()),
+                        executable: item.exec_cmd.as_ref().and_then(|c| c.first().cloned()),
+                        prefix_path: None,
+                        playtime_secs: 0,
+                        last_played: None,
+                        is_favorite: item.favorite,
+                        proton_version: None,
+                        umu_game_id: None,
+                    });
+                }
+            }
             let _ = tx_lib.send(ShellEvent::LibraryScanned(scanned));
             if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -454,6 +492,21 @@ impl AtriumShellView {
                                 view.hwaccel_label = snap.hwaccel;
                                 view.couch_ai_tier_label = snap.ai_tier;
                                 changed = true;
+                            }
+                            ShellEvent::DbReady(report) => {
+                                if report.recovered_from_corruption {
+                                    view.set_toast(
+                                        "Recovered local database after unclean shutdown",
+                                    );
+                                }
+                                view.db_report = Some(report);
+                                changed = true;
+                            }
+                            ShellEvent::ProfilesLoaded(loaded) => {
+                                if !loaded.is_empty() {
+                                    view.profiles = loaded;
+                                    changed = true;
+                                }
                             }
                             ShellEvent::FlathubLoaded(apps) => {
                                 view.tv_shelf = apps;
@@ -678,7 +731,16 @@ impl AtriumShellView {
         router.overlay = initial_overlay;
         let focus = FocusCoordinator::new(initial_focus_for(initial, initial_overlay));
 
-        let profiles_loaded = profiles::load_profiles(&active_user);
+        // Immediate in-memory seed; real disk profiles arrive asynchronously via ProfilesLoaded.
+        let profiles_loaded = vec![ConsoleProfile {
+            username: active_user.clone(),
+            display_name: active_user.clone(),
+            kind: ProfileKind::Local,
+            has_pin: false,
+            pin_tokens: Vec::new(),
+            hydra_handle: None,
+            iroh_endpoint_id: None,
+        }];
 
         Self {
             router,
@@ -725,6 +787,7 @@ impl AtriumShellView {
             eac_diag: None,
             hwaccel_label: None,
             couch_ai_tier_label: None,
+            db_report: None,
             profiles: profiles_loaded,
             active_profile: active_user,
             selected_profile_idx: 0,
@@ -811,7 +874,8 @@ impl AtriumShellView {
         self.play_cue(UiCue::ConfirmChime);
         if let Some(item) = self.library_items.get(idx).cloned() {
             // Seed backdrop immediately from already-cached hero/cover (zero dark blink!).
-            self.detail_prev_backdrop_key = item.hero_key.clone().or_else(|| item.cover_key.clone());
+            self.detail_prev_backdrop_key =
+                item.hero_key.clone().or_else(|| item.cover_key.clone());
             self.detail_backdrop_gen = self.detail_backdrop_gen.wrapping_add(1);
             if !item.is_app_card() && (item.synopsis.is_empty() || item.screenshots.is_empty()) {
                 self.spawn_detail_metadata_fetch(item.id, item.steam_appid, None, None, None);
@@ -1016,19 +1080,21 @@ impl AtriumShellView {
 
     pub(crate) fn launch_delfin_force(&mut self, cx: &mut Context<Self>) {
         let tx = self.event_tx.clone();
-        std::thread::spawn(move || match launcher::launch_jellyfin_or_delfin(true, true) {
-            MediaLaunchOutcome::Launched(msg) => {
-                let _ = tx.send(ShellEvent::Toast(msg));
-            }
-            MediaLaunchOutcome::NeedsMediaHubSetup => {}
-            MediaLaunchOutcome::NotInstalled(err) => {
-                let _ = tx.send(ShellEvent::Navigate(
-                    ShellRoute::Store(StoreTab::Apps),
-                    "store:spotlight",
-                ));
-                let _ = tx.send(ShellEvent::Toast(err));
-            }
-        });
+        std::thread::spawn(
+            move || match launcher::launch_jellyfin_or_delfin(true, true) {
+                MediaLaunchOutcome::Launched(msg) => {
+                    let _ = tx.send(ShellEvent::Toast(msg));
+                }
+                MediaLaunchOutcome::NeedsMediaHubSetup => {}
+                MediaLaunchOutcome::NotInstalled(err) => {
+                    let _ = tx.send(ShellEvent::Navigate(
+                        ShellRoute::Store(StoreTab::Apps),
+                        "store:spotlight",
+                    ));
+                    let _ = tx.send(ShellEvent::Toast(err));
+                }
+            },
+        );
         self.play_cue(UiCue::ConfirmChime);
         cx.notify();
     }
@@ -1181,7 +1247,11 @@ impl AtriumShellView {
                 if let Some(d) = self.downloads.iter_mut().find(|x| x.id == id) {
                     d.active = false;
                     d.progress = if ok { 1.0 } else { d.progress };
-                    d.status_label = if ok { "Complete".into() } else { "Failed".into() };
+                    d.status_label = if ok {
+                        "Complete".into()
+                    } else {
+                        "Failed".into()
+                    };
                     d.speed_eta = message.clone();
                 }
                 self.set_toast(format!("{title}: {message}"));
@@ -1265,7 +1335,10 @@ impl AtriumShellView {
             iroh_endpoint_id: self.pending_iroh_id.clone(),
         };
         self.profiles.push(entry.clone());
-        let _ = profiles::save_profiles(&self.profiles);
+        let profiles_snapshot = self.profiles.clone();
+        std::thread::spawn(move || {
+            let _ = profiles::save_profiles(&profiles_snapshot);
+        });
         self.active_profile = entry.display_name.clone();
         self.create_profile_step = CreateProfileStep::PickKind;
         self.new_profile_name.clear();
@@ -1526,7 +1599,9 @@ impl AtriumShellView {
                     return;
                 }
                 ch if ch.len() == 1
-                    && ch.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') =>
+                    && ch
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') =>
                 {
                     if self.new_profile_name.len() < 20 {
                         self.new_profile_name.push_str(&ch.to_ascii_lowercase());
@@ -1675,8 +1750,9 @@ impl AtriumShellView {
                             self.router.navigate(ShellRoute::CreateProfile, now);
                             self.focus.reset_to("create:0");
                         } else {
-                            self.active_profile =
-                                self.profiles[self.selected_profile_idx].display_name.clone();
+                            self.active_profile = self.profiles[self.selected_profile_idx]
+                                .display_name
+                                .clone();
                             self.router.navigate(ShellRoute::Home, now);
                             self.focus.reset_to("home:hero");
                         }
@@ -1822,11 +1898,24 @@ fn main() -> anyhow::Result<()> {
         let wizard = onboarding::OnboardingWizard::new();
         let tvd_features = tvd_client::parse_features_or_default("{}");
         let tel = telemetry::sample_telemetry();
+        let db_summary = match atrium_db::AtriumDb::open_default() {
+            Ok((_db, report)) => serde_json::json!({
+                "path": report.path.display().to_string(),
+                "journal_mode": report.journal_mode,
+                "synchronous": report.synchronous,
+                "foreign_keys": report.foreign_keys,
+                "schema_version": report.schema_version,
+                "recovered_from_corruption": report.recovered_from_corruption,
+            }),
+            Err(err) => serde_json::json!({ "error": err.to_string() }),
+        };
         let summary = serde_json::json!({
             "ok": true,
             "initial_route": format!("{initial:?}"),
             "initial_overlay": format!("{initial_overlay:?}"),
             "reduced_motion": cli.reduced_motion,
+            "gpui_wgpu_max_backdrop_blur_px": theme::MAX_BACKDROP_BLUR_PX,
+            "atrium_db": db_summary,
             "atrium_id_iroh_len": identity.iroh_endpoint_id_hex.len(),
             "tv_ready_shelf_count": shelf.len(),
             "onboarding_card_count": wizard.cards().len(),

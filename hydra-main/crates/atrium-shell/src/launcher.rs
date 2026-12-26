@@ -84,8 +84,7 @@ pub fn is_binary_in_path(bin: &str) -> bool {
     };
     std::env::split_paths(&path_var).any(|dir| {
         let candidate = dir.join(bin);
-        fs::metadata(&candidate)
-            .is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
+        fs::metadata(&candidate).is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
     })
 }
 
@@ -256,10 +255,7 @@ pub fn seed_delfin_local_server() -> Result<bool, String> {
 
 /// Background-thread helper to seed Delfin config when `http://127.0.0.1:8096/System/Info/Public`
 /// is reachable, and launch the media client cleanly detached (`Stdio::null()`).
-pub fn launch_jellyfin_or_delfin(
-    local_reachable: bool,
-    force_launch: bool,
-) -> MediaLaunchOutcome {
+pub fn launch_jellyfin_or_delfin(local_reachable: bool, force_launch: bool) -> MediaLaunchOutcome {
     if local_reachable {
         let _ = seed_delfin_local_server();
     } else if !force_launch {
@@ -319,7 +315,9 @@ pub fn launch_quick_app(id: &str) -> Result<String, String> {
             ),
             ("atrium-epic-checkout", &[], "Atrium Epic Checkout"),
         ])
-        .map_err(|_| "Epic / Heroic is not installed — install Heroic from Store → Apps".to_string()),
+        .map_err(|_| {
+            "Epic / Heroic is not installed — install Heroic from Store → Apps".to_string()
+        }),
         other => Err(format!("Unknown quick app: {other}")),
     }
 }
@@ -336,7 +334,9 @@ pub fn dispatch_store_install(
                 return InstallDispatch::Unavailable("Missing Flatpak app ID".into());
             };
             if !is_binary_in_path("flatpak") {
-                return InstallDispatch::Unavailable("flatpak is not installed on this system".into());
+                return InstallDispatch::Unavailable(
+                    "flatpak is not installed on this system".into(),
+                );
             }
             std::thread::spawn(move || {
                 let _ = tx.send(InstallProgressEvent::Started {
@@ -440,13 +440,21 @@ pub fn dispatch_store_install(
                             ));
                         }
                         Err(e) => {
-                            return InstallDispatch::Unavailable(format!("Steam launch failed: {e}"));
+                            return InstallDispatch::Unavailable(format!(
+                                "Steam launch failed: {e}"
+                            ));
                         }
                     }
                 }
                 if is_flatpak_installed("com.valvesoftware.Steam") {
                     match Command::new("flatpak")
-                        .args(["run", "com.valvesoftware.Steam", "-gamepadui", "-tenfoot", &uri])
+                        .args([
+                            "run",
+                            "com.valvesoftware.Steam",
+                            "-gamepadui",
+                            "-tenfoot",
+                            &uri,
+                        ])
                         .stdin(Stdio::null())
                         .stdout(Stdio::null())
                         .stderr(Stdio::null())
@@ -459,7 +467,9 @@ pub fn dispatch_store_install(
                             ));
                         }
                         Err(e) => {
-                            return InstallDispatch::Unavailable(format!("Steam launch failed: {e}"));
+                            return InstallDispatch::Unavailable(format!(
+                                "Steam launch failed: {e}"
+                            ));
                         }
                     }
                 }
