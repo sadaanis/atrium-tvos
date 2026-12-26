@@ -48,9 +48,9 @@ impl UiCue {
     #[must_use]
     pub fn synthesize_pcm(self, sample_rate: u32) -> Vec<f32> {
         let (dur_ms, f_start, f_end, gain) = match self {
-            Self::FocusTick => (18.0_f32, 2100.0_f32, 1400.0_f32, 0.08_f32),
-            Self::ConfirmChime => (65.0_f32, 1046.5_f32, 1568.0_f32, 0.12_f32),
-            Self::BackThud => (40.0_f32, 320.0_f32, 180.0_f32, 0.10_f32),
+            Self::FocusTick => (22.0_f32, 2100.0_f32, 1400.0_f32, 0.15_f32),
+            Self::ConfirmChime => (70.0_f32, 1046.5_f32, 1568.0_f32, 0.19_f32),
+            Self::BackThud => (48.0_f32, 320.0_f32, 180.0_f32, 0.17_f32),
         };
         let count = ((sample_rate as f32) * (dur_ms / 1000.0)).round() as usize;
         let mut out = Vec::with_capacity(count);
@@ -93,6 +93,24 @@ pub fn encode_wav_pcm16(samples: &[f32], sample_rate: u32) -> Vec<u8> {
     out
 }
 
+/// Encodes mono `f32` PCM samples with optional silence lead-in/tail padding so PipeWire
+/// wakes the audio stream before short transient clicks play (preventing clipped/swallowed cues).
+#[must_use]
+pub fn encode_wav_pcm16_padded(
+    samples: &[f32],
+    sample_rate: u32,
+    pre_ms: u32,
+    post_ms: u32,
+) -> Vec<u8> {
+    let pre = ((u64::from(sample_rate) * u64::from(pre_ms)) / 1000) as usize;
+    let post = ((u64::from(sample_rate) * u64::from(post_ms)) / 1000) as usize;
+    let mut padded = Vec::with_capacity(pre + samples.len() + post);
+    padded.resize(pre, 0.0);
+    padded.extend_from_slice(samples);
+    padded.resize(pre + samples.len() + post, 0.0);
+    encode_wav_pcm16(&padded, sample_rate)
+}
+
 /// Non-blocking synthesized UI audio player backed by a single bounded worker thread.
 /// Uses `pw-play` (PipeWire) with `paplay` fallback, rate-limiting `FocusTick` to 45 ms.
 pub struct UiAudioPlayer {
@@ -132,15 +150,15 @@ impl UiAudioPlayer {
         let back_path = base_dir.join("back.wav");
         let _ = fs::write(
             &tick_path,
-            encode_wav_pcm16(&UiCue::FocusTick.synthesize_pcm(48_000), 48_000),
+            encode_wav_pcm16_padded(&UiCue::FocusTick.synthesize_pcm(48_000), 48_000, 10, 90),
         );
         let _ = fs::write(
             &confirm_path,
-            encode_wav_pcm16(&UiCue::ConfirmChime.synthesize_pcm(48_000), 48_000),
+            encode_wav_pcm16_padded(&UiCue::ConfirmChime.synthesize_pcm(48_000), 48_000, 10, 90),
         );
         let _ = fs::write(
             &back_path,
-            encode_wav_pcm16(&UiCue::BackThud.synthesize_pcm(48_000), 48_000),
+            encode_wav_pcm16_padded(&UiCue::BackThud.synthesize_pcm(48_000), 48_000, 10, 90),
         );
 
         let (tx, rx) = mpsc::sync_channel::<UiCue>(4);
@@ -162,9 +180,10 @@ impl UiAudioPlayer {
                 };
                 let mut cmd = Command::new(bin);
                 if bin == "pw-play" {
-                    cmd.args(["--volume", "0.35"]).arg(path);
+                    cmd.args(["--volume", "1.0", "--latency", "20ms", "--media-role", "Notification"])
+                        .arg(path);
                 } else {
-                    cmd.arg(path);
+                    cmd.arg("--volume=65536").arg(path);
                 }
                 if let Ok(mut child) = cmd
                     .stdin(Stdio::null())
@@ -214,5 +233,8 @@ mod tests {
         assert_eq!(&wav[0..4], b"RIFF");
         assert_eq!(&wav[8..12], b"WAVE");
         assert_eq!(wav.len(), 44 + samples.len() * 2);
+
+        let padded = encode_wav_pcm16_padded(&samples, 48_000, 10, 90);
+        assert_eq!(padded.len(), 44 + (samples.len() + 480 + 4320) * 2);
     }
 }

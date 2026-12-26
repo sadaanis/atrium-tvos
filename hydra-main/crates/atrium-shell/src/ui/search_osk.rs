@@ -12,7 +12,7 @@ use gpui::{Context, FontWeight, InteractiveElement, IntoElement, ParentElement, 
 
 use super::components::{self, GlassVariant};
 use super::theme::{self, Scale, WhenExt};
-use crate::{AtriumShellView, DetailTarget};
+use crate::AtriumShellView;
 
 const OSK_ROWS: &[&[&str]] = &[
     &["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"],
@@ -266,13 +266,7 @@ impl AtriumShellView {
                                                 gpui::MouseButton::Left,
                                                 cx.listener(move |v, _, _, cx| {
                                                     v.close_overlay(cx);
-                                                    v.detail_target = DetailTarget::Installed(idx);
-                                                    v.router.navigate(
-                                                        ShellRoute::GameDetail(idx),
-                                                        Instant::now(),
-                                                    );
-                                                    v.focus.reset_to("detail:play");
-                                                    cx.notify();
+                                                    v.open_installed_detail(idx, cx);
                                                 }),
                                             )
                                             .child(

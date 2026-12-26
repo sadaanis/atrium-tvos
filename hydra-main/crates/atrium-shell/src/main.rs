@@ -225,8 +225,11 @@ enum ShellEvent {
     SteamDownloadsPolled(Vec<ActiveSteamDownload>),
     StoreLoaded(Vec<StoreEntry>),
     StoreArtReady(Vec<(String, String)>),
-    StoreDetailArtReady {
+    StorePosterReady(String, String),
+    DetailMetadataReady {
         id: String,
+        short_description: Option<String>,
+        screenshot_keys: Vec<String>,
         hero_key: Option<String>,
         cover_key: Option<String>,
     },
@@ -250,6 +253,10 @@ pub(crate) struct AtriumShellView {
     pub(crate) focus_generation: u64,
     pub(crate) backdrop_generation: u64,
     pub(crate) prev_backdrop_key: Option<String>,
+    pub(crate) detail_prev_backdrop_key: Option<String>,
+    pub(crate) detail_backdrop_gen: u64,
+    pub(crate) detail_loading: bool,
+    pub(crate) last_mouse_move: Instant,
     pub(crate) trophies_modal_open: bool,
     pub(crate) media_hub_prompt_open: bool,
     pub(crate) detail_target: DetailTarget,
@@ -400,9 +407,16 @@ impl AtriumShellView {
                 let catalog_clone = catalog.clone();
                 let _ = tx_tvd.send(ShellEvent::StoreLoaded(catalog));
                 let tx_art = tx_tvd.clone();
-                store_api::prefetch_store_artwork(&catalog_clone, move |id, key| {
-                    let _ = tx_art.send(ShellEvent::StoreArtReady(vec![(id, key)]));
-                })
+                let tx_poster = tx_tvd.clone();
+                store_api::prefetch_store_artwork(
+                    &catalog_clone,
+                    move |id, key| {
+                        let _ = tx_art.send(ShellEvent::StoreArtReady(vec![(id, key)]));
+                    },
+                    move |id, pkey| {
+                        let _ = tx_poster.send(ShellEvent::StorePosterReady(id, pkey));
+                    },
+                )
                 .await;
             });
         });
@@ -451,6 +465,21 @@ impl AtriumShellView {
                                 let hero_len = view.home_hero_items().len();
                                 if hero_len == 0 || view.hero_index >= hero_len {
                                     view.hero_index = 0;
+                                }
+                                if let ShellRoute::GameDetail(_) = view.router.current()
+                                    && let DetailTarget::Installed(idx) = view.detail_target
+                                    && let Some(item) = view.library_items.get(idx).cloned()
+                                    && item.screenshots.is_empty()
+                                {
+                                    view.detail_prev_backdrop_key =
+                                        item.hero_key.clone().or_else(|| item.cover_key.clone());
+                                    view.spawn_detail_metadata_fetch(
+                                        item.id,
+                                        item.steam_appid,
+                                        None,
+                                        None,
+                                        None,
+                                    );
                                 }
                                 changed = true;
                             }
@@ -513,22 +542,66 @@ impl AtriumShellView {
                                 }
                                 changed = true;
                             }
-                            ShellEvent::StoreDetailArtReady {
-                                id,
-                                hero_key,
-                                cover_key,
-                            } => {
+                            ShellEvent::StorePosterReady(id, pkey) => {
                                 if let Some(entry) =
                                     view.store_catalog.iter_mut().find(|e| e.id == id)
                                 {
-                                    if let Some(h) = hero_key {
-                                        entry.hero_key = Some(h);
-                                    }
-                                    if let Some(c) = cover_key {
-                                        entry.cover_key = Some(c);
-                                    }
+                                    entry.poster_key = Some(pkey);
                                     changed = true;
                                 }
+                            }
+                            ShellEvent::DetailMetadataReady {
+                                id,
+                                short_description,
+                                screenshot_keys,
+                                hero_key,
+                                cover_key,
+                            } => {
+                                view.detail_loading = false;
+                                let mut updated_hero = false;
+                                if let Some(entry) =
+                                    view.store_catalog.iter_mut().find(|e| e.id == id)
+                                {
+                                    if let Some(d) = &short_description {
+                                        entry.description = d.clone();
+                                    }
+                                    if !screenshot_keys.is_empty() {
+                                        entry.screenshots = screenshot_keys.clone();
+                                    }
+                                    if let Some(h) = &hero_key {
+                                        if entry.hero_key.as_deref() != Some(h.as_str()) {
+                                            updated_hero = true;
+                                        }
+                                        entry.hero_key = Some(h.clone());
+                                    }
+                                    if let Some(c) = &cover_key {
+                                        entry.cover_key = Some(c.clone());
+                                    }
+                                }
+                                if let Some(item) =
+                                    view.library_items.iter_mut().find(|i| i.id == id)
+                                {
+                                    if let Some(d) = &short_description {
+                                        item.synopsis = d.clone();
+                                    }
+                                    if !screenshot_keys.is_empty() {
+                                        item.screenshots = screenshot_keys;
+                                    }
+                                    if let Some(h) = &hero_key {
+                                        if item.hero_key.as_deref() != Some(h.as_str()) {
+                                            updated_hero = true;
+                                        }
+                                        item.hero_key = Some(h.clone());
+                                    }
+                                    if let Some(c) = &cover_key {
+                                        item.cover_key = Some(c.clone());
+                                    }
+                                }
+                                if updated_hero {
+                                    view.detail_backdrop_gen =
+                                        view.detail_backdrop_gen.wrapping_add(1);
+                                }
+                                changed = true;
                             }
                             ShellEvent::SteamAchievementsSynced(results) => {
                                 let mut found = 0usize;
@@ -584,6 +657,12 @@ impl AtriumShellView {
                         view.toast = None;
                         changed = true;
                     }
+                    if view.window_active
+                        && view.last_mouse_move.elapsed() >= Duration::from_millis(1500)
+                        && cx.is_cursor_visible()
+                    {
+                        cx.hide_cursor_until_mouse_moves();
+                    }
                     if changed && view.window_active {
                         cx.notify();
                     }
@@ -613,6 +692,10 @@ impl AtriumShellView {
             focus_generation: 0,
             backdrop_generation: 0,
             prev_backdrop_key: None,
+            detail_prev_backdrop_key: None,
+            detail_backdrop_gen: 0,
+            detail_loading: false,
+            last_mouse_move: Instant::now(),
             trophies_modal_open: false,
             media_hub_prompt_open: false,
             detail_target: DetailTarget::Installed(initial_tile),
@@ -687,33 +770,83 @@ impl AtriumShellView {
         }
     }
 
+    fn spawn_detail_metadata_fetch(
+        &mut self,
+        id: String,
+        steam_appid: Option<u32>,
+        hero_url: Option<String>,
+        banner_url: Option<String>,
+        cover_url: Option<String>,
+    ) {
+        self.detail_loading = true;
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                let meta = rt.block_on(store_api::fetch_game_detail_metadata(
+                    &id,
+                    steam_appid,
+                    hero_url.as_deref(),
+                    banner_url.as_deref(),
+                    cover_url.as_deref(),
+                ));
+                let _ = tx.send(ShellEvent::DetailMetadataReady {
+                    id,
+                    short_description: meta.short_description,
+                    screenshot_keys: meta.screenshot_keys,
+                    hero_key: meta.hero_key,
+                    cover_key: meta.cover_key,
+                });
+            }
+        });
+    }
+
+    pub(crate) fn open_installed_detail(&mut self, idx: usize, cx: &mut Context<Self>) {
+        self.detail_target = DetailTarget::Installed(idx);
+        self.router
+            .navigate(ShellRoute::GameDetail(idx), Instant::now());
+        self.focus.reset_to("detail:play");
+        self.play_cue(UiCue::ConfirmChime);
+        if let Some(item) = self.library_items.get(idx).cloned() {
+            // Seed backdrop immediately from already-cached hero/cover (zero dark blink!).
+            self.detail_prev_backdrop_key = item.hero_key.clone().or_else(|| item.cover_key.clone());
+            self.detail_backdrop_gen = self.detail_backdrop_gen.wrapping_add(1);
+            if !item.is_app_card() && (item.synopsis.is_empty() || item.screenshots.is_empty()) {
+                self.spawn_detail_metadata_fetch(item.id, item.steam_appid, None, None, None);
+            }
+        }
+        cx.notify();
+    }
+
     pub(crate) fn open_store_detail(&mut self, idx: usize, cx: &mut Context<Self>) {
         self.detail_target = DetailTarget::Store(idx);
         self.router
             .navigate(ShellRoute::GameDetail(idx), Instant::now());
         self.focus.reset_to("detail:play");
         self.play_cue(UiCue::ConfirmChime);
-        if let Some(entry) = self.store_catalog.get(idx).cloned()
-            && entry.hero_key.is_none()
-            && !entry.is_app_icon
-        {
-            let tx = self.event_tx.clone();
-            std::thread::spawn(move || {
-                if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                {
-                    let (hero_key, cover_key) =
-                        rt.block_on(store_api::ensure_store_detail_art(&entry));
-                    if hero_key.is_some() || cover_key.is_some() {
-                        let _ = tx.send(ShellEvent::StoreDetailArtReady {
-                            id: entry.id,
-                            hero_key,
-                            cover_key,
-                        });
-                    }
-                }
-            });
+        if let Some(entry) = self.store_catalog.get(idx).cloned() {
+            // Seed backdrop immediately from already-cached Store thumbnail/poster!
+            self.detail_prev_backdrop_key = entry
+                .hero_key
+                .clone()
+                .or_else(|| entry.cover_key.clone())
+                .or_else(|| entry.poster_key.clone());
+            self.detail_backdrop_gen = self.detail_backdrop_gen.wrapping_add(1);
+            if !entry.is_app_icon
+                && (entry.hero_key.is_none()
+                    || entry.description.is_empty()
+                    || entry.screenshots.is_empty())
+            {
+                self.spawn_detail_metadata_fetch(
+                    entry.id,
+                    entry.steam_appid,
+                    entry.hero_url,
+                    entry.banner_url,
+                    entry.cover_url,
+                );
+            }
         }
         cx.notify();
     }
@@ -777,10 +910,21 @@ impl AtriumShellView {
     pub(crate) fn activate_quick_app(&mut self, id: &str, cx: &mut Context<Self>) {
         let id_owned = id.to_string();
         let tx = self.event_tx.clone();
-        let media_hub_enabled = self.wizard.flags.aio_media_hub;
         std::thread::spawn(move || {
             if id_owned == "jellyfin" {
-                match launcher::launch_jellyfin_or_delfin(media_hub_enabled, false) {
+                let reachable = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .ok()
+                    .and_then(|rt| {
+                        rt.block_on(async {
+                            let client = tvd_client::TvdClient::connect().await?;
+                            client.jellyfin_status().await.map(|(ok, _)| ok)
+                        })
+                    })
+                    .unwrap_or_else(launcher::probe_local_jellyfin);
+
+                match launcher::launch_jellyfin_or_delfin(reachable, false) {
                     MediaLaunchOutcome::Launched(msg) => {
                         let _ = tx.send(ShellEvent::Toast(msg));
                     }
@@ -809,6 +953,60 @@ impl AtriumShellView {
                         }
                         let _ = tx.send(ShellEvent::Toast(err));
                     }
+                }
+            }
+        });
+        self.play_cue(UiCue::ConfirmChime);
+        cx.notify();
+    }
+
+    pub(crate) fn start_and_enable_jellyfin(&mut self, cx: &mut Context<Self>) {
+        self.wizard.flags.aio_media_hub = true;
+        let flags = self.wizard.flags.clone();
+        let tx = self.event_tx.clone();
+        self.set_toast("Starting local Jellyfin Media Hub…");
+        std::thread::spawn(move || {
+            let mut reachable = false;
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async {
+                    if let Some(client) = tvd_client::TvdClient::connect().await {
+                        let _ = client.set_features(&flags).await;
+                        match client.start_jellyfin_service().await {
+                            Ok(msg) => {
+                                let _ = tx.send(ShellEvent::Toast(msg));
+                                tokio::time::sleep(Duration::from_millis(800)).await;
+                                reachable = client
+                                    .jellyfin_status()
+                                    .await
+                                    .map(|(ok, _)| ok)
+                                    .unwrap_or(false);
+                            }
+                            Err(err) => {
+                                let _ = tx.send(ShellEvent::Toast(err));
+                            }
+                        }
+                    }
+                });
+            }
+            if !reachable {
+                reachable = launcher::probe_local_jellyfin();
+            }
+            if reachable {
+                match launcher::launch_jellyfin_or_delfin(true, false) {
+                    MediaLaunchOutcome::Launched(msg) => {
+                        let _ = tx.send(ShellEvent::Toast(msg));
+                    }
+                    MediaLaunchOutcome::NotInstalled(err) => {
+                        let _ = tx.send(ShellEvent::Navigate(
+                            ShellRoute::Store(StoreTab::Apps),
+                            "store:spotlight",
+                        ));
+                        let _ = tx.send(ShellEvent::Toast(err));
+                    }
+                    MediaLaunchOutcome::NeedsMediaHubSetup => {}
                 }
             }
         });
@@ -1303,6 +1501,7 @@ impl AtriumShellView {
     }
 
     fn handle_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        cx.hide_cursor_until_mouse_moves();
         let now = Instant::now();
         let key = ev.keystroke.key.as_str();
         // Live physical keyboard typing on Create Profile Step 2 form
@@ -1463,10 +1662,8 @@ impl AtriumShellView {
                                 self.focus.reset_to("store:spotlight");
                             } else {
                                 let (orig_idx, _) = pool[self.hero_index % pool.len()];
-                                self.detail_target = DetailTarget::Installed(orig_idx);
-                                self.router
-                                    .navigate(ShellRoute::GameDetail(orig_idx), now);
-                                self.focus.reset_to("detail:play");
+                                self.open_installed_detail(orig_idx, cx);
+                                return;
                             }
                             self.play_cue(UiCue::ConfirmChime);
                             cx.notify();
@@ -1547,6 +1744,9 @@ impl Render for AtriumShellView {
         let mut root = div()
             .relative()
             .track_focus(&self.focus_handle)
+            .on_mouse_move(cx.listener(|v, _, _, _| {
+                v.last_mouse_move = Instant::now();
+            }))
             .on_key_down(cx.listener(Self::handle_key_down))
             .font_family(theme::FONT_FAMILY)
             .size_full()

@@ -23,65 +23,94 @@ impl AtriumShellView {
         let s = Scale::from_viewport_height(self.viewport_h);
         let opaque = self.opaque_glass;
 
-        let (title, source, runtime, size_or_playtime, synopsis, hero_key, cover_key, is_installed, is_app_card, eac, target_clone) =
-            match self.detail_target {
-                DetailTarget::Installed(idx) => {
-                    if let Some(it) = self.library_items.get(idx) {
-                        (
-                            it.title.clone(),
-                            it.source,
-                            it.runtime.clone(),
-                            format!("{}  •  {}", it.playtime_label, it.size_label),
-                            it.synopsis.clone(),
-                            it.hero_key.clone(),
-                            it.cover_key.clone(),
-                            true,
-                            it.is_app_card(),
-                            it.eac_protected,
-                            DetailTarget::Installed(idx),
-                        )
-                    } else {
-                        return self.render_detail_empty(s, opaque, cx).into_any_element();
-                    }
+        let (
+            title,
+            source,
+            runtime,
+            size_or_playtime,
+            synopsis,
+            hero_key,
+            cover_key,
+            poster_key,
+            screenshots,
+            is_installed,
+            is_app_card,
+            eac,
+            target_clone,
+        ) = match self.detail_target {
+            DetailTarget::Installed(idx) => {
+                if let Some(it) = self.library_items.get(idx) {
+                    (
+                        it.title.clone(),
+                        it.source,
+                        it.runtime.clone(),
+                        format!("{}  •  {}", it.playtime_label, it.size_label),
+                        it.synopsis.clone(),
+                        it.hero_key.clone(),
+                        it.cover_key.clone(),
+                        None::<String>,
+                        it.screenshots.clone(),
+                        true,
+                        it.is_app_card(),
+                        it.eac_protected,
+                        DetailTarget::Installed(idx),
+                    )
+                } else {
+                    return self.render_detail_empty(s, opaque, cx).into_any_element();
                 }
-                DetailTarget::Store(idx) => {
-                    if let Some(st) = self.store_catalog.get(idx) {
-                        (
-                            st.title.clone(),
-                            st.source,
-                            st.genre_meta.clone(),
-                            st.price_label.clone(),
-                            st.description.clone(),
-                            st.hero_key.clone(),
-                            st.cover_key.clone(),
-                            false,
-                            st.is_app_icon,
-                            false,
-                            DetailTarget::Store(idx),
-                        )
-                    } else {
-                        return self.render_detail_empty(s, opaque, cx).into_any_element();
-                    }
+            }
+            DetailTarget::Store(idx) => {
+                if let Some(st) = self.store_catalog.get(idx) {
+                    (
+                        st.title.clone(),
+                        st.source,
+                        st.genre_meta.clone(),
+                        st.price_label.clone(),
+                        st.description.clone(),
+                        st.hero_key.clone(),
+                        st.cover_key.clone(),
+                        st.poster_key.clone(),
+                        st.screenshots.clone(),
+                        false,
+                        st.is_app_icon,
+                        false,
+                        DetailTarget::Store(idx),
+                    )
+                } else {
+                    return self.render_detail_empty(s, opaque, cx).into_any_element();
                 }
-            };
+            }
+        };
 
-        // Deterministic 3-tier backdrop chain:
-        // 1) Wide hero image (crisp, light scrim)
-        // 2) Vertical/fallback cover scaled to fill with heavy ~28px Gaussian blur + dark scrim
-        // 3) Calm slate atmospheric gradient (never a blank black void)
-        let (backdrop_img, backdrop_blur, deep_scrim) = if let Some(hk) = hero_key.as_deref()
+        // Instant blurred seed (zero 1.5s dark blink!) + 250ms crossfade into crisp library_hero.
+        let seed_key = self
+            .detail_prev_backdrop_key
+            .as_deref()
+            .or(cover_key.as_deref())
+            .or(poster_key.as_deref());
+        let prev_blurred_img = seed_key.and_then(|k| {
+            artwork::get_blurred_backdrop(k).or_else(|| artwork::get_cached(k))
+        });
+        let (curr_img, deep_scrim) = if let Some(hk) = hero_key.as_deref()
             && let Some(img) = artwork::get_cached(hk)
         {
-            (Some(img), 0.0, false)
-        } else if let Some(ck) = cover_key.as_deref()
-            && let Some(img) =
-                artwork::get_blurred_backdrop(ck).or_else(|| artwork::get_cached(ck))
-        {
-            (Some(img), 18.0, true)
+            (Some(img), false)
         } else {
-            (None, 0.0, true)
+            (prev_blurred_img.clone(), true)
         };
-        let preview_key = cover_key.clone().or_else(|| hero_key.clone());
+
+        let display_synopsis = if !synopsis.trim().is_empty() {
+            let trimmed: String = synopsis.trim().chars().take(240).collect();
+            Some(if synopsis.trim().chars().count() > 240 {
+                format!("{trimmed}…")
+            } else {
+                trimmed
+            })
+        } else if self.detail_loading {
+            Some("Loading description…".to_string())
+        } else {
+            None
+        };
         let badges = components::dedup_badges(&[
             source.label(),
             &runtime,
@@ -108,11 +137,13 @@ impl AtriumShellView {
             .flex_col()
             .justify_between()
             .overflow_hidden()
-            .child(theme::ambient_backdrop_dynamic(
-                backdrop_img,
-                backdrop_blur,
+            .child(theme::ambient_backdrop_crossfade_ms(
+                prev_blurred_img,
+                curr_img,
+                self.detail_backdrop_gen,
                 deep_scrim,
                 opaque,
+                250,
             ))
             // Top bar
             .child(
@@ -141,6 +172,9 @@ impl AtriumShellView {
                                         cx.listener(|v, _, _, cx| {
                                             v.router.back(Instant::now());
                                             v.focus.reset_to("home:hero");
+                                            v.play_cue(
+                                                atrium_shell::audio_haptics::UiCue::BackThud,
+                                            );
                                             cx.notify();
                                         }),
                                     )
@@ -238,7 +272,9 @@ impl AtriumShellView {
                                             .map(|b| components::badge_pill(&b, true, s)),
                                     ),
                             )
-                            .child(s.body(div()).max_w(s.px(560.0)).child(synopsis))
+                            .children(display_synopsis.map(|text| {
+                                s.body(div()).max_w(s.px(560.0)).child(text)
+                            }))
                             .child(
                                 div()
                                     .pt(s.px(6.0))
@@ -291,6 +327,9 @@ impl AtriumShellView {
                                             gpui::MouseButton::Left,
                                             cx.listener(|v, _, _, cx| {
                                                 v.upscaler_idx = (v.upscaler_idx + 1) % 3;
+                                                v.play_cue(
+                                                    atrium_shell::audio_haptics::UiCue::FocusTick,
+                                                );
                                                 cx.notify();
                                             }),
                                         ),
@@ -308,6 +347,9 @@ impl AtriumShellView {
                                             gpui::MouseButton::Left,
                                             cx.listener(|v, _, _, cx| {
                                                 v.anticheat_safe_mode = !v.anticheat_safe_mode;
+                                                v.play_cue(
+                                                    atrium_shell::audio_haptics::UiCue::FocusTick,
+                                                );
                                                 cx.notify();
                                             }),
                                         ),
@@ -334,40 +376,37 @@ impl AtriumShellView {
                                     ),
                             ),
                     )
-                    // Lower-right cover card + Party Voice pill
+                    // Lower-right 3 aligned 16:9 gameplay thumbnails (never duplicating main cover!)
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .items_end()
                             .gap(s.px(14.0))
-                            .child(
+                            .children((!is_app_card && !screenshots.is_empty()).then(|| {
                                 div()
-                                    .w(s.px(320.0))
-                                    .h(s.px(180.0))
-                                    .rounded(s.r_card())
-                                    .border_1()
-                                    .border_color(theme::border_card())
-                                    .shadow(theme::card_shadow())
-                                    .overflow_hidden()
-                                    .child(if is_app_card {
-                                        components::app_icon_tile(
-                                            preview_key.as_deref(),
-                                            source.icon_name(),
-                                            s.r_card(),
-                                            s,
-                                        )
-                                        .into_any_element()
-                                    } else {
-                                        components::async_cover_image(
-                                            preview_key.as_deref(),
-                                            source.icon_name(),
-                                            s.r_card(),
-                                            s,
-                                        )
-                                        .into_any_element()
-                                    }),
-                            )
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_end()
+                                    .gap(s.px(12.0))
+                                    .children(screenshots.iter().take(3).map(|ss_key| {
+                                        div()
+                                            .w(s.px(192.0))
+                                            .h(s.px(108.0))
+                                            .rounded(s.r_card())
+                                            .border_1()
+                                            .border_color(theme::border_card())
+                                            .shadow(theme::card_shadow())
+                                            .overflow_hidden()
+                                            .child(components::async_cover_image(
+                                                Some(ss_key.as_str()),
+                                                source.icon_name(),
+                                                s.r_card(),
+                                                s,
+                                            ))
+                                    }))
+                            }))
                             .child(
                                 components::glass_surface(GlassVariant::Pill, s, opaque)
                                     .px(s.px(16.0))

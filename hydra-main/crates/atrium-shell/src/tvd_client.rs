@@ -137,6 +137,45 @@ impl TvdClient {
         reply.body().deserialize::<String>().ok()
     }
 
+    /// Queries `atrium-tvd` for live `http://127.0.0.1:8096/System/Info/Public` status.
+    pub async fn jellyfin_status(&self) -> Option<(bool, Option<String>)> {
+        let reply = self
+            .conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_MEDIA,
+                Some(IFACE_MEDIA),
+                "JellyfinStatusJson",
+                &(),
+            )
+            .await
+            .ok()?;
+        let raw: String = reply.body().deserialize().ok()?;
+        let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        let reachable = val["reachable"].as_bool().unwrap_or(false);
+        let name = val["server_name"].as_str().map(ToString::to_string);
+        Some((reachable, name))
+    }
+
+    /// Requests `atrium-tvd` to start/enable the local Jellyfin service.
+    pub async fn start_jellyfin_service(&self) -> Result<String, String> {
+        let reply = self
+            .conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_MEDIA,
+                Some(IFACE_MEDIA),
+                "StartJellyfinService",
+                &(),
+            )
+            .await
+            .map_err(|e| format!("StartJellyfinService failed: {e}"))?;
+        reply
+            .body()
+            .deserialize::<String>()
+            .map_err(|e| format!("decode error: {e}"))
+    }
+
     /// Returns a cleanly spaced display label for the recommended Ternary Bonsai 2 tier.
     pub async fn couch_ai_tier_label(&self, ram_gib: u32, has_dgpu: bool) -> Option<String> {
         let reply = self

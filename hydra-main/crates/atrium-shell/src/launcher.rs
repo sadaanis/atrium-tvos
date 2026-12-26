@@ -10,7 +10,7 @@
 //!   `BytesToDownload` so `Downloads & Storage` only shows genuine active transfers.
 
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -195,11 +195,32 @@ pub fn launch_installed_item(item: &InstalledItem) -> Result<String, String> {
     Err(format!("No launcher installed for {}", item.title))
 }
 
-/// Probes whether a local Jellyfin server is listening on `127.0.0.1:8096`.
+/// Probes `http://127.0.0.1:8096/System/Info/Public` with a 400ms timeout to verify
+/// a real Jellyfin server is responding (not just a closed/stale TCP listener).
 #[must_use]
 pub fn probe_local_jellyfin() -> bool {
     let addr = SocketAddr::from(([127, 0, 0, 1], 8096));
-    TcpStream::connect_timeout(&addr, Duration::from_millis(250)).is_ok()
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(400)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(400)));
+    if stream
+        .write_all(b"GET /System/Info/Public HTTP/1.1\r\nHost: 127.0.0.1:8096\r\nConnection: close\r\n\r\n")
+        .is_err()
+    {
+        return false;
+    }
+    let mut buf = [0u8; 512];
+    let Ok(n) = stream.read(&mut buf) else {
+        return false;
+    };
+    if n == 0 {
+        return false;
+    }
+    let resp = String::from_utf8_lossy(&buf[..n]);
+    let status_line = resp.lines().next().unwrap_or_default();
+    status_line.starts_with("HTTP/1.") && status_line.contains(" 200")
 }
 
 /// Seeds the local Atrium Jellyfin server (`http://127.0.0.1:8096`) into Delfin's Flatpak v2
@@ -233,16 +254,15 @@ pub fn seed_delfin_local_server() -> Result<bool, String> {
     Ok(true)
 }
 
-/// Background-thread helper to probe local Jellyfin, auto-seed Delfin config when reachable,
-/// and launch the media client cleanly detached (`Stdio::null()`).
+/// Background-thread helper to seed Delfin config when `http://127.0.0.1:8096/System/Info/Public`
+/// is reachable, and launch the media client cleanly detached (`Stdio::null()`).
 pub fn launch_jellyfin_or_delfin(
-    aio_media_hub_enabled: bool,
+    local_reachable: bool,
     force_launch: bool,
 ) -> MediaLaunchOutcome {
-    let local_up = probe_local_jellyfin();
-    if local_up {
+    if local_reachable {
         let _ = seed_delfin_local_server();
-    } else if !aio_media_hub_enabled && !force_launch {
+    } else if !force_launch {
         return MediaLaunchOutcome::NeedsMediaHubSetup;
     }
 
@@ -255,7 +275,7 @@ pub fn launch_jellyfin_or_delfin(
         ),
         ("flatpak", &["run", "cafe.avery.Delfin"], "Delfin"),
     ]) {
-        Ok(msg) => MediaLaunchOutcome::Launched(if local_up {
+        Ok(msg) => MediaLaunchOutcome::Launched(if local_reachable {
             format!("{msg} (Atrium Media Hub)")
         } else {
             msg

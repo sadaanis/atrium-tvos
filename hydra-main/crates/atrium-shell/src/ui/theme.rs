@@ -374,7 +374,7 @@ pub fn diagram_svg(path: &str, w: Pixels, h: Pixels) -> impl IntoElement {
 }
 
 /// Ambient full-bleed backdrop backed by a downsampled Gaussian-blurred `gpui::Image`
-/// with smooth `320ms` crossfade on hero switches and a balanced charcoal scrim.
+/// with smooth `300ms` crossfade on hero switches and a balanced charcoal scrim.
 #[must_use]
 pub fn ambient_backdrop_crossfade(
     prev_image: Option<Arc<gpui::Image>>,
@@ -382,6 +382,26 @@ pub fn ambient_backdrop_crossfade(
     fade_generation: u64,
     deep_scrim: bool,
     opaque_fallback: bool,
+) -> impl IntoElement {
+    ambient_backdrop_crossfade_ms(
+        prev_image,
+        curr_image,
+        fade_generation,
+        deep_scrim,
+        opaque_fallback,
+        300,
+    )
+}
+
+/// Same as [`ambient_backdrop_crossfade`] with an explicit transition duration in milliseconds.
+#[must_use]
+pub fn ambient_backdrop_crossfade_ms(
+    prev_image: Option<Arc<gpui::Image>>,
+    curr_image: Option<Arc<gpui::Image>>,
+    fade_generation: u64,
+    deep_scrim: bool,
+    opaque_fallback: bool,
+    duration_ms: u64,
 ) -> impl IntoElement {
     let target_opacity = if deep_scrim { 0.56 } else { 0.80 };
     let mut layer = div()
@@ -420,7 +440,7 @@ pub fn ambient_backdrop_crossfade(
             if fade_generation > 0 {
                 layer = layer.child(art.with_animation(
                     ("backdrop-fade", fade_generation),
-                    Animation::new(Duration::from_millis(300)).with_easing(ease_out_quint()),
+                    Animation::new(Duration::from_millis(duration_ms)).with_easing(ease_out_quint()),
                     move |el, delta| el.opacity(delta * target_opacity),
                 ));
             } else {

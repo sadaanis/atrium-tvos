@@ -13,7 +13,7 @@ use gpui::{Context, FontWeight, InteractiveElement, IntoElement, ParentElement, 
 
 use super::components::{self, GlassVariant};
 use super::theme::{self, Scale, WhenExt};
-use crate::{AtriumShellView, DetailTarget};
+use crate::AtriumShellView;
 
 fn matches_library_filter(item: &InstalledItem, filter: LibraryFilter) -> bool {
     match filter {
@@ -308,11 +308,7 @@ impl AtriumShellView {
                     .on_mouse_down(
                         gpui::MouseButton::Left,
                         cx.listener(move |v, _, _, cx| {
-                            v.detail_target = DetailTarget::Installed(orig_idx);
-                            v.router
-                                .navigate(ShellRoute::GameDetail(orig_idx), Instant::now());
-                            v.focus.reset_to("detail:play");
-                            cx.notify();
+                            v.open_installed_detail(orig_idx, cx);
                         }),
                     )
                     .child(components::apply_focus_border(

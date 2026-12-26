@@ -22,7 +22,7 @@ use gpui::{
 use super::catalog::QUICK_APP_TILES;
 use super::components::{self, GlassVariant};
 use super::theme::{self, Scale, WhenExt};
-use crate::{AtriumShellView, DetailTarget};
+use crate::AtriumShellView;
 
 impl AtriumShellView {
     /// Returns Home Hero eligible items: installed games first, then TV/media Flatpaks
@@ -315,13 +315,7 @@ impl AtriumShellView {
                                         .on_mouse_down(
                                             gpui::MouseButton::Left,
                                             cx.listener(move |v, _, _, cx| {
-                                                v.detail_target = DetailTarget::Installed(orig_idx);
-                                                v.router.navigate(
-                                                    ShellRoute::GameDetail(orig_idx),
-                                                    Instant::now(),
-                                                );
-                                                v.focus.reset_to("detail:play");
-                                                cx.notify();
+                                                v.open_installed_detail(orig_idx, cx);
                                             }),
                                         )
                                         .child(hero_media)
@@ -734,7 +728,7 @@ impl AtriumShellView {
                             .child(s.title_page(div()).child("Media Hub Not Running")),
                     )
                     .child(s.body(div()).child(
-                        "Local Jellyfin (127.0.0.1:8096) is not active yet. Enable Media Hub in Settings to auto-seed your server, or launch Delfin anyway to add a remote server.",
+                        "Local Jellyfin (127.0.0.1:8096) is not running yet. Start & enable Media Hub to auto-seed your server before opening Delfin.",
                     ))
                     .child(
                         div()
@@ -742,14 +736,32 @@ impl AtriumShellView {
                             .flex()
                             .flex_row()
                             .items_center()
+                            .flex_wrap()
                             .gap(s.px(12.0))
                             .child(
                                 components::primary_pill_button(
-                                    "Enable in Settings",
-                                    Some("settings"),
+                                    "Start & Enable Jellyfin",
+                                    Some("play"),
                                     true,
                                     false,
                                     s,
+                                )
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(|v, _, _, cx| {
+                                        v.media_hub_prompt_open = false;
+                                        v.start_and_enable_jellyfin(cx);
+                                    }),
+                                ),
+                            )
+                            .child(
+                                components::glass_pill_button(
+                                    "Media Settings",
+                                    Some("settings"),
+                                    false,
+                                    s,
+                                    opaque,
                                 )
                                 .cursor_pointer()
                                 .on_mouse_down(

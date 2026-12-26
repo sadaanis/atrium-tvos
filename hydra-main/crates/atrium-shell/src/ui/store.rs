@@ -156,6 +156,9 @@ impl AtriumShellView {
                                                     .navigate(ShellRoute::Store(t), Instant::now());
                                                 v.store_focus = 0;
                                                 v.focus.reset_to("store:spotlight");
+                                                v.play_cue(
+                                                    atrium_shell::audio_haptics::UiCue::FocusTick,
+                                                );
                                                 cx.notify();
                                             }),
                                         )
@@ -301,7 +304,10 @@ impl AtriumShellView {
                         .into_any_element()
                 } else {
                     components::async_cover_image(
-                        spot_item.cover_key.as_deref(),
+                        spot_item
+                            .poster_key
+                            .as_deref()
+                            .or(spot_item.cover_key.as_deref()),
                         spot_item.source.icon_name(),
                         s.r_panel(),
                         s,
@@ -499,22 +505,57 @@ impl AtriumShellView {
                 let orig_idx = *orig_idx;
                 let fid = format!("store:card:{slot}");
                 let focused = active_focus == fid;
-                let media = if card.is_app_icon {
-                    components::app_icon_tile(
-                        card.cover_key.as_deref(),
-                        card.source.icon_name(),
-                        s.r_tag(),
-                        s,
-                    )
-                    .into_any_element()
+                let is_app = card.is_app_icon;
+                let genre_badge = (!is_app && !card.genre_meta.is_empty())
+                    .then(|| card.genre_meta.clone());
+
+                let media_node = if is_app {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .rounded(s.r_tag())
+                        .overflow_hidden()
+                        .child(components::app_icon_tile(
+                            card.cover_key.as_deref(),
+                            card.source.icon_name(),
+                            s.r_tag(),
+                            s,
+                        ))
+                        .into_any_element()
                 } else {
-                    components::async_cover_image(
-                        card.cover_key.as_deref(),
-                        card.source.icon_name(),
-                        s.r_tag(),
-                        s,
-                    )
-                    .into_any_element()
+                    // Exact 460:215 / landscape container with ObjectFit::Contain so box-art logos
+                    // (`Spider-Man`, `Red Dead Redemption 2`, `Ghost of Tsushima`) never slice!
+                    let art_content = match card.cover_key.as_deref().and_then(artwork::get_cached) {
+                        Some(image) => img(ImageSource::Image(image))
+                            .size_full()
+                            .rounded(s.r_tag())
+                            .object_fit(ObjectFit::Contain)
+                            .into_any_element(),
+                        None => div()
+                            .opacity(0.65)
+                            .child(theme::icon_svg(card.source.icon_name(), s.px(36.0), false))
+                            .into_any_element(),
+                    };
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .w_full()
+                                .h(s.px(232.0))
+                                .rounded(s.r_tag())
+                                .overflow_hidden()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(art_content),
+                        )
+                        .into_any_element()
                 };
 
                 components::apply_focus_border(
@@ -522,10 +563,11 @@ impl AtriumShellView {
                         .flex_1()
                         .min_w_0()
                         .h_full()
-                        .p(s.px(12.0))
+                        .p(s.px(14.0))
                         .flex()
                         .flex_col()
-                        .gap(s.px(10.0))
+                        .justify_between()
+                        .gap(s.px(12.0))
                         .cursor_pointer()
                         .on_mouse_down(
                             gpui::MouseButton::Left,
@@ -533,39 +575,52 @@ impl AtriumShellView {
                                 v.open_store_detail(orig_idx, cx);
                             }),
                         )
-                        .child(
-                            div()
-                                .flex_1()
-                                .w_full()
-                                .rounded(s.r_tag())
-                                .overflow_hidden()
-                                .child(media),
-                        )
+                        .child(media_node)
                         .child(
                             div()
                                 .flex()
+                                .flex_none()
                                 .flex_row()
                                 .items_center()
+                                .justify_between()
                                 .gap(s.px(10.0))
-                                .child(theme::icon_svg(card.source.icon_name(), s.px(20.0), true))
                                 .child(
                                     div()
                                         .min_w_0()
+                                        .flex_1()
                                         .flex()
-                                        .flex_col()
-                                        .gap(s.px(1.0))
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(s.px(10.0))
+                                        .child(theme::icon_svg(
+                                            card.source.icon_name(),
+                                            s.px(20.0),
+                                            true,
+                                        ))
                                         .child(
                                             div()
-                                                .text_size(s.px(16.0))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(theme::text_primary())
-                                                .truncate()
-                                                .child(card.title.clone()),
-                                        )
-                                        .child(
-                                            s.caption_meta(div())
-                                                .child(store_card_subtitle(card)),
+                                                .min_w_0()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(s.px(1.0))
+                                                .child(
+                                                    div()
+                                                        .text_size(s.px(16.0))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(theme::text_primary())
+                                                        .truncate()
+                                                        .child(card.title.clone()),
+                                                )
+                                                .child(
+                                                    s.caption_meta(div())
+                                                        .truncate()
+                                                        .child(store_card_subtitle(card)),
+                                                ),
                                         ),
+                                )
+                                .children(
+                                    genre_badge
+                                        .map(|g| components::badge_pill(&g, false, s)),
                                 ),
                         ),
                     focused,

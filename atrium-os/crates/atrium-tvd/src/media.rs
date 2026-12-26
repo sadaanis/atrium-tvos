@@ -5,9 +5,13 @@
 //! - Opt-in rootless localhost (`127.0.0.1:6262`) HolyArrs Podman Quadlet generator.
 //! - Couch AI (PrismML `llama.cpp` + Ternary Bonsai 2) tier selection & VRAM offload rules.
 
+use std::process::{Command, Stdio};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use atrium_ipc::{AiTier, GpuInfo, MediaSliceState};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use zbus::interface;
 
 pub const FREE_TV_M3U_URL: &str =
@@ -169,6 +173,43 @@ pub fn bonsai_runtime_env() -> Vec<(&'static str, &'static str)> {
     vec![("BONSAI_THINKING", "0")]
 }
 
+/// Probes `http://127.0.0.1:8096/System/Info/Public` with a 600ms timeout and extracts
+/// `ServerName` when Jellyfin responds with HTTP `200`.
+pub async fn probe_local_jellyfin_public() -> (bool, Option<String>) {
+    let connect = tokio::time::timeout(
+        Duration::from_millis(600),
+        TcpStream::connect("127.0.0.1:8096"),
+    )
+    .await;
+    let Ok(Ok(mut stream)) = connect else {
+        return (false, None);
+    };
+    let req = b"GET /System/Info/Public HTTP/1.1\r\nHost: 127.0.0.1:8096\r\nConnection: close\r\n\r\n";
+    if tokio::time::timeout(Duration::from_millis(400), stream.write_all(req))
+        .await
+        .is_err()
+    {
+        return (false, None);
+    }
+    let mut buf = Vec::with_capacity(1024);
+    if tokio::time::timeout(Duration::from_millis(500), stream.read_to_end(&mut buf))
+        .await
+        .is_err()
+    {
+        return (false, None);
+    }
+    let raw = String::from_utf8_lossy(&buf);
+    let status_line = raw.lines().next().unwrap_or_default();
+    if !status_line.starts_with("HTTP/1.") || !status_line.contains(" 200") {
+        return (false, None);
+    }
+    let server_name = raw
+        .split_once("\r\n\r\n")
+        .and_then(|(_, body)| serde_json::from_str::<serde_json::Value>(body).ok())
+        .and_then(|v| v["ServerName"].as_str().map(ToString::to_string));
+    (true, server_name)
+}
+
 /// D-Bus service implementing `org.atrium.Media`.
 #[derive(Debug)]
 pub struct MediaService {
@@ -267,6 +308,51 @@ impl MediaService {
             .into_iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect()
+    }
+
+    /// Checks `http://127.0.0.1:8096/System/Info/Public` and returns JSON status.
+    async fn jellyfin_status_json(&self) -> String {
+        let (reachable, server_name) = probe_local_jellyfin_public().await;
+        serde_json::json!({
+            "reachable": reachable,
+            "url": "http://127.0.0.1:8096",
+            "server_name": server_name,
+        })
+        .to_string()
+    }
+
+    /// Attempts to start/enable local Jellyfin via systemd user unit, system unit, or podman.
+    fn start_jellyfin_service(&self) -> zbus::fdo::Result<String> {
+        let attempts: &[(&str, &[&str], &str)] = &[
+            (
+                "systemctl",
+                &["--user", "enable", "--now", "jellyfin.service"],
+                "Started user Jellyfin service",
+            ),
+            (
+                "systemctl",
+                &["start", "jellyfin.service"],
+                "Started system Jellyfin service",
+            ),
+            ("podman", &["start", "jellyfin"], "Started Jellyfin container"),
+        ];
+        for (bin, args, ok_msg) in attempts {
+            if let Ok(st) = Command::new(bin)
+                .args(*args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                && st.success()
+            {
+                tracing::info!(bin, ?args, "started local Jellyfin");
+                return Ok((*ok_msg).to_string());
+            }
+        }
+        Err(zbus::fdo::Error::Failed(
+            "Jellyfin service is not installed yet — install Jellyfin or configure a remote server"
+                .to_string(),
+        ))
     }
 }
 
