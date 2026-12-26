@@ -5,34 +5,65 @@ use std::time::Instant;
 
 use crate::motion::{MotionPolicy, Spring};
 
-/// Sub-tabs inside Storefront (`Featured`, `Steam`, `Epic`, `Apps`, `Free`).
+/// Hydra Neo 10-item left navigation rail inside Storefront.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum StoreTab {
     #[default]
-    Featured,
+    Catalogue,
+    Trending,
+    ForYou,
     Steam,
     Epic,
-    Apps,
     Free,
+    Classics,
+    Apps,
+    DownloadSources,
+    Downloads,
 }
 
 impl StoreTab {
-    pub const ALL: [Self; 5] = [
-        Self::Featured,
+    pub const ALL: [Self; 10] = [
+        Self::Catalogue,
+        Self::Trending,
+        Self::ForYou,
         Self::Steam,
         Self::Epic,
-        Self::Apps,
         Self::Free,
+        Self::Classics,
+        Self::Apps,
+        Self::DownloadSources,
+        Self::Downloads,
     ];
 
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Featured => "Featured",
+            Self::Catalogue => "Catalogue",
+            Self::Trending => "Trending",
+            Self::ForYou => "For You",
             Self::Steam => "Steam",
             Self::Epic => "Epic",
-            Self::Apps => "Apps",
             Self::Free => "Free",
+            Self::Classics => "Classics & Recomps",
+            Self::Apps => "Apps (Flathub)",
+            Self::DownloadSources => "Download Sources",
+            Self::Downloads => "Downloads",
+        }
+    }
+
+    #[must_use]
+    pub const fn icon_name(self) -> &'static str {
+        match self {
+            Self::Catalogue => "store",
+            Self::Trending => "sparkle",
+            Self::ForYou => "star",
+            Self::Steam => "steam",
+            Self::Epic => "epic",
+            Self::Free => "check-circle",
+            Self::Classics => "gamepad",
+            Self::Apps => "library",
+            Self::DownloadSources => "hard-drive",
+            Self::Downloads => "download",
         }
     }
 }

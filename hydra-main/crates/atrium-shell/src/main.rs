@@ -152,11 +152,16 @@ fn parse_route(cli: &Cli) -> (ShellRoute, OverlayMode) {
     }
     if let Some(tab) = cli.store_tab.as_deref() {
         let parsed = match tab.trim().to_ascii_lowercase().as_str() {
+            "trending" | "hot" => StoreTab::Trending,
+            "foryou" | "for-you" | "weekly" => StoreTab::ForYou,
             "steam" => StoreTab::Steam,
             "epic" => StoreTab::Epic,
-            "apps" | "flathub" => StoreTab::Apps,
             "free" => StoreTab::Free,
-            _ => StoreTab::Featured,
+            "classics" | "recomps" => StoreTab::Classics,
+            "apps" | "flathub" => StoreTab::Apps,
+            "sources" | "download_sources" | "download-sources" => StoreTab::DownloadSources,
+            "downloads" => StoreTab::Downloads,
+            _ => StoreTab::Catalogue,
         };
         return (ShellRoute::Store(parsed), OverlayMode::None);
     }
@@ -185,7 +190,7 @@ fn parse_route(cli: &Cli) -> (ShellRoute, OverlayMode) {
         "create_profile" | "create-profile" => (ShellRoute::CreateProfile, OverlayMode::None),
         "onboarding" => (ShellRoute::Onboarding, OverlayMode::None),
         "detail" | "game_detail" => (ShellRoute::GameDetail(cli.tile), OverlayMode::None),
-        "store" => (ShellRoute::Store(StoreTab::Featured), OverlayMode::None),
+        "store" => (ShellRoute::Store(StoreTab::Catalogue), OverlayMode::None),
         "library" => (ShellRoute::Library(LibraryFilter::All), OverlayMode::None),
         "settings" => (
             ShellRoute::Settings(SettingsCategory::DisplayAndUpscaling),
@@ -247,9 +252,9 @@ enum ShellEvent {
     LibraryScanned(Vec<InstalledItem>),
     LibraryArtReady(Vec<(String, Option<String>, Option<String>)>),
     SteamDownloadsPolled(Vec<ActiveSteamDownload>),
-    StoreLoaded(Vec<StoreEntry>),
+    StorePageLoaded(store_api::StorePageResult),
     StoreArtReady(Vec<(String, String)>),
-    StorePosterReady(String, String),
+    StoreHeroReady(String, String),
     DetailMetadataReady {
         id: String,
         short_description: Option<String>,
@@ -293,6 +298,14 @@ pub(crate) struct AtriumShellView {
     pub(crate) library_items: Vec<InstalledItem>,
     pub(crate) store_catalog: Vec<StoreEntry>,
     pub(crate) store_loading: bool,
+    pub(crate) store_page_loading: bool,
+    pub(crate) store_filters: store_api::StoreQueryFilters,
+    pub(crate) store_page: usize,
+    pub(crate) store_total_count: u64,
+    pub(crate) store_has_more: bool,
+    pub(crate) store_query_gen: u64,
+    pub(crate) store_scroll: gpui::ScrollHandle,
+    pub(crate) store_search_focused: bool,
     pub(crate) store_focus: usize,
     pub(crate) library_focus: usize,
     pub(crate) display_sub_tab: DisplaySubTab,
@@ -473,6 +486,14 @@ impl AtriumShellView {
         });
 
         let ram_gib = initial_telemetry.ram_total_gib.unwrap_or(16.0).round() as u32;
+        let initial_store_tab = match initial {
+            ShellRoute::Store(t)
+                if !matches!(t, StoreTab::DownloadSources | StoreTab::Downloads) =>
+            {
+                t
+            }
+            _ => StoreTab::Catalogue,
+        };
         let tx_tvd = event_tx.clone();
         std::thread::spawn(move || {
             let _ = rustls::crypto::ring::default_provider().install_default();
@@ -483,6 +504,33 @@ impl AtriumShellView {
                 return;
             };
             rt.block_on(async move {
+                // Launch the initial Store page fetch immediately at t=0 so it never waits
+                // behind D-Bus hydration or Flathub shelf requests.
+                let tx_store = tx_tvd.clone();
+                let store_task = tokio::spawn(async move {
+                    let page_res = store_api::fetch_store_page(
+                        initial_store_tab,
+                        store_api::StoreQueryFilters::default(),
+                        0,
+                        0,
+                    )
+                    .await;
+                    let items_clone = page_res.items.clone();
+                    let _ = tx_store.send(ShellEvent::StorePageLoaded(page_res));
+                    let tx_art = tx_store.clone();
+                    let tx_hero = tx_store.clone();
+                    store_api::prefetch_store_page_artwork(
+                        &items_clone,
+                        move |id, key| {
+                            let _ = tx_art.send(ShellEvent::StoreArtReady(vec![(id, key)]));
+                        },
+                        move |id, hkey| {
+                            let _ = tx_hero.send(ShellEvent::StoreHeroReady(id, hkey));
+                        },
+                    )
+                    .await;
+                });
+
                 if let Some(client) = tvd_client::TvdClient::connect().await {
                     let gpu = client.probe_gpu().await;
                     let eac = client.eac_status().await;
@@ -520,21 +568,7 @@ impl AtriumShellView {
                 if !live.is_empty() {
                     let _ = tx_tvd.send(ShellEvent::FlathubLoaded(live));
                 }
-                let catalog = store_api::fetch_all_store_catalogs().await;
-                let catalog_clone = catalog.clone();
-                let _ = tx_tvd.send(ShellEvent::StoreLoaded(catalog));
-                let tx_art = tx_tvd.clone();
-                let tx_poster = tx_tvd.clone();
-                store_api::prefetch_store_artwork(
-                    &catalog_clone,
-                    move |id, key| {
-                        let _ = tx_art.send(ShellEvent::StoreArtReady(vec![(id, key)]));
-                    },
-                    move |id, pkey| {
-                        let _ = tx_poster.send(ShellEvent::StorePosterReady(id, pkey));
-                    },
-                )
-                .await;
+                let _ = store_task.await;
             });
         });
 
@@ -694,10 +728,26 @@ impl AtriumShellView {
                                 }
                                 changed = true;
                             }
-                            ShellEvent::StoreLoaded(entries) => {
-                                view.store_catalog = entries;
-                                view.store_loading = false;
-                                changed = true;
+                            ShellEvent::StorePageLoaded(res) => {
+                                if res.query_gen == view.store_query_gen {
+                                    if res.page == 0 {
+                                        let mut fresh = Vec::new();
+                                        store_api::dedup_store_entries(&mut fresh, res.items);
+                                        view.store_catalog = fresh;
+                                    } else {
+                                        store_api::dedup_store_entries(
+                                            &mut view.store_catalog,
+                                            res.items,
+                                        );
+                                    }
+                                    view.store_page = res.page;
+                                    view.store_total_count =
+                                        res.total_count.max(view.store_catalog.len() as u64);
+                                    view.store_has_more = res.has_more;
+                                    view.store_loading = false;
+                                    view.store_page_loading = false;
+                                    changed = true;
+                                }
                             }
                             ShellEvent::StoreArtReady(pairs) => {
                                 for (id, key) in pairs {
@@ -709,11 +759,11 @@ impl AtriumShellView {
                                 }
                                 changed = true;
                             }
-                            ShellEvent::StorePosterReady(id, pkey) => {
+                            ShellEvent::StoreHeroReady(id, hkey) => {
                                 if let Some(entry) =
                                     view.store_catalog.iter_mut().find(|e| e.id == id)
                                 {
-                                    entry.poster_key = Some(pkey);
+                                    entry.hero_key = Some(hkey);
                                     changed = true;
                                 }
                             }
@@ -930,6 +980,14 @@ impl AtriumShellView {
             library_items: Vec::new(),
             store_catalog: Vec::new(),
             store_loading: true,
+            store_page_loading: true,
+            store_filters: store_api::StoreQueryFilters::default(),
+            store_page: 0,
+            store_total_count: 0,
+            store_has_more: false,
+            store_query_gen: 0,
+            store_scroll: gpui::ScrollHandle::new(),
+            store_search_focused: false,
             store_focus: 0,
             library_focus: 0,
             display_sub_tab: DisplaySubTab::Upscaler,
@@ -1038,6 +1096,66 @@ impl AtriumShellView {
                 });
             }
         });
+    }
+
+    pub(crate) fn fetch_store_tab_page(
+        &mut self,
+        tab: StoreTab,
+        page: usize,
+        reset: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(tab, StoreTab::DownloadSources | StoreTab::Downloads) {
+            self.store_loading = false;
+            self.store_page_loading = false;
+            cx.notify();
+            return;
+        }
+        if reset {
+            self.store_query_gen = self.store_query_gen.wrapping_add(1);
+            self.store_page = 0;
+            self.store_total_count = 0;
+            self.store_has_more = false;
+            self.store_loading = true;
+            self.store_page_loading = true;
+            self.store_catalog.clear();
+            self.store_focus = 0;
+            self.store_scroll.set_offset(gpui::point(px(0.0), px(0.0)));
+        } else {
+            if self.store_page_loading || !self.store_has_more {
+                return;
+            }
+            self.store_page_loading = true;
+        }
+        let req_gen = self.store_query_gen;
+        let filters = self.store_filters.clone();
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+            rt.block_on(async move {
+                let res = store_api::fetch_store_page(tab, filters, page, req_gen).await;
+                let items_clone = res.items.clone();
+                let _ = tx.send(ShellEvent::StorePageLoaded(res));
+                let tx_art = tx.clone();
+                let tx_hero = tx.clone();
+                store_api::prefetch_store_page_artwork(
+                    &items_clone,
+                    move |id, key| {
+                        let _ = tx_art.send(ShellEvent::StoreArtReady(vec![(id, key)]));
+                    },
+                    move |id, hkey| {
+                        let _ = tx_hero.send(ShellEvent::StoreHeroReady(id, hkey));
+                    },
+                )
+                .await;
+            });
+        });
+        cx.notify();
     }
 
     pub(crate) fn open_installed_detail(&mut self, idx: usize, cx: &mut Context<Self>) {
@@ -1981,20 +2099,50 @@ impl AtriumShellView {
                 }
             },
             ShellRoute::Store(tab) => {
-                if matches!(dir, FocusDirection::Right | FocusDirection::Down) {
-                    self.store_focus = (self.store_focus + 1) % 5;
-                    let fid = if self.store_focus == 0 {
-                        "store:spotlight".to_string()
-                    } else {
-                        format!("store:card:{}", self.store_focus - 1)
-                    };
-                    self.focus.set(fid);
-                } else {
-                    let all = StoreTab::ALL;
-                    let i = all.iter().position(|t| *t == tab).unwrap_or(0);
-                    self.router
-                        .navigate(ShellRoute::Store(all[(i + 1) % all.len()]), now);
+                if matches!(tab, StoreTab::DownloadSources | StoreTab::Downloads) {
+                    return;
                 }
+                let total = self.store_catalog.len();
+                let grid_count = total.saturating_sub(1);
+                match dir {
+                    FocusDirection::Right => {
+                        if self.store_focus < total.saturating_sub(1) {
+                            self.store_focus += 1;
+                        }
+                    }
+                    FocusDirection::Left => {
+                        self.store_focus = self.store_focus.saturating_sub(1);
+                    }
+                    FocusDirection::Down => {
+                        if self.store_focus == 0 && grid_count > 0 {
+                            self.store_focus = 1;
+                        } else if self.store_focus + 3 <= grid_count {
+                            self.store_focus += 3;
+                        } else if self.store_has_more && !self.store_page_loading {
+                            self.fetch_store_tab_page(tab, self.store_page + 1, false, cx);
+                        }
+                    }
+                    FocusDirection::Up => {
+                        if self.store_focus <= 3 {
+                            self.store_focus = 0;
+                        } else {
+                            self.store_focus -= 3;
+                        }
+                    }
+                }
+                if grid_count > 0
+                    && self.store_focus + 3 >= grid_count
+                    && self.store_has_more
+                    && !self.store_page_loading
+                {
+                    self.fetch_store_tab_page(tab, self.store_page + 1, false, cx);
+                }
+                let fid = if self.store_focus == 0 {
+                    "store:spotlight".to_string()
+                } else {
+                    format!("store:card:{}", self.store_focus - 1)
+                };
+                self.focus.set(fid);
             }
             _ => {}
         }
@@ -2015,9 +2163,18 @@ impl AtriumShellView {
         };
         let next = match self.router.current() {
             ShellRoute::Store(tab) => {
-                let all = StoreTab::ALL;
-                let i = all.iter().position(|t| *t == tab).unwrap_or(0);
-                ShellRoute::Store(all[step(i, all.len())])
+                let browse_tabs: Vec<StoreTab> = StoreTab::ALL
+                    .into_iter()
+                    .filter(|t| *t != StoreTab::Downloads)
+                    .collect();
+                let i = browse_tabs.iter().position(|t| *t == tab).unwrap_or(0);
+                let next_tab = browse_tabs[step(i, browse_tabs.len())];
+                self.router.navigate(ShellRoute::Store(next_tab), now);
+                self.store_search_focused = false;
+                self.focus.reset_to("store:spotlight");
+                self.fetch_store_tab_page(next_tab, 0, true, cx);
+                self.play_cue(UiCue::FocusTick);
+                return;
             }
             ShellRoute::Library(filter) => {
                 let all = LibraryFilter::ALL;
@@ -2047,7 +2204,7 @@ impl AtriumShellView {
                 self.appearance_sub_tab = all[step(i, all.len())];
                 ShellRoute::Settings(SettingsCategory::Appearance)
             }
-            ShellRoute::Home => ShellRoute::Store(StoreTab::Featured),
+            ShellRoute::Home => ShellRoute::Store(StoreTab::Catalogue),
             _ => ShellRoute::Home,
         };
         self.router.navigate(next, now);
@@ -2099,8 +2256,9 @@ impl AtriumShellView {
             ShellRoute::Home => {
                 if self.focus.is_focused("home:store") {
                     self.router
-                        .navigate(ShellRoute::Store(StoreTab::Featured), now);
+                        .navigate(ShellRoute::Store(StoreTab::Catalogue), now);
                     self.focus.reset_to("store:spotlight");
+                    self.fetch_store_tab_page(StoreTab::Catalogue, 0, true, cx);
                     self.play_cue(UiCue::ConfirmChime);
                     cx.notify();
                 } else if self.focus.is_focused("home:library") {
@@ -2130,8 +2288,9 @@ impl AtriumShellView {
                     let pool = self.home_hero_items();
                     if pool.is_empty() {
                         self.router
-                            .navigate(ShellRoute::Store(StoreTab::Featured), now);
+                            .navigate(ShellRoute::Store(StoreTab::Catalogue), now);
                         self.focus.reset_to("store:spotlight");
+                        self.fetch_store_tab_page(StoreTab::Catalogue, 0, true, cx);
                     } else {
                         let (orig_idx, _) = pool[self.hero_index % pool.len()];
                         self.open_installed_detail(orig_idx, cx);
@@ -2169,6 +2328,20 @@ impl AtriumShellView {
                     ProfileKind::DecentralizedAtriumId
                 };
                 self.begin_create_profile(kind, cx);
+            }
+            ShellRoute::Store(tab) => {
+                if self.focus.is_focused("store:load_more") {
+                    self.fetch_store_tab_page(tab, self.store_page + 1, false, cx);
+                } else if self.focus.is_focused("store:search") {
+                    self.store_search_focused = true;
+                    cx.notify();
+                } else if let Some(entry) = self.store_catalog.get(self.store_focus) {
+                    if entry.is_app_icon {
+                        self.start_store_install(self.store_focus, cx);
+                    } else {
+                        self.open_store_detail(self.store_focus, cx);
+                    }
+                }
             }
             ShellRoute::Onboarding => {
                 self.router.navigate(ShellRoute::Home, now);
@@ -2232,7 +2405,13 @@ impl AtriumShellView {
                 }
             }
             GamepadAction::Options => {
-                if self.router.overlay == OverlayMode::None {
+                if let ShellRoute::Store(tab) = self.router.current()
+                    && self.router.overlay == OverlayMode::None
+                    && !matches!(tab, StoreTab::DownloadSources | StoreTab::Downloads)
+                {
+                    self.store_filters.sort = self.store_filters.sort.next();
+                    self.fetch_store_tab_page(tab, 0, true, cx);
+                } else if self.router.overlay == OverlayMode::None {
                     self.open_overlay(OverlayMode::ExpandedSidebar, "sidebar:nav:2", cx);
                 }
             }
@@ -2255,6 +2434,45 @@ impl AtriumShellView {
         {
             self.open_overlay(OverlayMode::GlobalSearch, "search:input", cx);
             return;
+        }
+        // Live physical keyboard typing inside Store inline search input
+        if let ShellRoute::Store(tab) = self.router.current()
+            && self.store_search_focused
+            && self.router.overlay == OverlayMode::None
+        {
+            match key {
+                "escape" => {
+                    self.store_search_focused = false;
+                    self.focus.reset_to("store:spotlight");
+                    cx.notify();
+                    return;
+                }
+                "enter" => {
+                    self.store_search_focused = false;
+                    self.fetch_store_tab_page(tab, 0, true, cx);
+                    return;
+                }
+                "backspace" => {
+                    self.store_filters.query.pop();
+                    cx.notify();
+                    return;
+                }
+                "space" => {
+                    if self.store_filters.query.len() < 80 {
+                        self.store_filters.query.push(' ');
+                        cx.notify();
+                    }
+                    return;
+                }
+                ch if ch.len() == 1 && !ev.keystroke.modifiers.control => {
+                    if self.store_filters.query.len() < 80 {
+                        self.store_filters.query.push_str(ch);
+                        cx.notify();
+                    }
+                    return;
+                }
+                _ => {}
+            }
         }
         // Live physical keyboard typing on Theme Import modal
         if self.theme_import_modal_open {
@@ -2335,6 +2553,16 @@ impl AtriumShellView {
                     self.close_overlay(cx);
                 } else {
                     self.open_overlay(OverlayMode::QuickOverlay, "overlay:dock:1", cx);
+                }
+            }
+            "f2" if matches!(self.router.current(), ShellRoute::Store(_))
+                && self.router.overlay == OverlayMode::None =>
+            {
+                if let ShellRoute::Store(tab) = self.router.current()
+                    && !matches!(tab, StoreTab::DownloadSources | StoreTab::Downloads)
+                {
+                    self.store_filters.sort = self.store_filters.sort.next();
+                    self.fetch_store_tab_page(tab, 0, true, cx);
                 }
             }
             "s" | "f2" if self.router.overlay == OverlayMode::None => {

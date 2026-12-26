@@ -340,7 +340,7 @@ impl AtriumShellView {
                                             gpui::MouseButton::Left,
                                             cx.listener(|v, _, _, cx| {
                                                 v.router.navigate(
-                                                    ShellRoute::Store(StoreTab::Featured),
+                                                    ShellRoute::Store(StoreTab::Catalogue),
                                                     Instant::now(),
                                                 );
                                                 v.focus.reset_to("store:spotlight");

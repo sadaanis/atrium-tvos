@@ -12,6 +12,167 @@ use std::sync::{Mutex, OnceLock};
 
 use crate::artwork;
 use crate::library_scanner::SourceKind;
+use crate::router::StoreTab;
+
+/// Page size for paginated Hydra Catalogue & Flathub API v2 requests.
+pub const STORE_PAGE_SIZE: usize = 24;
+
+/// Multi-genre quick filter chips surfaced on the Storefront browse bar.
+pub const QUICK_GENRE_CHIPS: &[&str] = &["Action", "Adventure", "RPG", "Indie", "Strategy"];
+
+/// Sort order for Storefront browse grids.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StoreSort {
+    #[default]
+    Trending,
+    TopRated,
+    ReleaseDate,
+    RecentlyUpdated,
+    Alphabetical,
+}
+
+impl StoreSort {
+    pub const ALL: [Self; 5] = [
+        Self::Trending,
+        Self::TopRated,
+        Self::ReleaseDate,
+        Self::RecentlyUpdated,
+        Self::Alphabetical,
+    ];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Trending => "Trending",
+            Self::TopRated => "Top Rated",
+            Self::ReleaseDate => "Release Date",
+            Self::RecentlyUpdated => "Recently Updated",
+            Self::Alphabetical => "Alphabetical",
+        }
+    }
+
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Trending => Self::TopRated,
+            Self::TopRated => Self::ReleaseDate,
+            Self::ReleaseDate => Self::RecentlyUpdated,
+            Self::RecentlyUpdated => Self::Alphabetical,
+            Self::Alphabetical => Self::Trending,
+        }
+    }
+
+    #[must_use]
+    pub const fn api_sort(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Trending => ("popular", "desc"),
+            Self::TopRated => ("rating", "desc"),
+            Self::ReleaseDate => ("releaseDate", "desc"),
+            Self::RecentlyUpdated => ("updatedAt", "desc"),
+            Self::Alphabetical => ("title", "asc"),
+        }
+    }
+}
+
+/// Curated Flathub API v2 category chips for `Store -> Apps (Flathub)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FlathubCategory {
+    #[default]
+    TvReady,
+    Media,
+    Gaming,
+    Social,
+    Streaming,
+    Utilities,
+}
+
+impl FlathubCategory {
+    pub const ALL: [Self; 6] = [
+        Self::TvReady,
+        Self::Media,
+        Self::Gaming,
+        Self::Social,
+        Self::Streaming,
+        Self::Utilities,
+    ];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::TvReady => "TV & Controller Ready",
+            Self::Media => "Media",
+            Self::Gaming => "Gaming & Emulators",
+            Self::Social => "Social",
+            Self::Streaming => "Streaming",
+            Self::Utilities => "Utilities",
+        }
+    }
+
+    #[must_use]
+    pub const fn api_collection_path(self) -> &'static str {
+        match self {
+            Self::TvReady => "collection/popular",
+            Self::Media => "collection/category/AudioVideo",
+            Self::Gaming => "collection/category/Game",
+            Self::Social => "collection/category/Network",
+            Self::Streaming => "collection/trending",
+            Self::Utilities => "collection/category/Utility",
+        }
+    }
+}
+
+/// Active multi-select query filters and sort order for Storefront pagination.
+#[derive(Debug, Clone, Default)]
+pub struct StoreQueryFilters {
+    pub query: String,
+    pub genres: Vec<String>,
+    pub source_filter: Option<SourceKind>,
+    pub controller_only: bool,
+    pub linux_gold_plus: bool,
+    pub verified_only: bool,
+    pub sort: StoreSort,
+    pub flathub_category: FlathubCategory,
+}
+
+impl StoreQueryFilters {
+    pub fn toggle_genre(&mut self, genre: &str) {
+        if let Some(pos) = self
+            .genres
+            .iter()
+            .position(|g| g.eq_ignore_ascii_case(genre))
+        {
+            self.genres.remove(pos);
+        } else {
+            self.genres.push(genre.to_string());
+        }
+    }
+
+    #[must_use]
+    pub fn has_genre(&self, genre: &str) -> bool {
+        self.genres.iter().any(|g| g.eq_ignore_ascii_case(genre))
+    }
+
+    #[must_use]
+    pub fn is_unfiltered(&self) -> bool {
+        self.query.trim().is_empty()
+            && self.genres.is_empty()
+            && self.source_filter.is_none()
+            && !self.controller_only
+            && !self.linux_gold_plus
+            && !self.verified_only
+    }
+}
+
+/// Paginated response returned by [`fetch_store_page`].
+#[derive(Debug, Clone)]
+pub struct StorePageResult {
+    pub tab: StoreTab,
+    pub page: usize,
+    pub total_count: u64,
+    pub has_more: bool,
+    pub items: Vec<StoreEntry>,
+    pub query_gen: u64,
+}
 
 /// Live metadata fetched when opening `GameDetailView`.
 #[derive(Debug, Clone, Default)]
@@ -59,7 +220,7 @@ pub fn clean_steam_text(raw: &str) -> String {
     decoded.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// A live store entry from Hydra, Steam, Epic Games, or Flathub.
+/// A live store entry from Hydra, Steam, Epic Games, LaunchBox Classics, or Flathub.
 #[derive(Debug, Clone)]
 pub struct StoreEntry {
     pub id: String,
@@ -83,6 +244,52 @@ pub struct StoreEntry {
     pub verified: bool,
     pub is_featured_pick: bool,
     pub is_app_icon: bool,
+    pub genres: Vec<String>,
+    pub release_year: Option<u32>,
+    pub protondb_tier: Option<String>,
+    pub controller_supported: bool,
+    pub developer: Option<String>,
+    pub installs_count: Option<u64>,
+    pub platform_label: Option<String>,
+    pub is_classic: bool,
+    pub flathub_category: Option<FlathubCategory>,
+}
+
+impl Default for StoreEntry {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            title: String::new(),
+            source: SourceKind::Hydra,
+            price_label: String::new(),
+            genre_meta: String::new(),
+            description: String::new(),
+            cover_url: None,
+            cover_key: None,
+            poster_url: None,
+            poster_key: None,
+            hero_url: None,
+            banner_url: None,
+            hero_key: None,
+            screenshots: Vec::new(),
+            steam_appid: None,
+            flatpak_id: None,
+            epic_slug: None,
+            is_free: false,
+            verified: false,
+            is_featured_pick: false,
+            is_app_icon: false,
+            genres: Vec::new(),
+            release_year: None,
+            protondb_tier: None,
+            controller_supported: false,
+            developer: None,
+            installs_count: None,
+            platform_label: None,
+            is_classic: false,
+            flathub_category: None,
+        }
+    }
 }
 
 /// Curated TV/console Flathub app IDs queried live against Flathub API v2.
@@ -515,6 +722,7 @@ async fn fetch_hydra_hot(client: &reqwest::Client) -> Vec<StoreEntry> {
             verified: true,
             is_featured_pick: true,
             is_app_icon: false,
+            ..Default::default()
         });
     }
     out
@@ -606,6 +814,7 @@ async fn fetch_steam_featured(client: &reqwest::Client) -> Vec<StoreEntry> {
                     verified: true,
                     is_featured_pick: false,
                     is_app_icon: false,
+                    ..Default::default()
                 });
             }
         }
@@ -677,6 +886,7 @@ async fn fetch_steam_featured(client: &reqwest::Client) -> Vec<StoreEntry> {
                 verified: true,
                 is_featured_pick: false,
                 is_app_icon: false,
+                ..Default::default()
             });
         }
     }
@@ -688,13 +898,20 @@ async fn fetch_epic_catalog(client: &reqwest::Client) -> Vec<StoreEntry> {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
 
-    // 1. Live Epic storefront layout (`saleCarousel` slides + `brandedList`/`group` offers).
+    // Fetch Epic storefrontLayout and weekly freeGamesPromotions concurrently (~0.7s total).
     let layout_url = "https://store-site-backend-static.ak.epicgames.com/storefrontLayout?locale=en-US&country=US&start=0&count=5";
-    if let Ok(resp) = client
-        .get(layout_url)
-        .timeout(std::time::Duration::from_secs(9))
-        .send()
-        .await
+    let free_url = "https://store-site-backend-static.ak.epicgames.com/freeGamesPromotions?locale=en-US&country=US&allowCountries=US";
+    let (layout_res, free_res) = tokio::join!(
+        client
+            .get(layout_url)
+            .timeout(std::time::Duration::from_secs(7))
+            .send(),
+        client
+            .get(free_url)
+            .timeout(std::time::Duration::from_secs(7))
+            .send()
+    );
+    if let Ok(resp) = layout_res
         && resp.status().is_success()
         && let Ok(val) = resp.json::<serde_json::Value>().await
         && let Some(mods) =
@@ -742,6 +959,7 @@ async fn fetch_epic_catalog(client: &reqwest::Client) -> Vec<StoreEntry> {
                         verified: true,
                         is_featured_pick: false,
                         is_app_icon: false,
+                        ..Default::default()
                     });
                 }
             }
@@ -833,6 +1051,7 @@ async fn fetch_epic_catalog(client: &reqwest::Client) -> Vec<StoreEntry> {
                         verified: true,
                         is_featured_pick: false,
                         is_app_icon: false,
+                        ..Default::default()
                     });
                 }
             }
@@ -840,8 +1059,7 @@ async fn fetch_epic_catalog(client: &reqwest::Client) -> Vec<StoreEntry> {
     }
 
     // 2. Weekly Free Games promotions.
-    let free_url = "https://store-site-backend-static.ak.epicgames.com/freeGamesPromotions?locale=en-US&country=US&allowCountries=US";
-    if let Ok(resp) = client.get(free_url).send().await
+    if let Ok(resp) = free_res
         && resp.status().is_success()
         && let Ok(val) = resp.json::<serde_json::Value>().await
         && let Some(elements) = val["data"]["Catalog"]["searchStore"]["elements"].as_array()
@@ -938,6 +1156,7 @@ async fn fetch_epic_catalog(client: &reqwest::Client) -> Vec<StoreEntry> {
                 verified: true,
                 is_featured_pick: false,
                 is_app_icon: false,
+                ..Default::default()
             });
         }
     }
@@ -994,6 +1213,7 @@ async fn fetch_flathub_apps(client: &reqwest::Client) -> Vec<StoreEntry> {
                 verified,
                 is_featured_pick: false,
                 is_app_icon: true,
+                ..Default::default()
             })
         });
     }
@@ -1053,11 +1273,632 @@ async fn fetch_flathub_apps(client: &reqwest::Client) -> Vec<StoreEntry> {
                 verified,
                 is_featured_pick: false,
                 is_app_icon: true,
+                ..Default::default()
             });
         }
     }
 
     out
+}
+
+/// Deduplicates `incoming` against `existing` using `id`, `steam_appid`, `flatpak_id`,
+/// and normalized lowercase title so ZERO duplicates appear across pages or Spotlight/Grid.
+pub fn dedup_store_entries(existing: &mut Vec<StoreEntry>, incoming: Vec<StoreEntry>) -> usize {
+    let mut seen_ids = std::collections::HashSet::new();
+    let mut seen_appids = std::collections::HashSet::new();
+    let mut seen_flatpaks = std::collections::HashSet::new();
+    let mut seen_titles = std::collections::HashSet::new();
+    for item in existing.iter() {
+        seen_ids.insert(item.id.clone());
+        if let Some(a) = item.steam_appid {
+            seen_appids.insert(a);
+        }
+        if let Some(fp) = &item.flatpak_id {
+            seen_flatpaks.insert(fp.clone());
+        }
+        seen_titles.insert(item.title.trim().to_ascii_lowercase());
+    }
+    let mut added = 0usize;
+    for item in incoming {
+        let norm_title = item.title.trim().to_ascii_lowercase();
+        if norm_title.is_empty() {
+            continue;
+        }
+        if !seen_ids.insert(item.id.clone()) {
+            continue;
+        }
+        if let Some(a) = item.steam_appid
+            && !seen_appids.insert(a)
+        {
+            continue;
+        }
+        if let Some(fp) = &item.flatpak_id
+            && !seen_flatpaks.insert(fp.clone())
+        {
+            continue;
+        }
+        if !seen_titles.insert(norm_title) {
+            continue;
+        }
+        existing.push(item);
+        added += 1;
+    }
+    added
+}
+
+/// Parses a Hydra `POST /catalogue/search` JSON payload into `(total_count, entries)`.
+#[must_use]
+pub fn parse_hydra_search_response(
+    val: &serde_json::Value,
+    is_classic: bool,
+) -> (u64, Vec<StoreEntry>) {
+    let total = val["count"].as_u64().unwrap_or(0);
+    let Some(edges) = val["edges"].as_array() else {
+        return (total, Vec::new());
+    };
+    let mut out = Vec::with_capacity(edges.len());
+    for item in edges {
+        let Some(title) = item["title"].as_str() else {
+            continue;
+        };
+        let shop = item["shop"].as_str().unwrap_or("steam");
+        let object_id = item["objectId"].as_str().unwrap_or(title);
+        let steam_appid = if shop.eq_ignore_ascii_case("steam") {
+            object_id.parse::<u32>().ok()
+        } else {
+            None
+        };
+        let source = if shop.eq_ignore_ascii_case("epic") {
+            SourceKind::Epic
+        } else if shop.eq_ignore_ascii_case("steam") {
+            SourceKind::Steam
+        } else {
+            SourceKind::Hydra
+        };
+        let genres: Vec<String> = item["genres"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|g| g.as_str().map(ToString::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let release_year = item["releaseYear"]
+            .as_u64()
+            .and_then(|y| u32::try_from(y).ok());
+        let deck_compat = item["deckCompatibility"].as_str().unwrap_or("");
+        let controller_supported =
+            matches!(deck_compat, "verified" | "playable" | "native") || is_classic;
+        let protondb_tier = item["tier"]
+            .as_str()
+            .or_else(|| item["protondbSupportBadge"].as_str())
+            .filter(|t| !t.is_empty())
+            .map(ToString::to_string);
+        let platform_label = item["platform"].as_str().map(ToString::to_string);
+        let developer = item["developers"]
+            .as_array()
+            .and_then(|a| a.first())
+            .and_then(|d| d.as_str())
+            .map(ToString::to_string);
+        let banner_url = item["libraryImageUrl"]
+            .as_str()
+            .map(ToString::to_string)
+            .or_else(|| {
+                steam_appid.map(|a| {
+                    format!(
+                        "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{a}/header.jpg"
+                    )
+                })
+            });
+        let hero_url = item["libraryHeroImageUrl"]
+            .as_str()
+            .map(ToString::to_string)
+            .or_else(|| {
+                steam_appid.map(|a| {
+                    format!(
+                        "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{a}/library_hero.jpg"
+                    )
+                })
+            })
+            .or_else(|| banner_url.clone());
+        let poster_url = item["coverImageUrl"]
+            .as_str()
+            .map(ToString::to_string)
+            .or_else(|| {
+                steam_appid.map(|a| {
+                    format!(
+                        "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{a}/library_600x900_2x.jpg"
+                    )
+                })
+            });
+        let cover_url = banner_url
+            .clone()
+            .or_else(|| hero_url.clone())
+            .or_else(|| poster_url.clone());
+        let genre_meta = if let Some(ref plat) = platform_label {
+            plat.clone()
+        } else if !genres.is_empty() {
+            genres
+                .iter()
+                .take(2)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" • ")
+        } else {
+            "Catalogue".to_string()
+        };
+        let price_label = if let Some(y) = release_year {
+            y.to_string()
+        } else if is_classic {
+            "Classic".to_string()
+        } else {
+            "Catalogue".to_string()
+        };
+        out.push(StoreEntry {
+            id: format!("hydra:{shop}:{object_id}"),
+            title: title.to_string(),
+            source,
+            price_label,
+            genre_meta,
+            description: String::new(),
+            cover_url,
+            poster_url,
+            hero_url,
+            banner_url,
+            steam_appid,
+            verified: true,
+            genres,
+            release_year,
+            protondb_tier,
+            controller_supported,
+            developer,
+            platform_label,
+            is_classic,
+            ..Default::default()
+        });
+    }
+    (total, out)
+}
+
+/// Parses Flathub API v2 collection/search JSON hits strictly using high-res `icon` ONLY
+/// (never reading `screenshots[0]` or raw desktop windows!).
+#[must_use]
+pub fn parse_flathub_collection_hits(
+    val: &serde_json::Value,
+    category: FlathubCategory,
+) -> (u64, Vec<StoreEntry>) {
+    let total = val["totalHits"].as_u64().unwrap_or(0);
+    let Some(hits) = val["hits"].as_array() else {
+        return (total, Vec::new());
+    };
+    let mut out = Vec::with_capacity(hits.len());
+    for hit in hits {
+        let Some(app_id) = hit["app_id"].as_str() else {
+            continue;
+        };
+        let title = hit["name"].as_str().unwrap_or(app_id).to_string();
+        let desc = hit["summary"].as_str().unwrap_or_default().to_string();
+        let verified = hit["verification_verified"].as_bool().unwrap_or(false);
+        let developer = hit["developer_name"].as_str().map(ToString::to_string);
+        let installs_count = hit["installs_last_month"].as_u64();
+        // STRICT RULE: icon ONLY — never screenshots[0]!
+        let cover_url = hit["icon"].as_str().map(ToString::to_string);
+        let price_label = match installs_count {
+            Some(n) if n >= 1000 => format!("{}K/mo", n / 1000),
+            _ => "Free".to_string(),
+        };
+        out.push(StoreEntry {
+            id: format!("flatpak:{app_id}"),
+            title,
+            source: SourceKind::Flathub,
+            price_label,
+            genre_meta: if verified {
+                "Verified".to_string()
+            } else {
+                category.label().to_string()
+            },
+            description: desc,
+            cover_url,
+            flatpak_id: Some(app_id.to_string()),
+            is_free: true,
+            verified,
+            is_app_icon: true,
+            controller_supported: matches!(
+                category,
+                FlathubCategory::TvReady | FlathubCategory::Gaming
+            ),
+            developer,
+            installs_count,
+            flathub_category: Some(category),
+            ..Default::default()
+        });
+    }
+    (total, out)
+}
+
+/// Applies local query/chip refinement and sort order cleanly across any Store tab.
+pub fn apply_store_filters_and_sort(items: &mut Vec<StoreEntry>, filters: &StoreQueryFilters) {
+    let q = filters.query.trim().to_ascii_lowercase();
+    items.retain(|it| {
+        if !q.is_empty()
+            && !it.title.to_ascii_lowercase().contains(&q)
+            && !it.description.to_ascii_lowercase().contains(&q)
+            && !it.genre_meta.to_ascii_lowercase().contains(&q)
+        {
+            return false;
+        }
+        if let Some(src) = filters.source_filter
+            && it.source != src
+        {
+            return false;
+        }
+        if filters.verified_only && !it.verified {
+            return false;
+        }
+        if filters.controller_only && !it.controller_supported && !it.is_classic {
+            return false;
+        }
+        if filters.linux_gold_plus {
+            let ok = it.protondb_tier.as_deref().is_some_and(|t| {
+                matches!(
+                    t.to_ascii_lowercase().as_str(),
+                    "native" | "platinum" | "gold"
+                )
+            });
+            if !ok && !it.is_app_icon {
+                return false;
+            }
+        }
+        if !filters.genres.is_empty() && !it.is_app_icon {
+            let has_any = filters.genres.iter().any(|want| {
+                it.genres.iter().any(|g| g.eq_ignore_ascii_case(want))
+                    || it
+                        .genre_meta
+                        .to_ascii_lowercase()
+                        .contains(&want.to_ascii_lowercase())
+            });
+            if !has_any {
+                return false;
+            }
+        }
+        true
+    });
+
+    match filters.sort {
+        StoreSort::Alphabetical => items.sort_by(|a, b| {
+            a.title
+                .to_ascii_lowercase()
+                .cmp(&b.title.to_ascii_lowercase())
+        }),
+        StoreSort::ReleaseDate => {
+            items.sort_by_key(|it| std::cmp::Reverse(it.release_year.unwrap_or(0)));
+        }
+        StoreSort::TopRated => {
+            items.sort_by_key(|it| {
+                std::cmp::Reverse((
+                    it.verified,
+                    it.installs_count.unwrap_or(0),
+                    it.release_year.unwrap_or(0),
+                ))
+            });
+        }
+        StoreSort::RecentlyUpdated | StoreSort::Trending => {}
+    }
+}
+
+async fn fetch_hydra_search_page(
+    client: &reqwest::Client,
+    filters: &StoreQueryFilters,
+    page: usize,
+    is_classic: bool,
+    extra_tags: &[&str],
+) -> (u64, Vec<StoreEntry>) {
+    let mut body = serde_json::json!({
+        "title": filters.query.trim(),
+        "take": STORE_PAGE_SIZE,
+        "skip": page * STORE_PAGE_SIZE,
+        "genres": filters.genres,
+    });
+    if is_classic {
+        body["shops"] = serde_json::json!(["launchbox"]);
+    }
+    if !extra_tags.is_empty() {
+        body["tags"] = serde_json::json!(extra_tags);
+    }
+    if filters.controller_only {
+        body["deckCompatibility"] = serde_json::json!(["verified", "playable"]);
+    }
+    if filters.linux_gold_plus {
+        body["protondbSupportBadges"] = serde_json::json!(["native", "platinum", "gold"]);
+    }
+    let resp = client
+        .post("https://hydra-api-us-east-1.losbroxas.org/catalogue/search")
+        .json(&body)
+        .send()
+        .await;
+    let Ok(r) = resp else {
+        return (0, Vec::new());
+    };
+    if !r.status().is_success() {
+        return (0, Vec::new());
+    }
+    let Ok(val) = r.json::<serde_json::Value>().await else {
+        return (0, Vec::new());
+    };
+    parse_hydra_search_response(&val, is_classic)
+}
+
+async fn fetch_hydra_list_page(
+    client: &reqwest::Client,
+    category: &str,
+    page: usize,
+) -> Vec<StoreEntry> {
+    let url = format!(
+        "https://hydra-api-us-east-1.losbroxas.org/catalogue/{category}?take={STORE_PAGE_SIZE}&skip={}",
+        page * STORE_PAGE_SIZE
+    );
+    let Ok(resp) = client.get(&url).send().await else {
+        return Vec::new();
+    };
+    if !resp.status().is_success() {
+        return Vec::new();
+    }
+    let Ok(arr) = resp.json::<Vec<serde_json::Value>>().await else {
+        return Vec::new();
+    };
+    let wrapped = serde_json::json!({ "count": arr.len(), "edges": arr });
+    parse_hydra_search_response(&wrapped, false).1
+}
+
+/// Fetches a single paginated Store page live for the active `StoreTab` and `StoreQueryFilters`.
+pub async fn fetch_store_page(
+    tab: StoreTab,
+    filters: StoreQueryFilters,
+    page: usize,
+    query_gen: u64,
+) -> StorePageResult {
+    let Ok(client) = reqwest::Client::builder()
+        .user_agent("AtriumTVOS/1.0")
+        .timeout(std::time::Duration::from_secs(9))
+        .build()
+    else {
+        return StorePageResult {
+            tab,
+            page,
+            total_count: 0,
+            has_more: false,
+            items: Vec::new(),
+            query_gen,
+        };
+    };
+
+    let mut items = Vec::new();
+    let mut total_count = 0u64;
+    let mut has_more = false;
+
+    match tab {
+        StoreTab::Catalogue => {
+            let (total, batch) = fetch_hydra_search_page(&client, &filters, page, false, &[]).await;
+            total_count = total;
+            has_more = ((page + 1) * STORE_PAGE_SIZE) < (total as usize) && !batch.is_empty();
+            dedup_store_entries(&mut items, batch);
+            apply_store_filters_and_sort(&mut items, &filters);
+        }
+        StoreTab::Trending => {
+            let batch = fetch_hydra_list_page(&client, "hot", page).await;
+            if batch.is_empty() && page == 0 {
+                let (total, fb) =
+                    fetch_hydra_search_page(&client, &filters, page, false, &[]).await;
+                total_count = total;
+                has_more = ((page + 1) * STORE_PAGE_SIZE) < (total as usize) && !fb.is_empty();
+                dedup_store_entries(&mut items, fb);
+            } else {
+                has_more = batch.len() >= STORE_PAGE_SIZE;
+                total_count = (page * STORE_PAGE_SIZE + batch.len()) as u64;
+                dedup_store_entries(&mut items, batch);
+            }
+            apply_store_filters_and_sort(&mut items, &filters);
+        }
+        StoreTab::ForYou => {
+            let batch = fetch_hydra_list_page(&client, "weekly", page).await;
+            if page == 0 && filters.is_unfiltered() {
+                let steam = fetch_steam_featured(&client).await;
+                dedup_store_entries(&mut items, batch);
+                dedup_store_entries(&mut items, steam);
+            } else {
+                dedup_store_entries(&mut items, batch);
+            }
+            total_count = items.len() as u64;
+            has_more = items.len() >= STORE_PAGE_SIZE;
+            apply_store_filters_and_sort(&mut items, &filters);
+        }
+        StoreTab::Steam => {
+            let (total, batch) = fetch_hydra_search_page(&client, &filters, page, false, &[]).await;
+            let steam_only: Vec<StoreEntry> = batch
+                .into_iter()
+                .filter(|e| e.source == SourceKind::Steam || e.steam_appid.is_some())
+                .collect();
+            if page == 0 && filters.is_unfiltered() {
+                let featured = fetch_steam_featured(&client).await;
+                dedup_store_entries(&mut items, featured);
+            }
+            dedup_store_entries(&mut items, steam_only);
+            total_count = total.max(items.len() as u64);
+            has_more = ((page + 1) * STORE_PAGE_SIZE) < (total as usize);
+            apply_store_filters_and_sort(&mut items, &filters);
+        }
+        StoreTab::Epic => {
+            let epic = fetch_epic_catalog(&client).await;
+            dedup_store_entries(&mut items, epic);
+            apply_store_filters_and_sort(&mut items, &filters);
+            total_count = items.len() as u64;
+            has_more = false;
+        }
+        StoreTab::Free => {
+            if page == 0 {
+                let epic = fetch_epic_catalog(&client).await;
+                let free_epic: Vec<StoreEntry> = epic.into_iter().filter(|e| e.is_free).collect();
+                dedup_store_entries(&mut items, free_epic);
+                let steam = fetch_steam_featured(&client).await;
+                let free_steam: Vec<StoreEntry> = steam.into_iter().filter(|e| e.is_free).collect();
+                dedup_store_entries(&mut items, free_steam);
+            }
+            let (total, batch) =
+                fetch_hydra_search_page(&client, &filters, page, false, &["Free to Play"]).await;
+            let marked: Vec<StoreEntry> = batch
+                .into_iter()
+                .map(|mut e| {
+                    e.is_free = true;
+                    e.price_label = "Free".to_string();
+                    e
+                })
+                .collect();
+            dedup_store_entries(&mut items, marked);
+            total_count = total.max(items.len() as u64);
+            has_more = ((page + 1) * STORE_PAGE_SIZE) < (total as usize);
+            apply_store_filters_and_sort(&mut items, &filters);
+        }
+        StoreTab::Classics => {
+            let (total, batch) = fetch_hydra_search_page(&client, &filters, page, true, &[]).await;
+            total_count = total;
+            has_more = ((page + 1) * STORE_PAGE_SIZE) < (total as usize) && !batch.is_empty();
+            dedup_store_entries(&mut items, batch);
+            apply_store_filters_and_sort(&mut items, &filters);
+        }
+        StoreTab::Apps => {
+            if page == 0
+                && filters.query.trim().is_empty()
+                && filters.flathub_category == FlathubCategory::TvReady
+            {
+                let curated = fetch_flathub_apps(&client).await;
+                dedup_store_entries(&mut items, curated);
+            }
+            let flathub_page = page + 1;
+            let val_opt = if !filters.query.trim().is_empty() {
+                client
+                    .post("https://flathub.org/api/v2/search")
+                    .json(&serde_json::json!({
+                        "query": filters.query.trim(),
+                        "page": flathub_page,
+                        "hits_per_page": STORE_PAGE_SIZE,
+                    }))
+                    .send()
+                    .await
+                    .ok()
+            } else {
+                let path = filters.flathub_category.api_collection_path();
+                let url = format!(
+                    "https://flathub.org/api/v2/{path}?page={flathub_page}&per_page={STORE_PAGE_SIZE}"
+                );
+                client.get(&url).send().await.ok()
+            };
+            if let Some(resp) = val_opt
+                && resp.status().is_success()
+                && let Ok(val) = resp.json::<serde_json::Value>().await
+            {
+                let (total, batch) = parse_flathub_collection_hits(&val, filters.flathub_category);
+                total_count = total;
+                has_more = flathub_page < val["totalPages"].as_u64().unwrap_or(1) as usize
+                    && !batch.is_empty();
+                dedup_store_entries(&mut items, batch);
+            }
+            apply_store_filters_and_sort(&mut items, &filters);
+            if total_count == 0 {
+                total_count = items.len() as u64;
+            }
+        }
+        StoreTab::DownloadSources | StoreTab::Downloads => {}
+    }
+
+    StorePageResult {
+        tab,
+        page,
+        total_count,
+        has_more,
+        items,
+        query_gen,
+    }
+}
+
+/// Downloads cover artwork / app icons AND Hero backdrop for a freshly loaded Store page.
+pub async fn prefetch_store_page_artwork(
+    entries: &[StoreEntry],
+    on_cover_loaded: impl Fn(String, String) + Send + Sync + 'static,
+    on_hero_loaded: impl Fn(String, String) + Send + Sync + 'static,
+) {
+    let Ok(client) = reqwest::Client::builder()
+        .user_agent("AtriumTVOS/1.0")
+        .timeout(std::time::Duration::from_secs(7))
+        .build()
+    else {
+        return;
+    };
+    let on_cover = std::sync::Arc::new(on_cover_loaded);
+    let on_hero = std::sync::Arc::new(on_hero_loaded);
+    let mut join_set = tokio::task::JoinSet::new();
+
+    if let Some(spot) = entries.first()
+        && !spot.is_app_icon
+    {
+        let mut hurls = Vec::new();
+        if let Some(u) = &spot.hero_url {
+            hurls.push(u.clone());
+        }
+        if let Some(u) = &spot.banner_url
+            && !hurls.contains(u)
+        {
+            hurls.push(u.clone());
+        }
+        if !hurls.is_empty() {
+            let client = client.clone();
+            let entry_id = spot.id.clone();
+            let key = format!("store:hero:{entry_id}");
+            let cb = std::sync::Arc::clone(&on_hero);
+            join_set.spawn(async move {
+                for url in hurls {
+                    if let Some(k) = artwork::fetch_remote_image(&client, &key, &url).await {
+                        cb(entry_id, k);
+                        break;
+                    }
+                }
+            });
+        }
+    }
+
+    for entry in entries.iter().take(STORE_PAGE_SIZE + 8) {
+        let mut urls = Vec::new();
+        if let Some(u) = &entry.cover_url {
+            urls.push(u.clone());
+        }
+        if !entry.is_app_icon {
+            if let Some(u) = &entry.banner_url
+                && !urls.contains(u)
+            {
+                urls.push(u.clone());
+            }
+            if let Some(u) = &entry.poster_url
+                && !urls.contains(u)
+            {
+                urls.push(u.clone());
+            }
+        }
+        if !urls.is_empty() {
+            let client = client.clone();
+            let entry_id = entry.id.clone();
+            let key = format!("store:{entry_id}");
+            let cb = std::sync::Arc::clone(&on_cover);
+            join_set.spawn(async move {
+                for url in urls {
+                    if let Some(k) = artwork::fetch_remote_image(&client, &key, &url).await {
+                        cb(entry_id, k);
+                        break;
+                    }
+                }
+            });
+        }
+    }
+
+    while join_set.join_next().await.is_some() {}
 }
 
 #[cfg(test)]
@@ -1071,5 +1912,134 @@ mod tests {
             clean_steam_text(raw),
             "Fight boldly & survive \"night\" in a's arena."
         );
+    }
+
+    #[test]
+    fn dedup_store_entries_removes_id_appid_flatpak_and_title_dupes() {
+        let mut existing = vec![
+            StoreEntry {
+                id: "steam:1174180".into(),
+                title: "Red Dead Redemption 2".into(),
+                steam_appid: Some(1174180),
+                ..Default::default()
+            },
+            StoreEntry {
+                id: "flatpak:tv.kodi.Kodi".into(),
+                title: "Kodi".into(),
+                flatpak_id: Some("tv.kodi.Kodi".into()),
+                is_app_icon: true,
+                ..Default::default()
+            },
+        ];
+        let incoming = vec![
+            StoreEntry {
+                id: "hydra:steam:1174180".into(),
+                title: "Red Dead Redemption 2".into(),
+                steam_appid: Some(1174180),
+                ..Default::default()
+            },
+            StoreEntry {
+                id: "other:kodi".into(),
+                title: "kodi".into(),
+                flatpak_id: Some("tv.kodi.Kodi".into()),
+                ..Default::default()
+            },
+            StoreEntry {
+                id: "steam:1091500".into(),
+                title: "Cyberpunk 2077".into(),
+                steam_appid: Some(1091500),
+                ..Default::default()
+            },
+        ];
+        let added = dedup_store_entries(&mut existing, incoming);
+        assert_eq!(added, 1);
+        assert_eq!(existing.len(), 3);
+        assert_eq!(existing[2].title, "Cyberpunk 2077");
+    }
+
+    #[test]
+    fn parses_flathub_hits_strictly_using_icon_only() {
+        let val = serde_json::json!({
+            "totalHits": 42,
+            "hits": [{
+                "app_id": "tv.kodi.Kodi",
+                "name": "Kodi",
+                "summary": "10-foot media center",
+                "icon": "https://dl.flathub.org/kodi-128.png",
+                "screenshots": ["https://dl.flathub.org/desktop-window.png"],
+                "verification_verified": true,
+                "developer_name": "XBMC Foundation",
+                "installs_last_month": 54000
+            }]
+        });
+        let (total, items) = parse_flathub_collection_hits(&val, FlathubCategory::Media);
+        assert_eq!(total, 42);
+        assert_eq!(items.len(), 1);
+        assert!(items[0].is_app_icon);
+        assert!(items[0].verified);
+        assert_eq!(
+            items[0].cover_url.as_deref(),
+            Some("https://dl.flathub.org/kodi-128.png")
+        );
+        assert_eq!(items[0].developer.as_deref(), Some("XBMC Foundation"));
+        assert_eq!(items[0].price_label, "54K/mo");
+    }
+
+    #[test]
+    fn parses_hydra_search_and_classics_entries() {
+        let val = serde_json::json!({
+            "count": 26872,
+            "edges": [{
+                "objectId": "scus97399",
+                "title": "God of War",
+                "shop": "launchbox",
+                "platform": "Sony Playstation 2",
+                "genres": ["Action", "Adventure"],
+                "releaseYear": 2005,
+                "developers": ["SCE Santa Monica Studio"]
+            }]
+        });
+        let (total, items) = parse_hydra_search_response(&val, true);
+        assert_eq!(total, 26872);
+        assert_eq!(items.len(), 1);
+        assert!(items[0].is_classic);
+        assert_eq!(
+            items[0].platform_label.as_deref(),
+            Some("Sony Playstation 2")
+        );
+        assert_eq!(items[0].release_year, Some(2005));
+    }
+
+    #[test]
+    fn filters_and_sorts_store_items_cleanly() {
+        let mut items = vec![
+            StoreEntry {
+                id: "1".into(),
+                title: "Zelda".into(),
+                release_year: Some(2017),
+                protondb_tier: Some("gold".into()),
+                controller_supported: true,
+                genres: vec!["Adventure".into()],
+                ..Default::default()
+            },
+            StoreEntry {
+                id: "2".into(),
+                title: "Alpha".into(),
+                release_year: Some(2024),
+                protondb_tier: Some("borked".into()),
+                controller_supported: false,
+                genres: vec!["Strategy".into()],
+                ..Default::default()
+            },
+        ];
+        let filters = StoreQueryFilters {
+            controller_only: true,
+            linux_gold_plus: true,
+            sort: StoreSort::Alphabetical,
+            ..Default::default()
+        };
+        apply_store_filters_and_sort(&mut items, &filters);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "Zelda");
     }
 }
