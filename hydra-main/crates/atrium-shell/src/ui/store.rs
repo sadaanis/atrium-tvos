@@ -103,7 +103,14 @@ impl AtriumShellView {
         let active_downloads = self.downloads.iter().filter(|d| d.active).count();
 
         let count_pill_label = match tab {
-            StoreTab::DownloadSources => "4 built-in".to_string(),
+            StoreTab::DownloadSources => {
+                let user_n = self.download_sources.len();
+                if user_n == 0 {
+                    "4 built-in".to_string()
+                } else {
+                    format!("4 built-in • {user_n} custom")
+                }
+            }
             StoreTab::Downloads => format!("{active_downloads} active"),
             StoreTab::Apps => {
                 if self.store_total_count > 0 {
@@ -731,7 +738,7 @@ impl AtriumShellView {
     ) -> impl IntoElement {
         if tab == StoreTab::DownloadSources {
             return self
-                .render_download_sources_view(s, opaque)
+                .render_download_sources_view(s, opaque, pointer_mode, cx)
                 .into_any_element();
         }
 
@@ -1550,33 +1557,21 @@ impl AtriumShellView {
             }))
     }
 
-    fn render_download_sources_view(&self, s: Scale, opaque: bool) -> impl IntoElement {
-        let providers = [
-            (
-                "store",
-                "Hydra Catalogue API",
-                "Connected",
-                "Paginated metadata, genres, ProtonDB badges, and LaunchBox classics index.",
-            ),
-            (
-                "steam",
-                "Steam Storefront",
-                "Connected",
-                "Official Steam featured catalog, artwork CDN, and Big Picture handoff.",
-            ),
-            (
-                "epic",
-                "Epic Games Store",
-                "Connected",
-                "Live Epic storefront promotions and weekly free titles.",
-            ),
-            (
-                "library",
-                "Flathub API v2",
-                "Connected",
-                "Verified Flatpak apps with high-resolution icons and category browsing.",
-            ),
-        ];
+    fn render_download_sources_view(
+        &self,
+        s: Scale,
+        opaque: bool,
+        pointer_mode: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let url_display = if self.source_url_input.is_empty() {
+            "https://example.com/sources/feed.json  or  hydralauncher://install-source?urls=..."
+                .to_string()
+        } else if self.source_url_focused {
+            format!("{}|", self.source_url_input)
+        } else {
+            self.source_url_input.clone()
+        };
 
         div()
             .id("store-sources-scroll")
@@ -1584,60 +1579,356 @@ impl AtriumShellView {
             .min_h_0()
             .w_full()
             .overflow_y_scroll()
+            .pr(s.px(6.0))
             .flex()
             .flex_col()
             .gap(s.px(18.0))
+            // Title & global actions
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap(s.px(6.0))
-                    .child(s.title_page(div()).child("Download Sources"))
-                    .child(
-                        s.body(div())
-                            .child("Active built-in catalog providers feeding the Atrium Storefront."),
-                    ),
-            )
-            .children(providers.chunks(2).map(|pair| {
-                div()
                     .w_full()
+                    .flex_none()
                     .flex()
                     .flex_row()
-                    .gap(s.gutter_sm())
-                    .children(pair.iter().map(|(icon, name, status, desc)| {
-                        components::glass_surface(GlassVariant::Card, s, opaque)
-                            .flex_1()
-                            .min_w_0()
-                            .p(s.px(22.0))
+                    .items_center()
+                    .justify_between()
+                    .gap(s.px(16.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(s.px(4.0))
+                            .child(s.title_page(div()).child("Download Sources"))
+                            .child(s.body(div()).child(
+                                "Manage official stores and custom Hydra JSON download feeds.",
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(s.px(10.0))
+                            .child(
+                                components::glass_pill_button(
+                                    "Sync All",
+                                    Some("refresh"),
+                                    false,
+                                    s,
+                                    opaque,
+                                )
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(|v, _, _, cx| {
+                                        v.sync_all_download_sources(cx);
+                                    }),
+                                ),
+                            )
+                            .child(
+                                components::glass_pill_button(
+                                    "Register URI",
+                                    Some("link"),
+                                    false,
+                                    s,
+                                    opaque,
+                                )
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(|v, _, _, cx| {
+                                        v.register_uri_handler(cx);
+                                    }),
+                                ),
+                            )
+                            .when(!self.download_sources.is_empty(), |d| {
+                                d.child(
+                                    components::glass_pill_button(
+                                        "Remove All",
+                                        None,
+                                        false,
+                                        s,
+                                        opaque,
+                                    )
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(|v, _, _, cx| {
+                                            v.remove_all_download_sources(cx);
+                                        }),
+                                    ),
+                                )
+                            }),
+                    ),
+            )
+            // Add Hydra JSON source URL bar
+            .child(
+                components::glass_surface(GlassVariant::Panel, s, opaque)
+                    .w_full()
+                    .flex_none()
+                    .p(s.px(18.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(s.px(12.0))
+                    .child(
+                        components::apply_focus_border(
+                            components::glass_surface(GlassVariant::Pill, s, opaque)
+                                .flex_1()
+                                .min_w_0()
+                                .h(s.px(42.0))
+                                .px(s.px(18.0))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(|v, _, _, cx| {
+                                        v.source_url_focused = true;
+                                        v.store_search_focused = false;
+                                        cx.notify();
+                                    }),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(s.px(13.5))
+                                        .text_color(if self.source_url_input.is_empty() {
+                                            theme::text_muted()
+                                        } else {
+                                            theme::text_primary()
+                                        })
+                                        .child(url_display),
+                                ),
+                            self.source_url_focused,
+                        ),
+                    )
+                    .child(
+                        components::primary_pill_button(
+                            "Add Source",
+                            Some("plus"),
+                            false,
+                            false,
+                            s,
+                        )
+                        .flex_none()
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|v, _, _, cx| {
+                                v.submit_download_source_input(cx);
+                            }),
+                        ),
+                    ),
+            )
+            // Built-in official catalog sources (2x2)
+            .child(
+                div()
+                    .w_full()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .gap(s.px(10.0))
+                    .child(s.micro_label(div()).child("OFFICIAL & BUILT-IN SOURCES"))
+                    .children(
+                        atrium_shell::download_sources::BUILTIN_OFFICIAL_SOURCES
+                            .chunks(2)
+                            .map(|pair| {
+                                div()
+                                    .w_full()
+                                    .flex_none()
+                                    .flex()
+                                    .flex_row()
+                                    .gap(s.gutter_sm())
+                                    .children(pair.iter().map(|info| {
+                                        components::glass_surface(GlassVariant::Card, s, opaque)
+                                            .flex_1()
+                                            .min_w_0()
+                                            .p(s.px(20.0))
+                                            .flex()
+                                            .flex_col()
+                                            .gap(s.px(8.0))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_row()
+                                                            .items_center()
+                                                            .gap(s.px(10.0))
+                                                            .child(theme::icon_svg(
+                                                                info.icon_name,
+                                                                s.px(20.0),
+                                                                true,
+                                                            ))
+                                                            .child(
+                                                                s.title_card(div())
+                                                                    .child(info.name),
+                                                            ),
+                                                    )
+                                                    .child(components::badge_pill(
+                                                        info.badge, true, s,
+                                                    )),
+                                            )
+                                            .child(s.caption_meta(div()).child(info.description))
+                                    }))
+                            }),
+                    ),
+            )
+            // Custom Hydra JSON sources list
+            .child(
+                div()
+                    .w_full()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .gap(s.px(10.0))
+                    .pb(s.px(18.0))
+                    .child(s.micro_label(div()).child(format!(
+                        "CUSTOM HYDRA JSON SOURCES  •  {}",
+                        self.download_sources.len()
+                    )))
+                    .child(if self.download_sources.is_empty() {
+                        components::empty_state_card(
+                            "hard-drive",
+                            "No Custom Download Sources Yet",
+                            "Paste a Hydra-compatible .json URL above or open a hydralauncher://install-source link.",
+                            s,
+                            opaque,
+                        )
+                        .into_any_element()
+                    } else {
+                        div()
+                            .w_full()
                             .flex()
                             .flex_col()
                             .gap(s.px(10.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_row()
-                                            .items_center()
-                                            .gap(s.px(10.0))
-                                            .child(theme::icon_svg(icon, s.px(20.0), true))
-                                            .child(s.title_card(div()).child(*name)),
-                                    )
-                                    .child(components::badge_pill(status, true, s)),
-                            )
-                            .child(s.body(div()).child(*desc))
-                    }))
-            }))
-            .child(components::empty_state_card(
-                "hard-drive",
-                "Custom Hydra JSON Sources",
-                "Importing custom .json download feeds and matching torrent/HTTP/Debrid options lands in Phase 6.",
-                s,
-                opaque,
-            ))
+                            .children(self.download_sources.iter().map(|src| {
+                                let src_id_toggle = src.id.clone();
+                                let next_enabled = !src.enabled;
+                                let src_id_sync = src.id.clone();
+                                let src_url_sync = src.url.clone();
+                                let src_id_rm = src.id.clone();
+                                let status_label = match src.status.as_str() {
+                                    "updating" => "Updating…".to_string(),
+                                    "error" => "Error".to_string(),
+                                    "offline" => "Offline".to_string(),
+                                    _ => format!("Up to date • {}", src.entry_count),
+                                };
+                                let status_active = src.status == "ok" || src.status == "up_to_date";
+
+                                components::apply_pointer_hover(
+                                    components::glass_surface(GlassVariant::Card, s, opaque)
+                                        .w_full()
+                                        .flex_none()
+                                        .px(s.px(20.0))
+                                        .py(s.px(16.0))
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(s.px(16.0)),
+                                    pointer_mode,
+                                    opaque,
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(s.px(4.0))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap(s.px(10.0))
+                                                .child(
+                                                    s.title_card(div())
+                                                        .truncate()
+                                                        .child(src.name.clone()),
+                                                )
+                                                .child(div().font_features(theme::tabular_nums()).child(
+                                                    components::badge_pill(
+                                                        &status_label,
+                                                        status_active,
+                                                        s,
+                                                    ),
+                                                )),
+                                        )
+                                        .child(
+                                            s.caption_meta(div())
+                                                .truncate()
+                                                .child(src.url.clone()),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(s.px(12.0))
+                                        .child(
+                                            div()
+                                                .cursor_pointer()
+                                                .on_mouse_down(
+                                                    gpui::MouseButton::Left,
+                                                    cx.listener(move |v, _, _, cx| {
+                                                        v.toggle_download_source(
+                                                            src_id_toggle.clone(),
+                                                            next_enabled,
+                                                            cx,
+                                                        );
+                                                    }),
+                                                )
+                                                .child(components::monochrome_toggle(
+                                                    src.enabled,
+                                                    false,
+                                                    s,
+                                                )),
+                                        )
+                                        .child(
+                                            components::glass_pill_button(
+                                                "Sync", None, false, s, opaque,
+                                            )
+                                            .cursor_pointer()
+                                            .on_mouse_down(
+                                                gpui::MouseButton::Left,
+                                                cx.listener(move |v, _, _, cx| {
+                                                    v.sync_download_source(
+                                                        src_id_sync.clone(),
+                                                        src_url_sync.clone(),
+                                                        cx,
+                                                    );
+                                                }),
+                                            ),
+                                        )
+                                        .child(
+                                            components::glass_pill_button(
+                                                "Remove", None, false, s, opaque,
+                                            )
+                                            .cursor_pointer()
+                                            .on_mouse_down(
+                                                gpui::MouseButton::Left,
+                                                cx.listener(move |v, _, _, cx| {
+                                                    v.remove_download_source(
+                                                        src_id_rm.clone(),
+                                                        cx,
+                                                    );
+                                                }),
+                                            ),
+                                        ),
+                                )
+                            }))
+                            .into_any_element()
+                    }),
+            )
     }
 }

@@ -13,7 +13,8 @@ use std::time::Instant;
 use atrium_ipc::GpuVendor;
 use atrium_shell::launcher;
 use atrium_shell::router::{
-    AppearanceSubTab, DisplaySubTab, OverlayMode, SettingsCategory, ShellRoute, StoreTab,
+    AppearanceSubTab, DisplaySubTab, DownloadsSettingsSubTab, OverlayMode, SettingsCategory,
+    ShellRoute, StoreTab,
 };
 use atrium_shell::wallpaper::{ProceduralPreset, WallpaperBackendKind, detect_video_hwaccel_label};
 use gpui::{Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div, rgb};
@@ -253,6 +254,9 @@ impl AtriumShellView {
                                 SettingsCategory::CouchAi => {
                                     self.render_settings_ai(s, opaque, cx).into_any_element()
                                 }
+                                SettingsCategory::Downloads => self
+                                    .render_settings_downloads(s, opaque, cx)
+                                    .into_any_element(),
                                 SettingsCategory::System => self
                                     .render_settings_system(s, opaque, cx)
                                     .into_any_element(),
@@ -1772,6 +1776,356 @@ impl AtriumShellView {
                 opaque,
                 cx,
                 |_v, _cx| {},
+            ))
+    }
+
+    fn render_settings_downloads(
+        &self,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap(s.px(18.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(s.px(10.0))
+                    .child(components::action_badge(UiAction::PrevTab, &self.input, s))
+                    .children(DownloadsSettingsSubTab::ALL.into_iter().enumerate().map(
+                        |(ti, tab)| {
+                            let active = tab == self.downloads_sub_tab;
+                            let fid = format!("settings:downloads_tab:{ti}");
+                            let focused = self.focus.is_focused(&fid);
+                            components::apply_focus_border(
+                                components::apply_selected_surface(
+                                    components::glass_surface(GlassVariant::Pill, s, opaque)
+                                        .px(s.px(20.0))
+                                        .py(s.px(8.0))
+                                        .cursor_pointer()
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Left,
+                                            cx.listener(move |v, _, _, cx| {
+                                                v.downloads_sub_tab = tab;
+                                                v.focus.set(format!("settings:downloads_tab:{ti}"));
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .text_size(s.px(14.0))
+                                        .font_weight(if active {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::MEDIUM
+                                        })
+                                        .text_color(if active {
+                                            theme::text_primary()
+                                        } else {
+                                            theme::text_secondary()
+                                        })
+                                        .child(tab.label()),
+                                    active && !focused,
+                                    opaque,
+                                ),
+                                focused,
+                            )
+                        },
+                    ))
+                    .child(components::action_badge(UiAction::NextTab, &self.input, s)),
+            )
+            .child(match self.downloads_sub_tab {
+                DownloadsSettingsSubTab::Debrid => self
+                    .render_settings_debrid_tab(s, opaque, cx)
+                    .into_any_element(),
+                DownloadsSettingsSubTab::SeedingAndStorage => self
+                    .render_settings_seeding_tab(s, opaque, cx)
+                    .into_any_element(),
+            })
+    }
+
+    fn render_settings_debrid_tab(
+        &self,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        const FALLBACK_PROVIDERS: [(&str, &str); 4] = [
+            ("torbox", "TorBox"),
+            ("real_debrid", "Real-Debrid"),
+            ("all_debrid", "AllDebrid"),
+            ("premiumize", "Premiumize"),
+        ];
+
+        let token_display = if self.debrid_token_input.is_empty() {
+            "Paste API token for selected provider…".to_string()
+        } else if self.debrid_token_focused {
+            format!("{}|", "•".repeat(self.debrid_token_input.len().min(32)))
+        } else {
+            "•".repeat(self.debrid_token_input.len().min(32))
+        };
+
+        let active_label = FALLBACK_PROVIDERS
+            .iter()
+            .find(|(k, _)| *k == self.debrid_active_provider)
+            .map(|(_, l)| *l)
+            .unwrap_or("TorBox");
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(s.px(14.0))
+            .child(s.title_card(div()).child("Debrid Services"))
+            .child(
+                s.caption_meta(div()).child(
+                    "Tokens are stored locally in ~/.config/atrium/debrid.json with 0600 permissions and used to unrestrict magnets & 1fichier links.",
+                ),
+            )
+            .children(FALLBACK_PROVIDERS.chunks(2).map(|pair| {
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .gap(s.gutter_sm())
+                    .children(pair.iter().map(|(id_key, label)| {
+                        let st = self
+                            .debrid_providers
+                            .iter()
+                            .find(|p| p.provider.eq_ignore_ascii_case(id_key));
+                        let configured = st.is_some_and(|p| p.configured);
+                        let enabled = st.is_some_and(|p| p.enabled);
+                        let masked = st
+                            .map(|p| p.masked_token.clone())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| "Not configured".to_string());
+                        let selected = self.debrid_active_provider == *id_key;
+                        let test_msg = self.debrid_test_results.get(*id_key);
+                        let select_key = (*id_key).to_string();
+                        let toggle_key = (*id_key).to_string();
+                        let test_key = (*id_key).to_string();
+
+                        components::apply_selected_surface(
+                            components::glass_surface(GlassVariant::Card, s, opaque)
+                                .flex_1()
+                                .min_w_0()
+                                .p(s.px(18.0))
+                                .flex()
+                                .flex_col()
+                                .gap(s.px(10.0))
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(move |v, _, _, cx| {
+                                        v.debrid_active_provider = select_key.clone();
+                                        cx.notify();
+                                    }),
+                                ),
+                            selected,
+                            opaque,
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(s.px(8.0))
+                                        .child(s.title_card(div()).child(*label))
+                                        .child(components::badge_pill(
+                                            if configured && enabled {
+                                                "Active"
+                                            } else if configured {
+                                                "Saved"
+                                            } else {
+                                                "Off"
+                                            },
+                                            configured && enabled,
+                                            s,
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .cursor_pointer()
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Left,
+                                            cx.listener(move |v, _, _, cx| {
+                                                v.toggle_debrid_provider(
+                                                    toggle_key.clone(),
+                                                    !enabled,
+                                                    cx,
+                                                );
+                                            }),
+                                        )
+                                        .child(components::monochrome_toggle(enabled, false, s)),
+                                ),
+                        )
+                        .child(
+                            s.caption_meta(div())
+                                .font_features(theme::tabular_nums())
+                                .truncate()
+                                .child(if let Some(res) = test_msg {
+                                    res.message.clone()
+                                } else {
+                                    masked
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .justify_end()
+                                .child(
+                                    components::glass_pill_button(
+                                        "Test Connection",
+                                        None,
+                                        false,
+                                        s,
+                                        opaque,
+                                    )
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(move |v, _, _, cx| {
+                                            v.test_active_debrid(test_key.clone(), cx);
+                                        }),
+                                    ),
+                                ),
+                        )
+                    }))
+            }))
+            .child(
+                components::glass_surface(GlassVariant::Panel, s, opaque)
+                    .w_full()
+                    .p(s.px(18.0))
+                    .flex()
+                    .flex_col()
+                    .gap(s.px(10.0))
+                    .child(
+                        s.micro_label(div())
+                            .child(format!("SET API TOKEN  •  {}", active_label.to_uppercase())),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(s.px(12.0))
+                            .child(
+                                components::apply_focus_border(
+                                    components::glass_surface(GlassVariant::Pill, s, opaque)
+                                        .flex_1()
+                                        .min_w_0()
+                                        .h(s.px(40.0))
+                                        .px(s.px(16.0))
+                                        .flex()
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Left,
+                                            cx.listener(|v, _, _, cx| {
+                                                v.debrid_token_focused = true;
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(s.px(13.0))
+                                                .text_color(if self.debrid_token_input.is_empty() {
+                                                    theme::text_muted()
+                                                } else {
+                                                    theme::text_primary()
+                                                })
+                                                .child(token_display),
+                                        ),
+                                    self.debrid_token_focused,
+                                ),
+                            )
+                            .child(
+                                components::primary_pill_button(
+                                    "Save Token",
+                                    None,
+                                    false,
+                                    false,
+                                    s,
+                                )
+                                .flex_none()
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(|v, _, _, cx| {
+                                        v.save_active_debrid_token(cx);
+                                    }),
+                                ),
+                            ),
+                    ),
+            )
+    }
+
+    fn render_settings_seeding_tab(
+        &self,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap(s.px(14.0))
+            .child(s.title_card(div()).child("Seeding, Extraction & Storage"))
+            .child(self.setting_toggle_row(
+                "download",
+                "Stop Seeding on Complete",
+                Some("Automatically pause BitTorrent transfers once 100% downloaded"),
+                self.stop_seeding_on_complete,
+                s,
+                opaque,
+                cx,
+                |v, cx| v.toggle_seeding_policy(cx),
+            ))
+            .child(self.setting_toggle_row(
+                "hard-drive",
+                "Auto-Extract Archives",
+                Some("Run 7-Zip / unrar automatically and detect game executables"),
+                self.auto_extract_archives,
+                s,
+                opaque,
+                cx,
+                |v, cx| {
+                    v.auto_extract_archives = !v.auto_extract_archives;
+                    cx.notify();
+                },
+            ))
+            .child(self.setting_action_row(
+                "hard-drive",
+                "Default Download Folder",
+                "Shared downloads & archives under ~/Games/Downloads".to_string(),
+                "Open Queue",
+                s,
+                opaque,
+                cx,
+                |v, cx| {
+                    v.router.navigate(ShellRoute::Downloads, Instant::now());
+                    v.focus.reset_to("downloads:pause");
+                    cx.notify();
+                },
+            ))
+            .child(self.setting_action_row(
+                "link",
+                "Browser Source Links",
+                "Register hydralauncher:// and atrium:// one-click source handler".to_string(),
+                "Register Handler",
+                s,
+                opaque,
+                cx,
+                |v, cx| v.register_uri_handler(cx),
             ))
     }
 

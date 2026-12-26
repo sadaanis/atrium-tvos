@@ -4,11 +4,59 @@
 //! and gracefully falls back to clean offline defaults if `atrium-tvd` is not running.
 
 use atrium_ipc::dbus::{
-    BUS_TVD, IFACE_GAME_LAUNCHER, IFACE_HARDWARE, IFACE_MEDIA, IFACE_SYSTEM, IFACE_USER_MANAGER,
-    PATH_GAME_LAUNCHER, PATH_HARDWARE, PATH_MEDIA, PATH_SYSTEM, PATH_USER_MANAGER,
+    BUS_TVD, IFACE_DOWNLOADS, IFACE_GAME_LAUNCHER, IFACE_HARDWARE, IFACE_MEDIA, IFACE_SYSTEM,
+    IFACE_USER_MANAGER, PATH_DOWNLOADS, PATH_GAME_LAUNCHER, PATH_HARDWARE, PATH_MEDIA, PATH_SYSTEM,
+    PATH_USER_MANAGER,
 };
 use atrium_ipc::{AiTier, EacDiagnostic, FeatureFlags, GpuInfo, LaunchPlan, UserProfile};
+use serde::{Deserialize, Serialize};
 use zbus::Connection;
+
+/// Live download status record mirrored from `org.atrium.Downloads`.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct TvdDownloadStatus {
+    pub id: String,
+    pub game_key: String,
+    pub title: String,
+    pub protocol: String,
+    pub status: String,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+    pub speed_bps: u64,
+    pub peers: u32,
+    pub eta_secs: u64,
+    pub extract_pct: Option<u8>,
+    pub detected_exes: Vec<String>,
+    pub target_dir: String,
+    pub error: Option<String>,
+}
+
+/// File entry returned by `InspectTorrentFilesJson`.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct TorrentFileEntry {
+    pub index: usize,
+    pub path: String,
+    pub size_bytes: u64,
+}
+
+/// Masked Debrid provider credential status returned by `GetDebridConfigJson`.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct DebridProviderState {
+    pub provider: String,
+    pub display_name: String,
+    pub configured: bool,
+    pub enabled: bool,
+    pub masked_token: String,
+}
+
+/// Result returned by `TestDebridConnectionJson`.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct DebridTestOutcome {
+    pub ok: bool,
+    pub username: Option<String>,
+    pub premium: bool,
+    pub message: String,
+}
 
 /// Lightweight async wrapper around `org.atrium.Tvd`.
 #[derive(Clone)]
@@ -324,6 +372,189 @@ impl TvdClient {
                 on_change(active, opt_name);
             }
         }
+    }
+
+    /// Enqueues a multi-protocol download (Torrent / HTTP / Hoster / Debrid) inside `atrium-tvd`.
+    pub async fn enqueue_download(&self, payload_json: &str) -> Result<String, String> {
+        let reply = self
+            .conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_DOWNLOADS,
+                Some(IFACE_DOWNLOADS),
+                "EnqueueDownload",
+                &(payload_json,),
+            )
+            .await
+            .map_err(|e| format!("EnqueueDownload failed: {e}"))?;
+        reply
+            .body()
+            .deserialize::<String>()
+            .map_err(|e| format!("decode error: {e}"))
+    }
+
+    /// Lists all active, paused, extracting, and finished daemon downloads.
+    pub async fn list_downloads(&self) -> Vec<TvdDownloadStatus> {
+        let Ok(reply) = self
+            .conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_DOWNLOADS,
+                Some(IFACE_DOWNLOADS),
+                "ListDownloadsJson",
+                &(),
+            )
+            .await
+        else {
+            return Vec::new();
+        };
+        let Ok(raw) = reply.body().deserialize::<String>() else {
+            return Vec::new();
+        };
+        serde_json::from_str(&raw).unwrap_or_default()
+    }
+
+    pub async fn pause_download(&self, id: &str) -> bool {
+        self.conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_DOWNLOADS,
+                Some(IFACE_DOWNLOADS),
+                "PauseDownload",
+                &(id,),
+            )
+            .await
+            .ok()
+            .and_then(|r| r.body().deserialize::<bool>().ok())
+            .unwrap_or(false)
+    }
+
+    pub async fn resume_download(&self, id: &str) -> bool {
+        self.conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_DOWNLOADS,
+                Some(IFACE_DOWNLOADS),
+                "ResumeDownload",
+                &(id,),
+            )
+            .await
+            .ok()
+            .and_then(|r| r.body().deserialize::<bool>().ok())
+            .unwrap_or(false)
+    }
+
+    pub async fn cancel_download(&self, id: &str, delete_files: bool) -> bool {
+        self.conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_DOWNLOADS,
+                Some(IFACE_DOWNLOADS),
+                "CancelDownload",
+                &(id, delete_files),
+            )
+            .await
+            .ok()
+            .and_then(|r| r.body().deserialize::<bool>().ok())
+            .unwrap_or(false)
+    }
+
+    pub async fn inspect_torrent_files(
+        &self,
+        magnet_or_url: &str,
+    ) -> Result<Vec<TorrentFileEntry>, String> {
+        let reply = self
+            .conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_DOWNLOADS,
+                Some(IFACE_DOWNLOADS),
+                "InspectTorrentFilesJson",
+                &(magnet_or_url,),
+            )
+            .await
+            .map_err(|e| format!("InspectTorrentFilesJson failed: {e}"))?;
+        let raw: String = reply
+            .body()
+            .deserialize()
+            .map_err(|e| format!("decode error: {e}"))?;
+        serde_json::from_str(&raw).map_err(|e| format!("parse error: {e}"))
+    }
+
+    pub async fn set_seeding_policy(&self, stop_on_complete: bool, max_ratio: f64) -> bool {
+        self.conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_DOWNLOADS,
+                Some(IFACE_DOWNLOADS),
+                "SetSeedingPolicy",
+                &(stop_on_complete, max_ratio),
+            )
+            .await
+            .ok()
+            .and_then(|r| r.body().deserialize::<bool>().ok())
+            .unwrap_or(false)
+    }
+
+    pub async fn get_debrid_config(&self) -> Vec<DebridProviderState> {
+        let Ok(reply) = self
+            .conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_DOWNLOADS,
+                Some(IFACE_DOWNLOADS),
+                "GetDebridConfigJson",
+                &(),
+            )
+            .await
+        else {
+            return Vec::new();
+        };
+        let Ok(raw) = reply.body().deserialize::<String>() else {
+            return Vec::new();
+        };
+        serde_json::from_str(&raw).unwrap_or_default()
+    }
+
+    pub async fn save_debrid_token(
+        &self,
+        provider: &str,
+        token: &str,
+        enabled: bool,
+    ) -> Result<(), String> {
+        self.conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_DOWNLOADS,
+                Some(IFACE_DOWNLOADS),
+                "SaveDebridToken",
+                &(provider, token, enabled),
+            )
+            .await
+            .map_err(|e| format!("SaveDebridToken failed: {e}"))?;
+        Ok(())
+    }
+
+    pub async fn test_debrid_connection(
+        &self,
+        provider: &str,
+    ) -> Result<DebridTestOutcome, String> {
+        let reply = self
+            .conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_DOWNLOADS,
+                Some(IFACE_DOWNLOADS),
+                "TestDebridConnectionJson",
+                &(provider,),
+            )
+            .await
+            .map_err(|e| format!("TestDebridConnectionJson failed: {e}"))?;
+        let raw: String = reply
+            .body()
+            .deserialize()
+            .map_err(|e| format!("decode error: {e}"))?;
+        serde_json::from_str(&raw).map_err(|e| format!("parse error: {e}"))
     }
 }
 

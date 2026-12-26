@@ -166,7 +166,7 @@ impl AtriumShellView {
                                                 ShellRoute::Settings(SettingsCategory::System),
                                                 Instant::now(),
                                             );
-                                            v.focus.reset_to("settings:cat:8");
+                                            v.focus.reset_to("settings:cat:9");
                                             cx.notify();
                                         }),
                                     )
@@ -224,30 +224,82 @@ impl AtriumShellView {
                                                     .flex_row()
                                                     .items_center()
                                                     .gap(s.px(12.0))
-                                                    .child(s.title_page(div()).child(dl.title))
+                                                    .child(s.title_page(div()).child(dl.title.clone()))
                                                     .child(components::badge_pill(
-                                                        dl.source.label(),
+                                                        dl.protocol_badge
+                                                            .as_deref()
+                                                            .unwrap_or_else(|| dl.source.label()),
                                                         true,
                                                         s,
                                                     )),
                                             )
                                             .child(components::monochrome_progress_bar(
-                                                dl.progress,
+                                                dl.extract_pct
+                                                    .map(|pct| f32::from(pct) / 100.0)
+                                                    .unwrap_or(dl.progress),
                                                 6.0,
                                                 s,
                                             ))
                                             .child(
                                                 s.caption_meta(div())
                                                     .font_features(theme::tabular_nums())
-                                                    .child(format!(
-                                                        "{:.0}%  •  {}  •  {}",
-                                                        dl.progress * 100.0,
-                                                        dl.status_label,
-                                                        dl.speed_eta
-                                                    )),
-                                            ),
+                                                    .child({
+                                                        let pct = dl
+                                                            .extract_pct
+                                                            .map(f32::from)
+                                                            .unwrap_or(dl.progress * 100.0);
+                                                        let status = if let Some(ep) = dl.extract_pct {
+                                                            format!("Extracting... {ep}%")
+                                                        } else {
+                                                            dl.status_label.clone()
+                                                        };
+                                                        let peer_txt = if dl.peers > 0 {
+                                                            format!("  •  {} peers", dl.peers)
+                                                        } else {
+                                                            String::new()
+                                                        };
+                                                        format!(
+                                                            "{pct:.0}%  •  {status}  •  {}  •  {}{peer_txt}",
+                                                            dl.size_label, dl.speed_eta
+                                                        )
+                                                    }),
+                                            )
+                                            .when(!dl.detected_exes.is_empty(), |d| {
+                                                d.child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_row()
+                                                        .flex_wrap()
+                                                        .gap(s.px(6.0))
+                                                        .children(
+                                                            dl.detected_exes
+                                                                .iter()
+                                                                .take(3)
+                                                                .map(|exe| {
+                                                                    components::badge_pill(
+                                                                        exe, false, s,
+                                                                    )
+                                                                }),
+                                                        ),
+                                                )
+                                            })
+                                            .when(dl.error.is_some(), |d| {
+                                                d.child(
+                                                    s.caption_meta(div())
+                                                        .text_color(theme::text_primary())
+                                                        .child(
+                                                            dl.error
+                                                                .clone()
+                                                                .unwrap_or_default(),
+                                                        ),
+                                                )
+                                            }),
                                     )
-                                    .child(
+                                    .child({
+                                        let active_id = dl.id.clone();
+                                        let active_paused = dl.paused;
+                                        let active_daemon = dl.is_daemon_job;
+                                        let cancel_id = dl.id.clone();
                                         div()
                                             .flex_none()
                                             .flex()
@@ -265,15 +317,13 @@ impl AtriumShellView {
                                                 .cursor_pointer()
                                                 .on_mouse_down(
                                                     gpui::MouseButton::Left,
-                                                    cx.listener(|v, _, _, cx| {
-                                                        if let Some(d) = v
-                                                            .downloads
-                                                            .iter_mut()
-                                                            .find(|x| x.active)
-                                                        {
-                                                            d.paused = !d.paused;
-                                                        }
-                                                        cx.notify();
+                                                    cx.listener(move |v, _, _, cx| {
+                                                        v.toggle_download_pause(
+                                                            active_id.clone(),
+                                                            active_paused,
+                                                            active_daemon,
+                                                            cx,
+                                                        );
                                                     }),
                                                 ),
                                             )
@@ -288,13 +338,16 @@ impl AtriumShellView {
                                                 .cursor_pointer()
                                                 .on_mouse_down(
                                                     gpui::MouseButton::Left,
-                                                    cx.listener(|v, _, _, cx| {
-                                                        v.downloads.retain(|x| !x.active);
-                                                        cx.notify();
+                                                    cx.listener(move |v, _, _, cx| {
+                                                        v.cancel_download_job(
+                                                            cancel_id.clone(),
+                                                            active_daemon,
+                                                            cx,
+                                                        );
                                                     }),
                                                 ),
-                                            ),
-                                    )
+                                            )
+                                    })
                                     .into_any_element()
                             } else {
                                 components::glass_surface(GlassVariant::Panel, s, opaque)
@@ -358,8 +411,13 @@ impl AtriumShellView {
                                         .flex_col()
                                         .gap(s.px(10.0))
                                         .children(queued.into_iter().map(|q| {
+                                            let q_id = q.id.clone();
+                                            let q_paused = q.paused;
+                                            let q_daemon = q.is_daemon_job;
+                                            let q_cancel_id = q.id.clone();
                                             components::glass_surface(GlassVariant::Card, s, opaque)
                                                 .w_full()
+                                                .flex_none()
                                                 .px(s.px(20.0))
                                                 .py(s.px(14.0))
                                                 .flex()
@@ -411,7 +469,12 @@ impl AtriumShellView {
                                                                         )
                                                                         .child(
                                                                             components::badge_pill(
-                                                                                q.source.label(),
+                                                                                q.protocol_badge
+                                                                                    .as_deref()
+                                                                                    .unwrap_or_else(|| {
+                                                                                        q.source
+                                                                                            .label()
+                                                                                    }),
                                                                                 false,
                                                                                 s,
                                                                             ),
@@ -422,12 +485,100 @@ impl AtriumShellView {
                                                                         .font_features(
                                                                             theme::tabular_nums(),
                                                                         )
-                                                                        .child(q.size_label),
+                                                                        .child(
+                                                                            if let Some(err) =
+                                                                                &q.error
+                                                                            {
+                                                                                format!(
+                                                                                    "{}  •  {err}",
+                                                                                    q.size_label
+                                                                                )
+                                                                            } else {
+                                                                                q.size_label
+                                                                            },
+                                                                        ),
+                                                                )
+                                                                .when(
+                                                                    !q.detected_exes.is_empty(),
+                                                                    |d| {
+                                                                        d.child(
+                                                                            div()
+                                                                                .pt(s.px(4.0))
+                                                                                .flex()
+                                                                                .flex_row()
+                                                                                .flex_wrap()
+                                                                                .gap(s.px(6.0))
+                                                                                .children(
+                                                                                    q.detected_exes
+                                                                                        .iter()
+                                                                                        .take(3)
+                                                                                        .map(|exe| {
+                                                                                            components::badge_pill(
+                                                                                                exe,
+                                                                                                false,
+                                                                                                s,
+                                                                                            )
+                                                                                        }),
+                                                                                ),
+                                                                        )
+                                                                    },
                                                                 ),
                                                         ),
                                                 )
                                                 .child(
-                                                    s.caption_meta(div()).child(q.status_label),
+                                                    div()
+                                                        .flex_none()
+                                                        .flex()
+                                                        .flex_row()
+                                                        .items_center()
+                                                        .gap(s.px(10.0))
+                                                        .child(
+                                                            s.caption_meta(div())
+                                                                .child(q.status_label),
+                                                        )
+                                                        .when(q_daemon && q_paused, |d| {
+                                                            d.child(
+                                                                components::glass_pill_button(
+                                                                    "Resume", None, false, s,
+                                                                    opaque,
+                                                                )
+                                                                .cursor_pointer()
+                                                                .on_mouse_down(
+                                                                    gpui::MouseButton::Left,
+                                                                    cx.listener(
+                                                                        move |v, _, _, cx| {
+                                                                            v.toggle_download_pause(
+                                                                                q_id.clone(),
+                                                                                true,
+                                                                                true,
+                                                                                cx,
+                                                                            );
+                                                                        },
+                                                                    ),
+                                                                ),
+                                                            )
+                                                        })
+                                                        .when(q_daemon, |d| {
+                                                            d.child(
+                                                                components::glass_pill_button(
+                                                                    "Remove", None, false, s,
+                                                                    opaque,
+                                                                )
+                                                                .cursor_pointer()
+                                                                .on_mouse_down(
+                                                                    gpui::MouseButton::Left,
+                                                                    cx.listener(
+                                                                        move |v, _, _, cx| {
+                                                                            v.cancel_download_job(
+                                                                                q_cancel_id.clone(),
+                                                                                true,
+                                                                                cx,
+                                                                            );
+                                                                        },
+                                                                    ),
+                                                                ),
+                                                            )
+                                                        }),
                                                 )
                                         })),
                                 )

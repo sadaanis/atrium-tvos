@@ -14,9 +14,9 @@ use std::time::{Duration, Instant};
 
 use atrium_ipc::{EacDiagnostic, FeatureFlags, GpuInfo, ProfileKind};
 use atrium_shell::{
-    assets, audio_haptics, detail_api, eac_wizard, flathub, focus, greetd, input, launcher,
-    library_scanner, onboarding, profiles, router, store_api, telemetry, theme_manager, tvd_client,
-    wallpaper,
+    assets, audio_haptics, detail_api, download_sources, eac_wizard, flathub, focus, greetd, input,
+    launcher, library_scanner, onboarding, profiles, router, store_api, telemetry, theme_manager,
+    tvd_client, wallpaper,
 };
 use clap::Parser;
 use gpui::{
@@ -34,8 +34,8 @@ use launcher::{ActiveSteamDownload, InstallDispatch, InstallProgressEvent, Media
 use library_scanner::InstalledItem;
 use profiles::ConsoleProfile;
 use router::{
-    AppearanceSubTab, DisplaySubTab, LibraryFilter, MediaTab, OverlayMode, SettingsCategory,
-    ShellRoute, ShellRouter, StoreTab,
+    AppearanceSubTab, DisplaySubTab, DownloadsSettingsSubTab, LibraryFilter, MediaTab, OverlayMode,
+    SettingsCategory, ShellRoute, ShellRouter, StoreTab,
 };
 use store_api::StoreEntry;
 use telemetry::SystemTelemetry;
@@ -113,6 +113,10 @@ struct Cli {
     #[arg(long)]
     detail_modal: Option<String>,
 
+    /// Optional `hydralauncher://` or `atrium://` URI to import on startup.
+    #[arg(long)]
+    open_uri: Option<String>,
+
     /// Window width override (default 1280).
     #[arg(long, default_value_t = 1280.0)]
     width: f32,
@@ -146,7 +150,36 @@ struct Cli {
     smoke_test: bool,
 }
 
+fn format_speed_eta(speed_bps: u64, eta_secs: u64) -> String {
+    let speed = if speed_bps >= 1024 * 1024 {
+        format!("{:.1} MB/s", speed_bps as f64 / (1024.0 * 1024.0))
+    } else if speed_bps >= 1024 {
+        format!("{:.0} KB/s", speed_bps as f64 / 1024.0)
+    } else if speed_bps > 0 {
+        format!("{speed_bps} B/s")
+    } else {
+        "0 KB/s".to_string()
+    };
+    if eta_secs == 0 {
+        return speed;
+    }
+    let eta = if eta_secs >= 3600 {
+        format!("{}h {}m", eta_secs / 3600, (eta_secs % 3600) / 60)
+    } else if eta_secs >= 60 {
+        format!("{}m {}s", eta_secs / 60, eta_secs % 60)
+    } else {
+        format!("{eta_secs}s")
+    };
+    format!("{speed} • ETA {eta}")
+}
+
 fn parse_route(cli: &Cli) -> (ShellRoute, OverlayMode) {
+    if cli.open_uri.is_some() {
+        return (
+            ShellRoute::Store(StoreTab::DownloadSources),
+            OverlayMode::None,
+        );
+    }
     if cli.greeter {
         return (ShellRoute::Greeter, OverlayMode::None);
     }
@@ -183,6 +216,7 @@ fn parse_route(cli: &Cli) -> (ShellRoute, OverlayMode) {
             "media" => SettingsCategory::MediaHub,
             "eac" | "eacv2" => SettingsCategory::AntiCheat,
             "ai" => SettingsCategory::CouchAi,
+            "downloads" | "debrid" => SettingsCategory::Downloads,
             "system" => SettingsCategory::System,
             _ => SettingsCategory::DisplayAndUpscaling,
         };
@@ -287,6 +321,12 @@ enum ShellEvent {
     ArtworkOverrideApplied(Result<(String, detail_api::ArtworkSlot, String), String>),
     ArtworkOverrideCleared(String, detail_api::ArtworkSlot),
     InstallProgress(InstallProgressEvent),
+    DownloadSourcesLoaded(Vec<atrium_db::DownloadSourceRecord>),
+    DownloadOptionsLoaded(String, Vec<download_sources::MatchedDownloadOption>),
+    TvdDownloadsPolled(Vec<tvd_client::TvdDownloadStatus>),
+    TorrentFilesInspected(Result<Vec<tvd_client::TorrentFileEntry>, String>),
+    DebridConfigLoaded(Vec<tvd_client::DebridProviderState>),
+    DebridTestCompleted(String, tvd_client::DebridTestOutcome),
     Navigate(ShellRoute, &'static str),
     ShowMediaHubPrompt,
     GamepadInput(GamepadInputEvent),
@@ -317,6 +357,24 @@ pub(crate) struct AtriumShellView {
     pub(crate) detail_synopsis_expanded: bool,
     pub(crate) detail_lightbox_idx: Option<usize>,
     pub(crate) detail_download_options_open: bool,
+    pub(crate) detail_matched_options: Vec<download_sources::MatchedDownloadOption>,
+    pub(crate) torrent_picker_option: Option<download_sources::MatchedDownloadOption>,
+    pub(crate) torrent_picker_files: Vec<tvd_client::TorrentFileEntry>,
+    pub(crate) torrent_picker_selected: std::collections::HashSet<usize>,
+    pub(crate) torrent_picker_loading: bool,
+    pub(crate) torrent_picker_error: Option<String>,
+    pub(crate) download_sources: Vec<atrium_db::DownloadSourceRecord>,
+    pub(crate) source_url_input: String,
+    pub(crate) source_url_focused: bool,
+    pub(crate) downloads_sub_tab: DownloadsSettingsSubTab,
+    pub(crate) debrid_providers: Vec<tvd_client::DebridProviderState>,
+    pub(crate) debrid_active_provider: String,
+    pub(crate) debrid_token_input: String,
+    pub(crate) debrid_token_focused: bool,
+    pub(crate) debrid_test_results:
+        std::collections::HashMap<String, tvd_client::DebridTestOutcome>,
+    pub(crate) stop_seeding_on_complete: bool,
+    pub(crate) auto_extract_archives: bool,
     pub(crate) detail_artwork_modal_open: bool,
     pub(crate) artwork_slot: detail_api::ArtworkSlot,
     pub(crate) artwork_search_query: String,
@@ -432,6 +490,7 @@ struct ShellLaunchConfig {
     initial_appearance_tab: AppearanceSubTab,
     initial_detail_appid: Option<u32>,
     initial_detail_modal: Option<String>,
+    initial_open_uri: Option<String>,
 }
 
 impl AtriumShellView {
@@ -449,6 +508,7 @@ impl AtriumShellView {
             initial_appearance_tab,
             initial_detail_appid,
             initial_detail_modal,
+            initial_open_uri,
         } = config;
         let active_user = std::env::var("USER").unwrap_or_else(|_| "Player".to_string());
         let initial_telemetry = SystemTelemetry {
@@ -515,7 +575,53 @@ impl AtriumShellView {
             }
             let loaded = profiles::load_profiles(&user_for_profiles);
             let _ = tx_db.send(ShellEvent::ProfilesLoaded(loaded));
+            let sources = download_sources::list_sources();
+            let _ = tx_db.send(ShellEvent::DownloadSourcesLoaded(sources));
         });
+
+        if let Some(uri) = initial_open_uri {
+            let tx_uri = event_tx.clone();
+            std::thread::spawn(move || {
+                let _ = rustls::crypto::ring::default_provider().install_default();
+                let urls = download_sources::parse_install_source_uri(&uri);
+                if urls.is_empty() {
+                    let _ = tx_uri.send(ShellEvent::Toast(
+                        "No valid download source URLs found in URI".to_string(),
+                    ));
+                    return;
+                }
+                let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                else {
+                    return;
+                };
+                rt.block_on(async move {
+                    let mut ok_count = 0usize;
+                    let mut last_msg = String::new();
+                    for u in &urls {
+                        match download_sources::add_and_sync_source(u).await {
+                            Ok(msg) => {
+                                ok_count += 1;
+                                last_msg = msg;
+                            }
+                            Err(e) => {
+                                last_msg = e;
+                            }
+                        }
+                    }
+                    let sources = download_sources::list_sources();
+                    let _ = tx_uri.send(ShellEvent::DownloadSourcesLoaded(sources));
+                    if ok_count > 1 {
+                        let _ = tx_uri.send(ShellEvent::Toast(format!(
+                            "Imported {ok_count} download source(s)"
+                        )));
+                    } else if !last_msg.is_empty() {
+                        let _ = tx_uri.send(ShellEvent::Toast(last_msg));
+                    }
+                });
+            });
+        }
 
         let tx_lib = event_tx.clone();
         std::thread::spawn(move || {
@@ -630,6 +736,20 @@ impl AtriumShellView {
                     if let Some((active, cname)) = active_client {
                         let _ = tx_tvd.send(ShellEvent::ActiveClientChanged(active, cname));
                     }
+                    let debrid = client.get_debrid_config().await;
+                    let _ = tx_tvd.send(ShellEvent::DebridConfigLoaded(debrid));
+                    // Poll daemon downloads cleanly off the UI thread (~every 2s).
+                    let tx_dl = tx_tvd.clone();
+                    let client_dl = client.clone();
+                    tokio::spawn(async move {
+                        loop {
+                            let rows = client_dl.list_downloads().await;
+                            if tx_dl.send(ShellEvent::TvdDownloadsPolled(rows)).is_err() {
+                                break;
+                            }
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                        }
+                    });
                     // Subscribe to live ActiveClientChanged D-Bus signals (0% in-game guard).
                     let tx_sig = tx_tvd.clone();
                     let client_sub = client.clone();
@@ -801,6 +921,12 @@ impl AtriumShellView {
                                         active: true,
                                         paused: false,
                                         is_runtime: dl.is_runtime,
+                                        protocol_badge: None,
+                                        peers: 0,
+                                        extract_pct: None,
+                                        detected_exes: Vec::new(),
+                                        is_daemon_job: false,
+                                        error: None,
                                     });
                                 }
                                 changed = true;
@@ -987,7 +1113,12 @@ impl AtriumShellView {
                                     {
                                         view.artwork_search_query = rich.title.clone();
                                     }
-                                    view.detail_rich = Some(rich);
+                                    view.detail_rich = Some(rich.clone());
+                                    if view.detail_download_options_open
+                                        && !rich.title.trim().is_empty()
+                                    {
+                                        view.spawn_download_options_query(rich.title);
+                                    }
                                     changed = true;
                                 }
                             }
@@ -1122,6 +1253,51 @@ impl AtriumShellView {
                             }
                             ShellEvent::InstallProgress(ev) => {
                                 view.apply_install_event(ev);
+                                changed = true;
+                            }
+                            ShellEvent::DownloadSourcesLoaded(list) => {
+                                view.download_sources = list;
+                                changed = true;
+                            }
+                            ShellEvent::DownloadOptionsLoaded(title, opts) => {
+                                let count = opts.len();
+                                view.detail_matched_options = opts;
+                                if let Some(d) = &mut view.detail_rich
+                                    && (d.title.eq_ignore_ascii_case(&title)
+                                        || view.detail_download_options_open)
+                                {
+                                    d.download_options_count = count;
+                                }
+                                changed = true;
+                            }
+                            ShellEvent::TvdDownloadsPolled(rows) => {
+                                view.merge_tvd_downloads(rows);
+                                changed = true;
+                            }
+                            ShellEvent::TorrentFilesInspected(res) => {
+                                view.torrent_picker_loading = false;
+                                match res {
+                                    Ok(files) => {
+                                        view.torrent_picker_selected =
+                                            files.iter().map(|f| f.index).collect();
+                                        view.torrent_picker_files = files;
+                                        view.torrent_picker_error = None;
+                                    }
+                                    Err(err) => {
+                                        view.torrent_picker_files.clear();
+                                        view.torrent_picker_selected.clear();
+                                        view.torrent_picker_error = Some(err);
+                                    }
+                                }
+                                changed = true;
+                            }
+                            ShellEvent::DebridConfigLoaded(list) => {
+                                view.debrid_providers = list;
+                                changed = true;
+                            }
+                            ShellEvent::DebridTestCompleted(provider, outcome) => {
+                                view.set_toast(outcome.message.clone());
+                                view.debrid_test_results.insert(provider, outcome);
                                 changed = true;
                             }
                             ShellEvent::Navigate(route, focus_id) => {
@@ -1349,6 +1525,23 @@ impl AtriumShellView {
             detail_synopsis_expanded: false,
             detail_lightbox_idx: None,
             detail_download_options_open: initial_downloads_open,
+            detail_matched_options: Vec::new(),
+            torrent_picker_option: None,
+            torrent_picker_files: Vec::new(),
+            torrent_picker_selected: std::collections::HashSet::new(),
+            torrent_picker_loading: false,
+            torrent_picker_error: None,
+            download_sources: Vec::new(),
+            source_url_input: String::new(),
+            source_url_focused: false,
+            downloads_sub_tab: DownloadsSettingsSubTab::Debrid,
+            debrid_providers: Vec::new(),
+            debrid_active_provider: "torbox".to_string(),
+            debrid_token_input: String::new(),
+            debrid_token_focused: false,
+            debrid_test_results: std::collections::HashMap::new(),
+            stop_seeding_on_complete: true,
+            auto_extract_archives: true,
             detail_artwork_modal_open: initial_artwork_open,
             artwork_slot: detail_api::ArtworkSlot::Cover,
             artwork_search_query: String::new(),
@@ -1827,8 +2020,46 @@ impl AtriumShellView {
         cx.notify();
     }
 
+    pub(crate) fn active_detail_title(&self) -> Option<String> {
+        if let Some(d) = &self.detail_rich
+            && !d.title.trim().is_empty()
+        {
+            return Some(d.title.clone());
+        }
+        match self.detail_target {
+            DetailTarget::Installed(idx) => self.library_items.get(idx).map(|i| i.title.clone()),
+            DetailTarget::Store(idx) => self.store_catalog.get(idx).map(|e| e.title.clone()),
+        }
+    }
+
+    pub(crate) fn has_active_debrid(&self) -> bool {
+        self.debrid_providers
+            .iter()
+            .any(|p| p.configured && p.enabled)
+    }
+
+    pub(crate) fn spawn_download_options_query(&self, title: String) {
+        if title.trim().is_empty() || title.starts_with("Steam App ") {
+            return;
+        }
+        let has_debrid = self.has_active_debrid();
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            let opts = download_sources::query_download_options(&title, has_debrid);
+            let _ = tx.send(ShellEvent::DownloadOptionsLoaded(title, opts));
+        });
+    }
+
     pub(crate) fn open_download_options_modal(&mut self, cx: &mut Context<Self>) {
         self.detail_download_options_open = true;
+        self.torrent_picker_option = None;
+        self.torrent_picker_files.clear();
+        self.torrent_picker_selected.clear();
+        self.torrent_picker_loading = false;
+        self.torrent_picker_error = None;
+        if let Some(title) = self.active_detail_title() {
+            self.spawn_download_options_query(title);
+        }
         self.focus.push_modal("downloads:manage_sources");
         self.play_cue(UiCue::ConfirmChime);
         cx.notify();
@@ -1836,9 +2067,531 @@ impl AtriumShellView {
 
     pub(crate) fn close_download_options_modal(&mut self, cx: &mut Context<Self>) {
         self.detail_download_options_open = false;
+        self.torrent_picker_option = None;
+        self.torrent_picker_files.clear();
+        self.torrent_picker_selected.clear();
+        self.torrent_picker_loading = false;
+        self.torrent_picker_error = None;
         self.focus.pop_modal();
         self.play_cue(UiCue::BackThud);
         cx.notify();
+    }
+
+    pub(crate) fn submit_download_source_input(&mut self, cx: &mut Context<Self>) {
+        let raw = self.source_url_input.trim().to_string();
+        if raw.is_empty() {
+            self.set_toast("Paste a Hydra JSON URL or hydralauncher:// link first");
+            cx.notify();
+            return;
+        }
+        self.source_url_focused = false;
+        self.source_url_input.clear();
+        let urls = if raw.to_ascii_lowercase().starts_with("hydralauncher://")
+            || raw.to_ascii_lowercase().starts_with("atrium://")
+        {
+            download_sources::parse_install_source_uri(&raw)
+        } else {
+            vec![raw]
+        };
+        if urls.is_empty() {
+            self.set_toast("Invalid source URL");
+            cx.notify();
+            return;
+        }
+        self.set_toast("Syncing download source…");
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+            rt.block_on(async move {
+                let mut last_msg = String::new();
+                for u in &urls {
+                    match download_sources::add_and_sync_source(u).await {
+                        Ok(msg) => last_msg = msg,
+                        Err(e) => last_msg = e,
+                    }
+                }
+                let _ = tx.send(ShellEvent::DownloadSourcesLoaded(
+                    download_sources::list_sources(),
+                ));
+                if !last_msg.is_empty() {
+                    let _ = tx.send(ShellEvent::Toast(last_msg));
+                }
+            });
+        });
+        self.play_cue(UiCue::ConfirmChime);
+        cx.notify();
+    }
+
+    pub(crate) fn sync_download_source(&mut self, id: String, url: String, cx: &mut Context<Self>) {
+        self.set_toast("Refreshing source…");
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+            rt.block_on(async move {
+                let msg = match download_sources::sync_source(&id, &url).await {
+                    Ok(ok) => ok,
+                    Err(err) => err,
+                };
+                let _ = tx.send(ShellEvent::DownloadSourcesLoaded(
+                    download_sources::list_sources(),
+                ));
+                let _ = tx.send(ShellEvent::Toast(msg));
+            });
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn sync_all_download_sources(&mut self, cx: &mut Context<Self>) {
+        self.set_toast("Syncing all enabled download sources…");
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+            rt.block_on(async move {
+                let count = download_sources::sync_all_sources().await;
+                let _ = tx.send(ShellEvent::DownloadSourcesLoaded(
+                    download_sources::list_sources(),
+                ));
+                let _ = tx.send(ShellEvent::Toast(format!(
+                    "Synced {count} download source(s)"
+                )));
+            });
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_download_source(
+        &mut self,
+        id: String,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            let _ = download_sources::toggle_source(&id, enabled);
+            let _ = tx.send(ShellEvent::DownloadSourcesLoaded(
+                download_sources::list_sources(),
+            ));
+        });
+        self.play_cue(UiCue::FocusTick);
+        cx.notify();
+    }
+
+    pub(crate) fn remove_download_source(&mut self, id: String, cx: &mut Context<Self>) {
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            let _ = download_sources::remove_source(&id);
+            let _ = tx.send(ShellEvent::DownloadSourcesLoaded(
+                download_sources::list_sources(),
+            ));
+            let _ = tx.send(ShellEvent::Toast("Removed download source".to_string()));
+        });
+        self.play_cue(UiCue::BackThud);
+        cx.notify();
+    }
+
+    pub(crate) fn remove_all_download_sources(&mut self, cx: &mut Context<Self>) {
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            let _ = download_sources::remove_all_sources();
+            let _ = tx.send(ShellEvent::DownloadSourcesLoaded(
+                download_sources::list_sources(),
+            ));
+            let _ = tx.send(ShellEvent::Toast(
+                "Removed all custom download sources".to_string(),
+            ));
+        });
+        self.play_cue(UiCue::BackThud);
+        cx.notify();
+    }
+
+    pub(crate) fn register_uri_handler(&mut self, cx: &mut Context<Self>) {
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            let msg = match download_sources::install_user_uri_handler() {
+                Ok(p) => format!("Registered hydralauncher:// handler ({})", p.display()),
+                Err(e) => format!("Could not register URI handler: {e}"),
+            };
+            let _ = tx.send(ShellEvent::Toast(msg));
+        });
+        self.play_cue(UiCue::ConfirmChime);
+        cx.notify();
+    }
+
+    pub(crate) fn save_active_debrid_token(&mut self, cx: &mut Context<Self>) {
+        let provider = self.debrid_active_provider.clone();
+        let token = self.debrid_token_input.trim().to_string();
+        if token.is_empty() {
+            self.set_toast("Paste a non-empty API token first");
+            cx.notify();
+            return;
+        }
+        self.debrid_token_focused = false;
+        self.debrid_token_input.clear();
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+            rt.block_on(async move {
+                let Some(client) = tvd_client::TvdClient::connect().await else {
+                    let _ = tx.send(ShellEvent::Toast(
+                        "atrium-tvd daemon is not connected".to_string(),
+                    ));
+                    return;
+                };
+                match client.save_debrid_token(&provider, &token, true).await {
+                    Ok(()) => {
+                        let list = client.get_debrid_config().await;
+                        let _ = tx.send(ShellEvent::DebridConfigLoaded(list));
+                        let _ = tx.send(ShellEvent::Toast(format!("Saved {provider} API token")));
+                    }
+                    Err(e) => {
+                        let _ = tx.send(ShellEvent::Toast(e));
+                    }
+                }
+            });
+        });
+        self.play_cue(UiCue::ConfirmChime);
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_debrid_provider(
+        &mut self,
+        provider: String,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+            rt.block_on(async move {
+                let Some(client) = tvd_client::TvdClient::connect().await else {
+                    return;
+                };
+                let _ = client.save_debrid_token(&provider, "", enabled).await;
+                let list = client.get_debrid_config().await;
+                let _ = tx.send(ShellEvent::DebridConfigLoaded(list));
+            });
+        });
+        self.play_cue(UiCue::FocusTick);
+        cx.notify();
+    }
+
+    pub(crate) fn test_active_debrid(&mut self, provider: String, cx: &mut Context<Self>) {
+        self.set_toast(format!("Testing {provider} connection…"));
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+            rt.block_on(async move {
+                let Some(client) = tvd_client::TvdClient::connect().await else {
+                    let _ = tx.send(ShellEvent::DebridTestCompleted(
+                        provider,
+                        tvd_client::DebridTestOutcome {
+                            ok: false,
+                            username: None,
+                            premium: false,
+                            message: "atrium-tvd daemon is offline".to_string(),
+                        },
+                    ));
+                    return;
+                };
+                let outcome = match client.test_debrid_connection(&provider).await {
+                    Ok(o) => o,
+                    Err(e) => tvd_client::DebridTestOutcome {
+                        ok: false,
+                        username: None,
+                        premium: false,
+                        message: e,
+                    },
+                };
+                let _ = tx.send(ShellEvent::DebridTestCompleted(provider, outcome));
+            });
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_seeding_policy(&mut self, cx: &mut Context<Self>) {
+        self.stop_seeding_on_complete = !self.stop_seeding_on_complete;
+        let stop = self.stop_seeding_on_complete;
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    if let Some(client) = tvd_client::TvdClient::connect().await {
+                        let _ = client.set_seeding_policy(stop, 0.0).await;
+                    }
+                });
+            }
+        });
+        self.play_cue(UiCue::FocusTick);
+        cx.notify();
+    }
+
+    pub(crate) fn inspect_torrent_option(
+        &mut self,
+        option: download_sources::MatchedDownloadOption,
+        cx: &mut Context<Self>,
+    ) {
+        let uri = option.uris.first().cloned().unwrap_or_default();
+        self.torrent_picker_option = Some(option);
+        self.torrent_picker_files.clear();
+        self.torrent_picker_selected.clear();
+        self.torrent_picker_loading = true;
+        self.torrent_picker_error = None;
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+            rt.block_on(async move {
+                let Some(client) = tvd_client::TvdClient::connect().await else {
+                    let _ = tx.send(ShellEvent::TorrentFilesInspected(Err(
+                        "atrium-tvd daemon is offline".to_string(),
+                    )));
+                    return;
+                };
+                let res = client.inspect_torrent_files(&uri).await;
+                let _ = tx.send(ShellEvent::TorrentFilesInspected(res));
+            });
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_torrent_file_selection(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if !self.torrent_picker_selected.remove(&idx) {
+            self.torrent_picker_selected.insert(idx);
+        }
+        self.play_cue(UiCue::FocusTick);
+        cx.notify();
+    }
+
+    pub(crate) fn confirm_torrent_picker_download(&mut self, cx: &mut Context<Self>) {
+        let Some(opt) = self.torrent_picker_option.take() else {
+            return;
+        };
+        let selected: Vec<usize> = self.torrent_picker_selected.iter().copied().collect();
+        let only_files = if !selected.is_empty() && selected.len() < self.torrent_picker_files.len()
+        {
+            Some(selected)
+        } else {
+            None
+        };
+        self.torrent_picker_files.clear();
+        self.torrent_picker_selected.clear();
+        self.enqueue_matched_download(opt, only_files, cx);
+    }
+
+    pub(crate) fn enqueue_matched_download(
+        &mut self,
+        option: download_sources::MatchedDownloadOption,
+        only_files: Option<Vec<usize>>,
+        cx: &mut Context<Self>,
+    ) {
+        let game_key = self
+            .active_detail_game_key()
+            .unwrap_or_else(|| option.release_title.clone());
+        let title = option.release_title.clone();
+        let payload = serde_json::json!({
+            "game_key": game_key,
+            "title": title,
+            "uris": option.uris,
+            "protocol": option.hoster_badge.to_ascii_lowercase(),
+            "only_files": only_files,
+            "auto_extract": self.auto_extract_archives,
+        })
+        .to_string();
+        self.close_download_options_modal(cx);
+        self.router.navigate(ShellRoute::Downloads, Instant::now());
+        self.focus.reset_to("downloads:pause");
+        self.set_toast(format!("Queued {title}"));
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+            rt.block_on(async move {
+                let Some(client) = tvd_client::TvdClient::connect().await else {
+                    let _ = tx.send(ShellEvent::Toast(
+                        "atrium-tvd daemon is not connected".to_string(),
+                    ));
+                    return;
+                };
+                match client.enqueue_download(&payload).await {
+                    Ok(_) => {
+                        let rows = client.list_downloads().await;
+                        let _ = tx.send(ShellEvent::TvdDownloadsPolled(rows));
+                    }
+                    Err(e) => {
+                        let _ = tx.send(ShellEvent::Toast(e));
+                    }
+                }
+            });
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_download_pause(
+        &mut self,
+        id: String,
+        currently_paused: bool,
+        is_daemon_job: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(d) = self.downloads.iter_mut().find(|x| x.id == id) {
+            d.paused = !currently_paused;
+        }
+        if is_daemon_job {
+            let tx = self.event_tx.clone();
+            std::thread::spawn(move || {
+                if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    rt.block_on(async move {
+                        if let Some(client) = tvd_client::TvdClient::connect().await {
+                            if currently_paused {
+                                client.resume_download(&id).await;
+                            } else {
+                                client.pause_download(&id).await;
+                            }
+                            let rows = client.list_downloads().await;
+                            let _ = tx.send(ShellEvent::TvdDownloadsPolled(rows));
+                        }
+                    });
+                }
+            });
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_download_job(
+        &mut self,
+        id: String,
+        is_daemon_job: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.downloads.retain(|x| x.id != id);
+        if is_daemon_job {
+            let tx = self.event_tx.clone();
+            std::thread::spawn(move || {
+                if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    rt.block_on(async move {
+                        if let Some(client) = tvd_client::TvdClient::connect().await {
+                            client.cancel_download(&id, false).await;
+                            let rows = client.list_downloads().await;
+                            let _ = tx.send(ShellEvent::TvdDownloadsPolled(rows));
+                        }
+                    });
+                }
+            });
+        }
+        cx.notify();
+    }
+
+    fn merge_tvd_downloads(&mut self, rows: Vec<tvd_client::TvdDownloadStatus>) {
+        self.downloads.retain(|d| !d.is_daemon_job);
+        for r in rows {
+            let is_active = matches!(
+                r.status.as_str(),
+                "downloading" | "extracting" | "resolving"
+            );
+            let is_paused = r.status == "paused";
+            let status_label = match r.status.as_str() {
+                "downloading" => "Downloading".to_string(),
+                "extracting" => match r.extract_pct {
+                    Some(p) => format!("Extracting… {p}%"),
+                    None => "Extracting…".to_string(),
+                },
+                "resolving" => "Resolving mirror…".to_string(),
+                "paused" => "Paused".to_string(),
+                "completed" => "Ready to play".to_string(),
+                "failed" => "Failed".to_string(),
+                _ => "Queued".to_string(),
+            };
+            let progress = if r.bytes_total > 0 {
+                (r.bytes_done as f32 / r.bytes_total as f32).clamp(0.0, 1.0)
+            } else if r.status == "completed" {
+                1.0
+            } else {
+                0.0
+            };
+            let mb_done = r.bytes_done as f64 / (1024.0 * 1024.0);
+            let mb_total = r.bytes_total as f64 / (1024.0 * 1024.0);
+            let size_label = if r.bytes_total >= 1024 * 1024 * 1024 {
+                format!("{:.2} / {:.2} GB", mb_done / 1024.0, mb_total / 1024.0)
+            } else if r.bytes_total > 0 {
+                format!("{mb_done:.0} / {mb_total:.0} MB")
+            } else {
+                "Pending size".to_string()
+            };
+            let speed_eta = format_speed_eta(r.speed_bps, r.eta_secs);
+            let cover_key = self
+                .library_items
+                .iter()
+                .find(|i| i.id == r.game_key)
+                .and_then(|i| i.cover_key.clone());
+            self.downloads.push(DownloadItem {
+                id: r.id,
+                title: r.title,
+                source: atrium_shell::library_scanner::SourceKind::Hydra,
+                cover_key,
+                size_label,
+                status_label,
+                progress,
+                speed_eta,
+                active: is_active,
+                paused: is_paused,
+                is_runtime: false,
+                protocol_badge: Some(r.protocol.to_ascii_uppercase()),
+                peers: r.peers,
+                extract_pct: r.extract_pct,
+                detected_exes: r.detected_exes,
+                is_daemon_job: true,
+                error: r.error,
+            });
+        }
     }
 
     pub(crate) fn add_store_item_to_library(&mut self, idx: usize, cx: &mut Context<Self>) {
@@ -1962,6 +2715,7 @@ impl AtriumShellView {
         self.detail_synopsis_expanded = false;
         self.detail_lightbox_idx = None;
         self.detail_download_options_open = false;
+        self.detail_matched_options.clear();
         self.detail_artwork_modal_open = false;
         self.detail_scroll.set_offset(gpui::point(px(0.0), px(0.0)));
         self.router
@@ -1990,6 +2744,7 @@ impl AtriumShellView {
         self.detail_synopsis_expanded = false;
         self.detail_lightbox_idx = None;
         self.detail_download_options_open = false;
+        self.detail_matched_options.clear();
         self.detail_artwork_modal_open = false;
         self.detail_scroll.set_offset(gpui::point(px(0.0), px(0.0)));
         self.router
@@ -2426,6 +3181,12 @@ impl AtriumShellView {
                     active: true,
                     paused: false,
                     is_runtime: false,
+                    protocol_badge: None,
+                    peers: 0,
+                    extract_pct: None,
+                    detected_exes: Vec::new(),
+                    is_daemon_job: false,
+                    error: None,
                 },
             );
             self.set_toast(format!("Installing {} from Flathub…", entry.title));
@@ -2486,6 +3247,12 @@ impl AtriumShellView {
                             active: true,
                             paused: false,
                             is_runtime: false,
+                            protocol_badge: None,
+                            peers: 0,
+                            extract_pct: None,
+                            detected_exes: Vec::new(),
+                            is_daemon_job: false,
+                            error: None,
                         },
                     );
                 }
@@ -3074,6 +3841,15 @@ impl AtriumShellView {
                 self.appearance_sub_tab = all[step(i, all.len())];
                 ShellRoute::Settings(SettingsCategory::Appearance)
             }
+            ShellRoute::Settings(SettingsCategory::Downloads) => {
+                let all = DownloadsSettingsSubTab::ALL;
+                let i = all
+                    .iter()
+                    .position(|t| *t == self.downloads_sub_tab)
+                    .unwrap_or(0);
+                self.downloads_sub_tab = all[step(i, all.len())];
+                ShellRoute::Settings(SettingsCategory::Downloads)
+            }
             ShellRoute::Home => ShellRoute::Store(StoreTab::Catalogue),
             _ => ShellRoute::Home,
         };
@@ -3379,6 +4155,73 @@ impl AtriumShellView {
                         self.artwork_sgdb_key_input.push_str(ch);
                     }
                     cx.notify();
+                    return;
+                }
+                _ => {}
+            }
+        }
+        // Live physical keyboard typing inside Store Download Sources URL input
+        if let ShellRoute::Store(StoreTab::DownloadSources) = self.router.current()
+            && self.source_url_focused
+            && self.router.overlay == OverlayMode::None
+        {
+            match key {
+                "escape" => {
+                    self.source_url_focused = false;
+                    cx.notify();
+                    return;
+                }
+                "enter" => {
+                    self.submit_download_source_input(cx);
+                    return;
+                }
+                "backspace" => {
+                    self.source_url_input.pop();
+                    cx.notify();
+                    return;
+                }
+                "space" => {
+                    if self.source_url_input.len() < 512 {
+                        self.source_url_input.push(' ');
+                        cx.notify();
+                    }
+                    return;
+                }
+                ch if ch.len() == 1 && !ev.keystroke.modifiers.control => {
+                    if self.source_url_input.len() < 512 {
+                        self.source_url_input.push_str(ch);
+                        cx.notify();
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        // Live physical keyboard typing inside Settings -> Downloads -> Debrid token input
+        if self.router.current() == ShellRoute::Settings(SettingsCategory::Downloads)
+            && self.debrid_token_focused
+            && self.router.overlay == OverlayMode::None
+        {
+            match key {
+                "escape" => {
+                    self.debrid_token_focused = false;
+                    cx.notify();
+                    return;
+                }
+                "enter" => {
+                    self.save_active_debrid_token(cx);
+                    return;
+                }
+                "backspace" => {
+                    self.debrid_token_input.pop();
+                    cx.notify();
+                    return;
+                }
+                ch if ch.len() == 1 && !ev.keystroke.modifiers.control => {
+                    if self.debrid_token_input.len() < 256 {
+                        self.debrid_token_input.push_str(ch);
+                        cx.notify();
+                    }
                     return;
                 }
                 _ => {}
@@ -3795,6 +4638,7 @@ fn main() -> anyhow::Result<()> {
     };
     let initial_detail_appid = cli.detail_appid;
     let initial_detail_modal = cli.detail_modal.clone();
+    let initial_open_uri = cli.open_uri.clone();
     let initial_tile = cli.tile;
     let win_w = cli.width;
     let win_h = cli.height;
@@ -3824,6 +4668,7 @@ fn main() -> anyhow::Result<()> {
                             initial_appearance_tab,
                             initial_detail_appid,
                             initial_detail_modal,
+                            initial_open_uri,
                         },
                         window,
                         cx,

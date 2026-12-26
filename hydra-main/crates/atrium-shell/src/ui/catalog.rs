@@ -50,6 +50,12 @@ pub struct DownloadItem {
     pub active: bool,
     pub paused: bool,
     pub is_runtime: bool,
+    pub protocol_badge: Option<String>,
+    pub peers: u32,
+    pub extract_pct: Option<u8>,
+    pub detected_exes: Vec<String>,
+    pub is_daemon_job: bool,
+    pub error: Option<String>,
 }
 
 /// Live TV EPG program entry for Screen 18b (populated from synced playlist or empty state).

@@ -316,11 +316,80 @@ impl AtriumDb {
             "SELECT COUNT(*)
              FROM download_source_entries e
              JOIN download_sources s ON s.id = e.source_id
-             WHERE s.enabled = 1 AND e.normalized_title = ?1",
+             WHERE s.enabled = 1
+               AND (e.normalized_title = ?1 OR e.normalized_title LIKE (?1 || ' %'))",
             params![normalized_title],
             |r| r.get(0),
         )?;
         Ok(count)
+    }
+
+    /// Lists indexed download options matching `normalized_title` across enabled sources,
+    /// returning `(source_name, entry_record)`.
+    pub fn list_download_options_for_title(
+        &self,
+        normalized_title: &str,
+    ) -> Result<Vec<(String, DownloadSourceEntryRecord)>, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        let mut stmt = conn.prepare(
+            "SELECT s.name, e.source_id, e.normalized_title, e.raw_title, e.file_size, e.upload_date, e.uris_json
+             FROM download_source_entries e
+             JOIN download_sources s ON s.id = e.source_id
+             WHERE s.enabled = 1
+               AND (e.normalized_title = ?1 OR e.normalized_title LIKE (?1 || ' %'))
+             ORDER BY s.name COLLATE NOCASE ASC, e.upload_date DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![normalized_title], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    DownloadSourceEntryRecord {
+                        source_id: r.get(1)?,
+                        normalized_title: r.get(2)?,
+                        raw_title: r.get(3)?,
+                        file_size: r.get(4)?,
+                        upload_date: r.get(5)?,
+                        uris_json: r.get(6)?,
+                    },
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Enables or disables a configured download source.
+    pub fn set_download_source_enabled(
+        &self,
+        source_id: &str,
+        enabled: bool,
+    ) -> Result<(), DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        conn.execute(
+            "UPDATE download_sources SET enabled = ?1 WHERE id = ?2",
+            params![i64::from(enabled), source_id],
+        )?;
+        Ok(())
+    }
+
+    /// Updates a download source's sync status string (`updating`, `up_to_date`, `error`, `offline`).
+    pub fn update_download_source_status(
+        &self,
+        source_id: &str,
+        status: &str,
+    ) -> Result<(), DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        conn.execute(
+            "UPDATE download_sources SET status = ?1 WHERE id = ?2",
+            params![status, source_id],
+        )?;
+        Ok(())
+    }
+
+    /// Removes all download sources and cascades removal to all indexed entries.
+    pub fn clear_all_download_sources(&self) -> Result<(), DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        conn.execute("DELETE FROM download_sources", [])?;
+        Ok(())
     }
 
     /// Inserts or updates a Hydra-compatible download source.
@@ -855,8 +924,43 @@ mod tests {
                 .expect("count options"),
             1
         );
+        // Prefix matching lets base game titles match versioned releases cleanly.
+        db.replace_source_entries(
+            "src-1",
+            &[DownloadSourceEntryRecord {
+                source_id: "src-1".into(),
+                normalized_title: "operation harsh doorstop v1 0".into(),
+                raw_title: "Operation: Harsh Doorstop v1.0".into(),
+                file_size: Some("10 GB".into()),
+                upload_date: Some("2026-11-12T00:00:00.000Z".into()),
+                uris_json: r#"["https://example.invalid/file"]"#.into(),
+            }],
+            2001,
+        )
+        .expect("replace prefix entry");
+        assert_eq!(
+            db.list_download_options_for_title("operation harsh doorstop")
+                .expect("list prefix options")
+                .len(),
+            1
+        );
+        db.set_download_source_enabled("src-1", false)
+            .expect("disable source");
+        assert_eq!(
+            db.count_download_options_for_title("operation harsh doorstop")
+                .expect("disabled count"),
+            0
+        );
+        db.set_download_source_enabled("src-1", true)
+            .expect("enable source");
+        db.update_download_source_status("src-1", "offline")
+            .expect("update status");
+        assert_eq!(
+            db.list_download_sources().expect("list src")[0].status,
+            "offline"
+        );
         assert_eq!(db.list_all_custom_artwork().expect("list all art").len(), 1);
-        db.delete_download_source("src-1").expect("delete source");
+        db.clear_all_download_sources().expect("clear sources");
         assert_eq!(db.count_source_entries("src-1").expect("cascade count"), 0);
         assert_eq!(
             db.count_download_options_for_title("operation harsh doorstop")

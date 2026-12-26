@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Atrium TVOS Shell
+Comment=Living-room console shell and Hydra Neo storefront
+Exec=/usr/bin/atrium-shell --open-uri %u
+Terminal=false
+Type=Application
+Categories=Game;Utility;
+MimeType=x-scheme-handler/hydralauncher;x-scheme-handler/atrium;
+StartupWMClass=atrium-shell

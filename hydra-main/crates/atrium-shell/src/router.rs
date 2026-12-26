@@ -144,11 +144,12 @@ pub enum SettingsCategory {
     MediaHub,
     AntiCheat,
     CouchAi,
+    Downloads,
     System,
 }
 
 impl SettingsCategory {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::DisplayAndUpscaling,
         Self::Appearance,
         Self::AudioAndTvControl,
@@ -157,6 +158,7 @@ impl SettingsCategory {
         Self::MediaHub,
         Self::AntiCheat,
         Self::CouchAi,
+        Self::Downloads,
         Self::System,
     ];
 
@@ -171,6 +173,7 @@ impl SettingsCategory {
             Self::MediaHub => "Media Hub",
             Self::AntiCheat => "Anti-Cheat",
             Self::CouchAi => "Couch AI",
+            Self::Downloads => "Downloads",
             Self::System => "System",
         }
     }
@@ -186,7 +189,28 @@ impl SettingsCategory {
             Self::MediaHub => "tv",
             Self::AntiCheat => "shield",
             Self::CouchAi => "sparkle",
+            Self::Downloads => "download",
             Self::System => "settings",
+        }
+    }
+}
+
+/// Sub-tabs inside `Settings -> Downloads`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DownloadsSettingsSubTab {
+    #[default]
+    Debrid,
+    SeedingAndStorage,
+}
+
+impl DownloadsSettingsSubTab {
+    pub const ALL: [Self; 2] = [Self::Debrid, Self::SeedingAndStorage];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Debrid => "Debrid",
+            Self::SeedingAndStorage => "Seeding & Storage",
         }
     }
 }

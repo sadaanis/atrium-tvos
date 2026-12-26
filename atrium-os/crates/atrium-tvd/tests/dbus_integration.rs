@@ -4,8 +4,9 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use atrium_ipc::dbus::{
-    BUS_TVD, IFACE_GAME_LAUNCHER, IFACE_HARDWARE, IFACE_SYSTEM, IFACE_USER_MANAGER,
-    PATH_GAME_LAUNCHER, PATH_HARDWARE, PATH_SYSTEM, PATH_USER_MANAGER,
+    BUS_TVD, IFACE_DOWNLOADS, IFACE_GAME_LAUNCHER, IFACE_HARDWARE, IFACE_SYSTEM,
+    IFACE_USER_MANAGER, PATH_DOWNLOADS, PATH_GAME_LAUNCHER, PATH_HARDWARE, PATH_SYSTEM,
+    PATH_USER_MANAGER,
 };
 
 struct Guard(Child);
@@ -126,4 +127,41 @@ async fn atrium_tvd_serves_all_interfaces_on_session_bus() {
         )
         .await;
     assert!(preflight.is_ok());
+
+    let dls = conn
+        .call_method(
+            Some(BUS_TVD),
+            PATH_DOWNLOADS,
+            Some(IFACE_DOWNLOADS),
+            "ListDownloadsJson",
+            &(),
+        )
+        .await;
+    assert!(dls.is_ok());
+
+    let debrid = conn
+        .call_method(
+            Some(BUS_TVD),
+            PATH_DOWNLOADS,
+            Some(IFACE_DOWNLOADS),
+            "GetDebridConfigJson",
+            &(),
+        )
+        .await;
+    assert!(debrid.is_ok());
+    if let Ok(reply) = debrid {
+        let body: Result<String, _> = reply.body().deserialize();
+        assert!(body.is_ok_and(|s| s.contains("torbox") && s.contains("real_debrid")));
+    }
+
+    let policy = conn
+        .call_method(
+            Some(BUS_TVD),
+            PATH_DOWNLOADS,
+            Some(IFACE_DOWNLOADS),
+            "SetSeedingPolicy",
+            &(true, 0.0_f64),
+        )
+        .await;
+    assert!(policy.is_ok());
 }

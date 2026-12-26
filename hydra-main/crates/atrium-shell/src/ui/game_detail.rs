@@ -1639,12 +1639,14 @@ impl AtriumShellView {
     fn render_download_options_modal(
         &self,
         title: &str,
-        dl_count: usize,
+        _dl_count: usize,
         target: DetailTarget,
         s: Scale,
         opaque: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let picker_active = self.torrent_picker_option.is_some();
+
         div()
             .absolute()
             .inset_0()
@@ -1652,35 +1654,228 @@ impl AtriumShellView {
             .flex()
             .items_center()
             .justify_center()
-            .p(s.px(36.0))
+            .p(s.px(32.0))
             .child(
                 components::glass_surface(GlassVariant::Panel, s, opaque)
-                    .w(s.px(640.0))
-                    .max_w(gpui::relative(0.90))
-                    .p(s.px(28.0))
+                    .w(s.px(880.0))
+                    .max_w(gpui::relative(0.92))
+                    .max_h(s.px(780.0))
+                    .p(s.px(26.0))
                     .flex()
                     .flex_col()
-                    .gap(s.px(18.0))
+                    .gap(s.px(16.0))
                     .child(
                         div()
                             .flex()
-                            .flex_col()
-                            .gap(s.px(4.0))
-                            .child(s.title_page(div()).child("Download Options"))
-                            .child(s.caption_meta(div()).child(title.to_string())),
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(s.px(12.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(s.px(4.0))
+                                    .child(s.title_page(div()).child(if picker_active {
+                                        "Select Torrent Files"
+                                    } else {
+                                        "Download Options"
+                                    }))
+                                    .child(s.caption_meta(div()).child(if picker_active {
+                                        self.torrent_picker_option
+                                            .as_ref()
+                                            .map(|o| o.release_title.clone())
+                                            .unwrap_or_else(|| title.to_string())
+                                    } else {
+                                        title.to_string()
+                                    })),
+                            )
+                            .when(!picker_active && !self.detail_matched_options.is_empty(), |d| {
+                                d.child(div().font_features(theme::tabular_nums()).child(
+                                    components::badge_pill(
+                                        &format!("{} options", self.detail_matched_options.len()),
+                                        true,
+                                        s,
+                                    ),
+                                ))
+                            }),
                     )
-                    .child(components::empty_state_card(
-                        "download",
-                        if dl_count == 0 {
-                            "No download options available"
-                        } else {
-                            "Source Matcher Ready"
-                        },
-                        "Add Hydra JSON download sources in Phase 6, or open the official storefront below.",
-                        s,
-                        opaque,
-                    ))
-                    .child(
+                    .child(if picker_active {
+                        self.render_torrent_file_picker_body(s, opaque, cx)
+                            .into_any_element()
+                    } else if self.detail_matched_options.is_empty() {
+                        components::empty_state_card(
+                            "download",
+                            "No download options available",
+                            "Add Hydra JSON download sources in Store → Download Sources, or open the official storefront below.",
+                            s,
+                            opaque,
+                        )
+                        .into_any_element()
+                    } else {
+                        div()
+                            .id("detail-download-options-scroll")
+                            .flex_1()
+                            .min_h(s.px(200.0))
+                            .max_h(s.px(500.0))
+                            .overflow_y_scroll()
+                            .pr(s.px(6.0))
+                            .flex()
+                            .flex_col()
+                            .gap(s.px(10.0))
+                            .children(self.detail_matched_options.iter().map(|opt| {
+                                let opt_dl = opt.clone();
+                                let opt_files = opt.clone();
+                                let is_torrent = opt.protocol
+                                    == atrium_shell::download_sources::MirrorProtocol::Torrent;
+                                let mut meta_parts: Vec<String> = vec![opt.file_size.clone()];
+                                if !opt.upload_date.is_empty() {
+                                    meta_parts.push(opt.upload_date.clone());
+                                }
+                                if opt.part_count > 1 {
+                                    meta_parts.push(format!("{} parts", opt.part_count));
+                                }
+                                let meta_line = meta_parts.join("  •  ");
+                                let badge_label = if opt.part_count > 1 {
+                                    format!("{} • {}p", opt.hoster_badge, opt.part_count)
+                                } else {
+                                    opt.hoster_badge.clone()
+                                };
+
+                                components::glass_surface(GlassVariant::Card, s, opaque)
+                                    .w_full()
+                                    .flex_none()
+                                    .px(s.px(18.0))
+                                    .py(s.px(14.0))
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(s.px(14.0))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(s.px(5.0))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap(s.px(8.0))
+                                                    .child(components::badge_pill(
+                                                        &opt.source_name,
+                                                        false,
+                                                        s,
+                                                    ))
+                                                    .child(components::badge_pill(
+                                                        &badge_label,
+                                                        true,
+                                                        s,
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(s.px(14.5))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(theme::text_primary())
+                                                    .truncate()
+                                                    .child(opt.release_title.clone()),
+                                            )
+                                            .child(
+                                                s.caption_meta(div())
+                                                    .font_features(theme::tabular_nums())
+                                                    .child(meta_line),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(s.px(8.0))
+                                            .when(is_torrent, |d| {
+                                                d.child(
+                                                    components::glass_pill_button(
+                                                        "Files", None, false, s, opaque,
+                                                    )
+                                                    .cursor_pointer()
+                                                    .on_mouse_down(
+                                                        gpui::MouseButton::Left,
+                                                        cx.listener(move |v, _, _, cx| {
+                                                            v.inspect_torrent_option(
+                                                                opt_files.clone(),
+                                                                cx,
+                                                            );
+                                                        }),
+                                                    ),
+                                                )
+                                            })
+                                            .child(
+                                                components::primary_pill_button(
+                                                    "Download",
+                                                    Some("download"),
+                                                    false,
+                                                    false,
+                                                    s,
+                                                )
+                                                .cursor_pointer()
+                                                .on_mouse_down(
+                                                    gpui::MouseButton::Left,
+                                                    cx.listener(move |v, _, _, cx| {
+                                                        v.enqueue_matched_download(
+                                                            opt_dl.clone(),
+                                                            None,
+                                                            cx,
+                                                        );
+                                                    }),
+                                                ),
+                                            ),
+                                    )
+                            }))
+                            .into_any_element()
+                    })
+                    .child(if picker_active {
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_end()
+                            .gap(s.px(12.0))
+                            .child(
+                                components::glass_pill_button("Back", None, false, s, opaque)
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(|v, _, _, cx| {
+                                            v.torrent_picker_option = None;
+                                            v.torrent_picker_files.clear();
+                                            v.torrent_picker_selected.clear();
+                                            cx.notify();
+                                        }),
+                                    ),
+                            )
+                            .child(
+                                components::primary_pill_button(
+                                    "Download Selected",
+                                    Some("download"),
+                                    true,
+                                    false,
+                                    s,
+                                )
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(|v, _, _, cx| {
+                                        v.confirm_torrent_picker_download(cx);
+                                    }),
+                                ),
+                            )
+                            .into_any_element()
+                    } else {
                         div()
                             .flex()
                             .flex_row()
@@ -1737,9 +1932,116 @@ impl AtriumShellView {
                                         cx.notify();
                                     }),
                                 ),
-                            ),
-                    ),
+                            )
+                            .into_any_element()
+                    }),
             )
+    }
+
+    fn render_torrent_file_picker_body(
+        &self,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        if self.torrent_picker_loading {
+            return components::empty_state_card(
+                "hard-drive",
+                "Fetching Torrent Metadata…",
+                "Contacting DHT and trackers to inspect file listing without downloading payload bytes.",
+                s,
+                opaque,
+            )
+            .into_any_element();
+        }
+        if let Some(err) = &self.torrent_picker_error {
+            return components::empty_state_card(
+                "alert",
+                "Could Not Inspect Files",
+                err,
+                s,
+                opaque,
+            )
+            .into_any_element();
+        }
+        if self.torrent_picker_files.is_empty() {
+            return components::empty_state_card(
+                "download",
+                "No File Metadata Returned",
+                "You can still go back and start downloading the full torrent.",
+                s,
+                opaque,
+            )
+            .into_any_element();
+        }
+        div()
+            .id("torrent-picker-scroll")
+            .flex_1()
+            .min_h(s.px(200.0))
+            .max_h(s.px(440.0))
+            .overflow_y_scroll()
+            .pr(s.px(6.0))
+            .flex()
+            .flex_col()
+            .gap(s.px(8.0))
+            .children(self.torrent_picker_files.iter().map(|f| {
+                let idx = f.index;
+                let selected = self.torrent_picker_selected.contains(&idx);
+                let size_mb = f.size_bytes as f64 / (1024.0 * 1024.0);
+                let size_txt = if size_mb >= 1024.0 {
+                    format!("{:.2} GB", size_mb / 1024.0)
+                } else {
+                    format!("{size_mb:.1} MB")
+                };
+                components::glass_surface(GlassVariant::Card, s, opaque)
+                    .w_full()
+                    .flex_none()
+                    .px(s.px(16.0))
+                    .py(s.px(10.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(s.px(12.0))
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(move |v, _, _, cx| {
+                            v.toggle_torrent_file_selection(idx, cx);
+                        }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(s.px(10.0))
+                            .child(if selected {
+                                theme::icon_svg("check-circle", s.px(16.0), true).into_any_element()
+                            } else {
+                                div()
+                                    .size(s.px(16.0))
+                                    .rounded(s.r_pill())
+                                    .border_1()
+                                    .border_color(theme::border_sheen())
+                                    .into_any_element()
+                            })
+                            .child(
+                                s.caption_meta(div())
+                                    .text_color(theme::text_primary())
+                                    .truncate()
+                                    .child(f.path.clone()),
+                            ),
+                    )
+                    .child(
+                        s.caption_meta(div())
+                            .font_features(theme::tabular_nums())
+                            .child(size_txt),
+                    )
+            }))
+            .into_any_element()
     }
 
     fn render_detail_empty(
