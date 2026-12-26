@@ -206,6 +206,11 @@ pub fn load_local_image(key: &str, path: &Path) -> Option<String> {
     if has_cached(key) {
         return Some(key.to_string());
     }
+    load_local_image_replace(key, path)
+}
+
+/// Always reads `path` and replaces any existing cached image, tint, and blurred backdrop for `key`.
+pub fn load_local_image_replace(key: &str, path: &Path) -> Option<String> {
     let raw = std::fs::read(path).ok()?;
     let is_svg = path
         .extension()
@@ -214,6 +219,19 @@ pub fn load_local_image(key: &str, path: &Path) -> Option<String> {
         Some(key.to_string())
     } else {
         None
+    }
+}
+
+/// Evicts `key` from image, tint, and blurred backdrop caches.
+pub fn remove_cached(key: &str) {
+    if let Ok(mut map) = cache().lock() {
+        map.remove(key);
+    }
+    if let Ok(mut tmap) = tint_cache().lock() {
+        tmap.remove(key);
+    }
+    if let Ok(mut bmap) = blur_cache().lock() {
+        bmap.remove(key);
     }
 }
 

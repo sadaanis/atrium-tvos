@@ -1,6 +1,7 @@
 pub mod artwork;
 pub mod assets;
 pub mod audio_haptics;
+pub mod detail_api;
 pub mod eac_wizard;
 pub mod flathub;
 pub mod focus;

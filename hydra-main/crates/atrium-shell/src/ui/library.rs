@@ -9,7 +9,10 @@ use std::time::Instant;
 use atrium_shell::artwork;
 use atrium_shell::library_scanner::{InstalledItem, SourceKind};
 use atrium_shell::router::{LibraryFilter, OverlayMode, ShellRoute, StoreTab};
-use gpui::{Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div};
+use gpui::{
+    Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, div,
+};
 
 use super::components::{self, GlassVariant};
 use super::input::{ActionPrompt, UiAction};
@@ -297,6 +300,7 @@ impl AtriumShellView {
                 };
 
                 div()
+                    .id(("library-card-hover", orig_idx))
                     .flex_1()
                     .min_w_0()
                     .h_full()
@@ -304,6 +308,12 @@ impl AtriumShellView {
                     .flex_col()
                     .gap(s.px(10.0))
                     .cursor_pointer()
+                    .on_hover(cx.listener(move |v, hovered: &bool, _, _| {
+                        if *hovered && let Some(it) = v.library_items.get(orig_idx) {
+                            let req = AtriumShellView::detail_request_for_installed(it);
+                            v.schedule_detail_prefetch(req);
+                        }
+                    }))
                     .on_mouse_down(
                         gpui::MouseButton::Left,
                         cx.listener(move |v, _, _, cx| {

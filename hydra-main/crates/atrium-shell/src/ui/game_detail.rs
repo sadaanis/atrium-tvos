@@ -1,19 +1,59 @@
-//! Screen 2 — Game Detail Screen (Match Reference 2).
+//! Screen 2 — Phase 5 Instant Game Detail, Prefetch Cache, ProtonDB, Reviews,
+//! Screenshot Lightbox, Download Options Modal & SteamGridDB / Local Custom Artwork Picker.
 //!
-//! Dynamically bound to real `InstalledItem` (Library) or live `StoreEntry` (Storefront).
-//! `PLAY` invokes real `launcher::launch_installed_item`; `INSTALL` enqueues a real install task
-//! via `launcher::spawn_real_install` and opens `Downloads & Storage`.
+//! - Zero-blink blurred seed backdrop crossfading (`250ms`) into full-res `library_hero` or
+//!   custom Hero override.
+//! - Scrollable Hydra-style content sections below the hero:
+//!   About This Game (expandable), Screenshots & Trailers Gallery (8x 16:9 + Lightbox),
+//!   System Requirements (Min / Rec), Community Reviews (playtime-gated user rating), and
+//!   Achievements Preview (real earned/total counts — never fake `0 / 100`).
+//! - Zero raw hex literals outside `theme.rs`; zero emojis; strict single-ring `FocusCoordinator`.
 
 use std::time::Instant;
 
 use atrium_shell::artwork;
-use atrium_shell::router::{OverlayMode, SettingsCategory, ShellRoute};
-use gpui::{Context, InteractiveElement, IntoElement, ParentElement, Styled, div};
+use atrium_shell::audio_haptics::UiCue;
+use atrium_shell::detail_api::{self, ArtworkSlot, REVIEW_PLAYTIME_GATE_SECS};
+use atrium_shell::router::{OverlayMode, SettingsCategory, ShellRoute, StoreTab};
+use gpui::{
+    Context, FontWeight, ImageSource, InteractiveElement, IntoElement, ObjectFit, ParentElement,
+    StatefulInteractiveElement, Styled, StyledImage, div, img,
+};
 
 use super::components::{self, GlassVariant};
 use super::input::{ActionPrompt, UiAction};
-use super::theme::{self, Scale};
+use super::theme::{self, Scale, WhenExt};
 use crate::{AtriumShellView, DetailTarget};
+
+fn format_protondb_pill(tier: &str, reports: Option<u64>) -> String {
+    let label = match tier.trim().to_ascii_lowercase().as_str() {
+        "native" => "NATIVE",
+        "platinum" => "PROTONDB PLATINUM",
+        "gold" => "PROTONDB GOLD",
+        "silver" => "PROTONDB SILVER",
+        "bronze" => "PROTONDB BRONZE",
+        "borked" => "PROTONDB BORKED",
+        other => {
+            return format!("PROTONDB {}", other.to_ascii_uppercase());
+        }
+    };
+    if let Some(n) = reports
+        && n > 0
+    {
+        format!("{label}  •  {n}")
+    } else {
+        label.to_string()
+    }
+}
+
+fn format_hours(secs: u64) -> String {
+    let hrs = secs as f64 / 3600.0;
+    if hrs >= 1.0 {
+        format!("{hrs:.1} hrs")
+    } else {
+        format!("{} min", (secs / 60).max(1))
+    }
+}
 
 impl AtriumShellView {
     pub(crate) fn render_game_detail(
@@ -23,25 +63,29 @@ impl AtriumShellView {
     ) -> impl IntoElement {
         let s = Scale::from_viewport_height(self.viewport_h);
         let opaque = self.opaque_glass;
+        let pointer_mode = self.input.is_pointer_mode();
+        let active_focus = self.focus.active().as_str().to_string();
 
         let (
-            title,
+            game_key,
+            base_title,
             source,
-            runtime,
-            size_or_playtime,
-            synopsis,
-            hero_key,
-            cover_key,
-            poster_key,
-            screenshots,
+            base_genre,
+            base_price_or_size,
+            base_synopsis,
+            base_hero_key,
+            base_cover_key,
+            base_poster_key,
             is_installed,
             is_app_card,
-            eac,
+            eac_protected,
+            steam_ach,
             target_clone,
         ) = match self.detail_target {
             DetailTarget::Installed(idx) => {
                 if let Some(it) = self.library_items.get(idx) {
                     (
+                        it.id.clone(),
                         it.title.clone(),
                         it.source,
                         it.runtime.clone(),
@@ -50,10 +94,10 @@ impl AtriumShellView {
                         it.hero_key.clone(),
                         it.cover_key.clone(),
                         None::<String>,
-                        it.screenshots.clone(),
                         true,
                         it.is_app_card(),
                         it.eac_protected,
+                        it.steam_achievements,
                         DetailTarget::Installed(idx),
                     )
                 } else {
@@ -63,6 +107,7 @@ impl AtriumShellView {
             DetailTarget::Store(idx) => {
                 if let Some(st) = self.store_catalog.get(idx) {
                     (
+                        st.id.clone(),
                         st.title.clone(),
                         st.source,
                         st.genre_meta.clone(),
@@ -71,10 +116,10 @@ impl AtriumShellView {
                         st.hero_key.clone(),
                         st.cover_key.clone(),
                         st.poster_key.clone(),
-                        st.screenshots.clone(),
                         false,
                         st.is_app_icon,
                         false,
+                        None,
                         DetailTarget::Store(idx),
                     )
                 } else {
@@ -83,54 +128,158 @@ impl AtriumShellView {
             }
         };
 
-        // Instant blurred seed (zero 1.5s dark blink!) + 250ms crossfade into crisp library_hero.
+        let rich = self
+            .detail_rich
+            .as_ref()
+            .filter(|d| d.game_key == game_key)
+            .cloned();
+
+        let title = rich
+            .as_ref()
+            .filter(|d| !d.title.trim().is_empty())
+            .map(|d| d.title.clone())
+            .unwrap_or(base_title);
+
+        let hero_key = rich
+            .as_ref()
+            .and_then(|d| d.hero_key.clone())
+            .or(base_hero_key);
+        let cover_key = rich
+            .as_ref()
+            .and_then(|d| d.cover_key.clone())
+            .or(base_cover_key);
+        let logo_key = rich.as_ref().and_then(|d| d.logo_key.clone());
+
+        // Zero-blink blurred seed backdrop + 250ms crossfade into crisp hero artwork.
         let seed_key = self
             .detail_prev_backdrop_key
             .as_deref()
             .or(cover_key.as_deref())
-            .or(poster_key.as_deref());
-        let prev_blurred_img = seed_key
+            .or(base_poster_key.as_deref());
+        let prev_blurred = seed_key
             .and_then(|k| artwork::get_blurred_backdrop(k).or_else(|| artwork::get_cached(k)));
         let (curr_img, deep_scrim) = if let Some(hk) = hero_key.as_deref()
             && let Some(img) = artwork::get_cached(hk)
         {
             (Some(img), false)
         } else {
-            (prev_blurred_img.clone(), true)
+            (prev_blurred.clone(), true)
         };
 
-        let display_synopsis = if !synopsis.trim().is_empty() {
-            let trimmed: String = synopsis.trim().chars().take(240).collect();
-            Some(if synopsis.trim().chars().count() > 240 {
-                format!("{trimmed}…")
-            } else {
-                trimmed
-            })
-        } else if self.detail_loading {
-            Some("Loading description…".to_string())
-        } else {
-            None
-        };
-        let badges = components::dedup_badges(&[
-            source.label(),
-            &runtime,
-            &size_or_playtime,
-            if eac { "EAC Protected" } else { "Ready" },
-        ]);
-        let upscaler_label = self.active_upscaler_label();
-        let safe_mode_label = if self.anticheat_safe_mode {
-            "Safe Mode"
-        } else {
-            "Standard Mode"
-        };
-        let friends_label = if self.party_members.is_empty() {
-            "Party Voice  •  Ready".to_string()
-        } else {
-            format!("{} Friends in Party", self.party_members.len())
-        };
-        let cta_label = if is_installed { "PLAY" } else { "INSTALL" };
+        // Metadata badges
+        let mut badge_raw: Vec<String> = vec![source.label().to_string()];
+        if let Some(d) = &rich {
+            for g in d.genres.iter().take(3) {
+                badge_raw.push(g.clone());
+            }
+            if let Some(cs) = &d.controller_support {
+                badge_raw.push(cs.clone());
+            }
+        } else if !base_genre.trim().is_empty() {
+            badge_raw.push(base_genre.clone());
+        }
+        if !base_price_or_size.trim().is_empty() {
+            badge_raw.push(base_price_or_size.clone());
+        }
+        let badge_refs: Vec<&str> = badge_raw.iter().map(String::as_str).collect();
+        let badges = components::dedup_badges(&badge_refs);
 
-        div()
+        let proton_pill = rich
+            .as_ref()
+            .and_then(|d| d.protondb_tier.as_deref().map(|t| (t, d.protondb_reports)))
+            .map(|(t, r)| format_protondb_pill(t, r));
+
+        let dev_pub_line = rich.as_ref().and_then(|d| {
+            let mut parts: Vec<String> = Vec::new();
+            if !d.developers.is_empty() {
+                parts.push(d.developers.join(", "));
+            }
+            if !d.publishers.is_empty() && d.publishers != d.developers {
+                parts.push(d.publishers.join(", "));
+            }
+            if let Some(rd) = &d.release_date {
+                parts.push(rd.clone());
+            }
+            (!parts.is_empty()).then(|| parts.join("  •  "))
+        });
+
+        let short_desc = rich
+            .as_ref()
+            .map(|d| d.short_description.clone())
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or(base_synopsis);
+        let full_desc = rich
+            .as_ref()
+            .map(|d| d.full_description.clone())
+            .unwrap_or_default();
+        let dl_count = rich.as_ref().map(|d| d.download_options_count).unwrap_or(0);
+        let ach_total = rich.as_ref().and_then(|d| d.achievements_total);
+        let screenshots = rich
+            .as_ref()
+            .map(|d| d.screenshots.clone())
+            .unwrap_or_default();
+        let trailers = rich
+            .as_ref()
+            .map(|d| d.trailers.clone())
+            .unwrap_or_default();
+        let reviews = rich.as_ref().map(|d| d.reviews.clone()).unwrap_or_default();
+        let reviews_total = rich.as_ref().map(|d| d.reviews_total).unwrap_or(0);
+        let req_min = rich
+            .as_ref()
+            .and_then(|d| d.pc_requirements.minimum.clone());
+        let req_rec = rich
+            .as_ref()
+            .and_then(|d| d.pc_requirements.recommended.clone());
+
+        let playtime_secs: u64 = 0;
+        let review_unlocked = is_installed && playtime_secs >= REVIEW_PLAYTIME_GATE_SECS;
+
+        let prompts: Vec<ActionPrompt> = if self.detail_lightbox_idx.is_some() {
+            vec![
+                ActionPrompt::new(UiAction::SwitchTabs, "Prev / Next"),
+                ActionPrompt::new(UiAction::Back, "Close Lightbox"),
+            ]
+        } else if self.detail_artwork_modal_open {
+            vec![
+                ActionPrompt::new(UiAction::SwitchTabs, "Slot"),
+                ActionPrompt::new(UiAction::Confirm, "Apply"),
+                ActionPrompt::new(UiAction::Back, "Close"),
+            ]
+        } else if self.detail_download_options_open {
+            vec![
+                ActionPrompt::new(UiAction::Confirm, "Select"),
+                ActionPrompt::new(UiAction::Back, "Close"),
+            ]
+        } else {
+            vec![
+                ActionPrompt::new(
+                    UiAction::Confirm,
+                    if is_installed {
+                        "Play"
+                    } else {
+                        "Download Options"
+                    },
+                ),
+                ActionPrompt::new(UiAction::Options, "Game Options"),
+                ActionPrompt::new(UiAction::Back, "Back"),
+            ]
+        };
+
+        // Top transparent logo or bold title
+        let title_lockup = match logo_key.as_deref().and_then(artwork::get_cached) {
+            Some(logo_img) => img(ImageSource::Image(logo_img))
+                .max_w(s.px(460.0))
+                .max_h(s.px(110.0))
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+            None => s
+                .display_hero(div())
+                .max_w(s.px(780.0))
+                .child(title.clone())
+                .into_any_element(),
+        };
+
+        let mut root = div()
             .relative()
             .size_full()
             .flex()
@@ -138,7 +287,7 @@ impl AtriumShellView {
             .justify_between()
             .overflow_hidden()
             .child(theme::ambient_backdrop_crossfade_ms(
-                prev_blurred_img,
+                prev_blurred,
                 curr_img,
                 self.detail_backdrop_gen,
                 deep_scrim,
@@ -150,8 +299,8 @@ impl AtriumShellView {
                 div()
                     .relative()
                     .w_full()
+                    .h(s.px(64.0))
                     .px(s.margin_x())
-                    .pt(s.margin_top())
                     .flex()
                     .flex_row()
                     .justify_between()
@@ -162,7 +311,7 @@ impl AtriumShellView {
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(s.px(20.0))
+                            .gap(s.px(18.0))
                             .child(
                                 div()
                                     .p(s.px(6.0))
@@ -172,9 +321,7 @@ impl AtriumShellView {
                                         cx.listener(|v, _, _, cx| {
                                             v.router.back(Instant::now());
                                             v.focus.reset_to("home:hero");
-                                            v.play_cue(
-                                                atrium_shell::audio_haptics::UiCue::BackThud,
-                                            );
+                                            v.play_cue(UiCue::BackThud);
                                             cx.notify();
                                         }),
                                     )
@@ -200,7 +347,7 @@ impl AtriumShellView {
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(s.px(22.0))
+                            .gap(s.px(20.0))
                             .child(
                                 div()
                                     .p(s.px(6.0))
@@ -238,56 +385,71 @@ impl AtriumShellView {
                             ),
                     ),
             )
-            // Lower editorial lockup
+            // Scrollable Hydra-style Game Detail Content
             .child(
                 div()
+                    .id("detail-page-scroll")
                     .relative()
-                    .w_full()
                     .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.detail_scroll)
                     .px(s.margin_x())
-                    .pb(s.px(36.0))
+                    .pb(s.px(32.0))
                     .flex()
-                    .flex_row()
-                    .items_end()
-                    .justify_between()
-                    .gap(s.px(32.0))
-                    // Lower-left editorial block
+                    .flex_col()
+                    .gap(s.px(22.0))
+                    // Hero Lockup
                     .child(
                         div()
-                            .w(s.px(660.0))
+                            .flex_none()
+                            .w_full()
+                            .min_h(s.px(360.0))
+                            .pt(s.px(96.0))
+                            .pb(s.px(10.0))
                             .flex()
                             .flex_col()
-                            .gap(s.px(16.0))
-                            .child(s.display_hero(div()).child(title.to_uppercase()))
+                            .justify_end()
+                            .items_start()
+                            .gap(s.px(14.0))
+                            .child(title_lockup)
+                            .children(dev_pub_line.map(|line| s.caption_meta(div()).child(line)))
                             .child(
                                 div()
                                     .flex()
                                     .flex_row()
                                     .flex_wrap()
                                     .items_center()
-                                    .gap(s.px(10.0))
+                                    .gap(s.px(8.0))
                                     .children(
                                         badges
                                             .into_iter()
-                                            .map(|b| components::badge_pill(&b, true, s)),
-                                    ),
-                            )
-                            .children(
-                                display_synopsis
-                                    .map(|text| s.body(div()).max_w(s.px(560.0)).child(text)),
+                                            .map(|b| components::badge_pill(&b, false, s)),
+                                    )
+                                    .children(
+                                        proton_pill.map(|p| components::badge_pill(&p, true, s)),
+                                    )
+                                    .when(eac_protected, |d| {
+                                        d.child(components::badge_pill("EAC v2 PROTECTED", true, s))
+                                    })
+                                    .when(!eac_protected && self.anticheat_safe_mode, |d| {
+                                        d.child(components::badge_pill("SAFE MODE READY", false, s))
+                                    }),
                             )
                             .child(
                                 div()
                                     .pt(s.px(6.0))
                                     .flex()
                                     .flex_row()
+                                    .flex_wrap()
                                     .items_center()
                                     .gap(s.px(12.0))
-                                    .child(
+                                    .child(if is_installed {
                                         components::primary_pill_button(
-                                            cta_label,
-                                            None,
-                                            self.focus.is_focused("detail:play"),
+                                            "PLAY",
+                                            Some("play"),
+                                            active_focus == "detail:play",
                                             false,
                                             s,
                                         )
@@ -295,31 +457,103 @@ impl AtriumShellView {
                                         .on_mouse_down(
                                             gpui::MouseButton::Left,
                                             cx.listener(move |v, _, _, cx| {
-                                                match target_clone {
-                                                    DetailTarget::Installed(idx) => {
-                                                        if eac {
-                                                            v.router.navigate(
-                                                                ShellRoute::EacMode,
-                                                                Instant::now(),
-                                                            );
-                                                            v.focus.reset_to("eac:enable");
-                                                        } else {
-                                                            v.launch_library_item(idx, cx);
-                                                        }
+                                                if let DetailTarget::Installed(idx) = target_clone {
+                                                    if eac_protected {
+                                                        v.router.navigate(
+                                                            ShellRoute::EacMode,
+                                                            Instant::now(),
+                                                        );
+                                                        v.focus.reset_to("eac:enable");
+                                                    } else {
+                                                        v.launch_library_item(idx, cx);
                                                     }
-                                                    DetailTarget::Store(idx) => {
-                                                        v.start_store_install(idx, cx);
-                                                    }
+                                                    cx.notify();
                                                 }
-                                                cx.notify();
                                             }),
-                                        ),
-                                    )
+                                        )
+                                        .into_any_element()
+                                    } else {
+                                        components::primary_pill_button(
+                                            &format!("Download Options ({dl_count})"),
+                                            Some("download"),
+                                            active_focus == "detail:play",
+                                            false,
+                                            s,
+                                        )
+                                        .cursor_pointer()
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Left,
+                                            cx.listener(|v, _, _, cx| {
+                                                v.open_download_options_modal(cx);
+                                            }),
+                                        )
+                                        .into_any_element()
+                                    })
+                                    .when(is_installed, |d| {
+                                        d.child(
+                                            components::glass_pill_button(
+                                                "Per-Game Settings",
+                                                Some("sliders"),
+                                                active_focus == "detail:settings",
+                                                s,
+                                                opaque,
+                                            )
+                                            .cursor_pointer()
+                                            .on_mouse_down(
+                                                gpui::MouseButton::Left,
+                                                cx.listener(|v, _, _, cx| {
+                                                    v.open_overlay(
+                                                        OverlayMode::ExpandedSidebar,
+                                                        "sidebar:nav:2",
+                                                        cx,
+                                                    );
+                                                }),
+                                            ),
+                                        )
+                                    })
+                                    .when(!is_installed, |d| {
+                                        d.child(
+                                            components::glass_pill_button(
+                                                "Add to Library",
+                                                Some("library"),
+                                                active_focus == "detail:add",
+                                                s,
+                                                opaque,
+                                            )
+                                            .cursor_pointer()
+                                            .on_mouse_down(
+                                                gpui::MouseButton::Left,
+                                                cx.listener(move |v, _, _, cx| {
+                                                    if let DetailTarget::Store(idx) = target_clone {
+                                                        v.add_store_item_to_library(idx, cx);
+                                                    }
+                                                }),
+                                            ),
+                                        )
+                                        .child(
+                                            components::glass_pill_button(
+                                                "Open Store Page",
+                                                Some("store"),
+                                                active_focus == "detail:store_url",
+                                                s,
+                                                opaque,
+                                            )
+                                            .cursor_pointer()
+                                            .on_mouse_down(
+                                                gpui::MouseButton::Left,
+                                                cx.listener(move |v, _, _, cx| {
+                                                    if let DetailTarget::Store(idx) = target_clone {
+                                                        v.open_store_page_external(idx, cx);
+                                                    }
+                                                }),
+                                            ),
+                                        )
+                                    })
                                     .child(
                                         components::glass_pill_button(
-                                            &format!("Upscaling: {upscaler_label}"),
-                                            None,
-                                            self.focus.is_focused("detail:upscaling"),
+                                            "Customize Artwork",
+                                            Some("palette"),
+                                            active_focus == "detail:artwork",
                                             s,
                                             opaque,
                                         )
@@ -327,19 +561,761 @@ impl AtriumShellView {
                                         .on_mouse_down(
                                             gpui::MouseButton::Left,
                                             cx.listener(|v, _, _, cx| {
-                                                v.upscaler_idx = (v.upscaler_idx + 1) % 3;
-                                                v.play_cue(
-                                                    atrium_shell::audio_haptics::UiCue::FocusTick,
-                                                );
-                                                cx.notify();
+                                                v.open_artwork_modal(cx);
                                             }),
                                         ),
                                     )
+                                    .when(is_installed, |d| {
+                                        d.child(
+                                            components::glass_pill_button(
+                                                "Manage Files",
+                                                Some("hard-drive"),
+                                                active_focus == "detail:files",
+                                                s,
+                                                opaque,
+                                            )
+                                            .cursor_pointer()
+                                            .on_mouse_down(
+                                                gpui::MouseButton::Left,
+                                                cx.listener(move |v, _, _, cx| {
+                                                    if let DetailTarget::Installed(idx) =
+                                                        target_clone
+                                                    {
+                                                        v.manage_installed_files(idx, cx);
+                                                    }
+                                                }),
+                                            ),
+                                        )
+                                    }),
+                            ),
+                    )
+                    // 1. About This Game (Expandable Synopsis)
+                    .child(self.render_about_card(&short_desc, &full_desc, s, opaque, cx))
+                    // 2. Horizontal 16:9 Screenshot & Trailer Gallery
+                    .when(
+                        !is_app_card && (!screenshots.is_empty() || !trailers.is_empty()),
+                        |d| {
+                            d.child(self.render_gallery_card(
+                                &screenshots,
+                                &trailers,
+                                source.icon_name(),
+                                s,
+                                opaque,
+                                pointer_mode,
+                                cx,
+                            ))
+                        },
+                    )
+                    // 3. System Requirements (2-Column Minimum vs Recommended)
+                    .when(req_min.is_some() || req_rec.is_some(), |d| {
+                        d.child(Self::render_requirements_card(
+                            req_min.as_deref(),
+                            req_rec.as_deref(),
+                            s,
+                            opaque,
+                        ))
+                    })
+                    // 4. Community Reviews (60%) + Achievements Preview (40%)
+                    .child(
+                        div()
+                            .flex_none()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .items_stretch()
+                            .gap(s.px(20.0))
+                            .child(self.render_reviews_card(
+                                &reviews,
+                                reviews_total,
+                                review_unlocked,
+                                s,
+                                opaque,
+                                cx,
+                            ))
+                            .child(self.render_achievements_card(
+                                steam_ach,
+                                ach_total,
+                                is_installed,
+                                s,
+                                opaque,
+                                cx,
+                            )),
+                    ),
+            )
+            // Bottom Telemetry Bar
+            .child(components::bottom_telemetry_bar(
+                &self.telemetry,
+                &prompts,
+                &self.input,
+                s,
+                opaque,
+            ));
+
+        if let Some(lb_idx) = self.detail_lightbox_idx {
+            root = root.child(self.render_screenshot_lightbox(lb_idx, &screenshots, s, opaque, cx));
+        } else if self.detail_artwork_modal_open {
+            root = root.child(self.render_artwork_picker_modal(s, opaque, pointer_mode, cx));
+        } else if self.detail_download_options_open {
+            root = root.child(self.render_download_options_modal(
+                &title,
+                dl_count,
+                target_clone,
+                s,
+                opaque,
+                cx,
+            ));
+        }
+
+        root.into_any_element()
+    }
+
+    fn render_about_card(
+        &self,
+        short_desc: &str,
+        full_desc: &str,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let can_expand = !full_desc.trim().is_empty() && full_desc.trim() != short_desc.trim();
+        let showing_text = if self.detail_synopsis_expanded && can_expand {
+            full_desc.trim()
+        } else {
+            short_desc.trim()
+        };
+
+        components::glass_surface(GlassVariant::Card, s, opaque)
+            .flex_none()
+            .w_full()
+            .p(s.px(24.0))
+            .flex()
+            .flex_col()
+            .gap(s.px(12.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(s.micro_label(div()).child("ABOUT THIS GAME"))
+                    .when(can_expand, |d| {
+                        let lbl = if self.detail_synopsis_expanded {
+                            "Show Less"
+                        } else {
+                            "Read More"
+                        };
+                        d.child(
+                            div()
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(|v, _, _, cx| {
+                                        v.detail_synopsis_expanded = !v.detail_synopsis_expanded;
+                                        v.play_cue(UiCue::FocusTick);
+                                        cx.notify();
+                                    }),
+                                )
+                                .text_size(s.px(13.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme::text_primary())
+                                .child(lbl),
+                        )
+                    }),
+            )
+            .child(if !showing_text.is_empty() {
+                s.body(div())
+                    .child(showing_text.to_string())
+                    .into_any_element()
+            } else if self.detail_loading {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(s.px(8.0))
+                    .child(
+                        div()
+                            .w(gpui::relative(0.88))
+                            .h(s.px(14.0))
+                            .rounded(s.r_tag())
+                            .bg(theme::surface_inset()),
+                    )
+                    .child(
+                        div()
+                            .w(gpui::relative(0.64))
+                            .h(s.px(14.0))
+                            .rounded(s.r_tag())
+                            .bg(theme::surface_inset()),
+                    )
+                    .into_any_element()
+            } else {
+                s.caption_meta(div())
+                    .child("No store synopsis provided for this title yet.")
+                    .into_any_element()
+            })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_gallery_card(
+        &self,
+        screenshots: &[detail_api::ScreenshotEntry],
+        trailers: &[detail_api::GameTrailer],
+        fallback_icon: &str,
+        s: Scale,
+        opaque: bool,
+        pointer_mode: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        components::glass_surface(GlassVariant::Card, s, opaque)
+            .flex_none()
+            .w_full()
+            .p(s.px(24.0))
+            .flex()
+            .flex_col()
+            .gap(s.px(14.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(s.micro_label(div()).child("SCREENSHOTS & TRAILERS"))
+                    .child(s.caption_meta(div()).child(format!(
+                        "{} captures  •  Click to enlarge",
+                        screenshots.len()
+                    ))),
+            )
+            .child(
+                div()
+                    .id("detail-gallery-scroll")
+                    .w_full()
+                    .overflow_x_scroll()
+                    .flex()
+                    .flex_row()
+                    .gap(s.px(14.0))
+                    .children(screenshots.iter().enumerate().map(|(idx, ss)| {
+                        components::apply_pointer_hover(
+                            div()
+                                .relative()
+                                .flex_none()
+                                .w(s.px(268.0))
+                                .h(s.px(150.0))
+                                .rounded(s.r_tag())
+                                .overflow_hidden()
+                                .border_1()
+                                .border_color(theme::border_card())
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(move |v, _, _, cx| {
+                                        v.open_detail_lightbox(idx, cx);
+                                    }),
+                                )
+                                .child(components::async_cover_image(
+                                    ss.thumb_key.as_deref(),
+                                    fallback_icon,
+                                    s.r_tag(),
+                                    s,
+                                )),
+                            pointer_mode,
+                            opaque,
+                        )
+                    }))
+                    .children(trailers.iter().map(|tr| {
+                        div()
+                            .relative()
+                            .flex_none()
+                            .w(s.px(268.0))
+                            .h(s.px(150.0))
+                            .rounded(s.r_tag())
+                            .overflow_hidden()
+                            .border_1()
+                            .border_color(theme::border_card())
+                            .child(components::async_cover_image(
+                                tr.thumb_key.as_deref(),
+                                "play",
+                                s.r_tag(),
+                                s,
+                            ))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .bottom(s.px(8.0))
+                                    .left(s.px(8.0))
+                                    .child(components::badge_pill("TRAILER", true, s)),
+                            )
+                    })),
+            )
+    }
+
+    fn render_requirements_card(
+        min_opt: Option<&str>,
+        rec_opt: Option<&str>,
+        s: Scale,
+        opaque: bool,
+    ) -> impl IntoElement {
+        components::glass_surface(GlassVariant::Card, s, opaque)
+            .flex_none()
+            .w_full()
+            .p(s.px(24.0))
+            .flex()
+            .flex_col()
+            .gap(s.px(14.0))
+            .child(s.micro_label(div()).child("SYSTEM REQUIREMENTS"))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .gap(s.px(24.0))
+                    .children(min_opt.map(|m| {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .p(s.px(16.0))
+                            .rounded(s.r_tag())
+                            .bg(theme::surface_inset())
+                            .flex()
+                            .flex_col()
+                            .gap(s.px(8.0))
+                            .child(
+                                div()
+                                    .text_size(s.px(13.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme::text_primary())
+                                    .child("Minimum"),
+                            )
+                            .child(s.caption_meta(div()).child(m.to_string()))
+                    }))
+                    .children(rec_opt.map(|r| {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .p(s.px(16.0))
+                            .rounded(s.r_tag())
+                            .bg(theme::surface_inset())
+                            .flex()
+                            .flex_col()
+                            .gap(s.px(8.0))
+                            .child(
+                                div()
+                                    .text_size(s.px(13.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme::text_primary())
+                                    .child("Recommended"),
+                            )
+                            .child(s.caption_meta(div()).child(r.to_string()))
+                    })),
+            )
+    }
+
+    fn render_reviews_card(
+        &self,
+        reviews: &[detail_api::GameReview],
+        total: u64,
+        unlocked: bool,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        components::glass_surface(GlassVariant::Card, s, opaque)
+            .w(gpui::relative(0.6))
+            .p(s.px(24.0))
+            .flex()
+            .flex_col()
+            .gap(s.px(14.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(s.micro_label(div()).child("COMMUNITY REVIEWS"))
+                    .when(total > 0, |d| {
+                        d.child(
+                            s.caption_meta(div())
+                                .font_features(theme::tabular_nums())
+                                .child(format!("{total} reviews")),
+                        )
+                    }),
+            )
+            .child(if reviews.is_empty() {
+                s.caption_meta(div())
+                    .child("No community reviews returned yet for this title.")
+                    .into_any_element()
+            } else {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(s.px(10.0))
+                    .children(reviews.iter().take(3).map(|rev| {
+                        let clipped: String = rev.text.chars().take(180).collect();
+                        let body = if rev.text.chars().count() > 180 {
+                            format!("{clipped}…")
+                        } else {
+                            clipped
+                        };
+                        div()
+                            .p(s.px(14.0))
+                            .rounded(s.r_tag())
+                            .bg(theme::surface_inset())
+                            .flex()
+                            .flex_col()
+                            .gap(s.px(6.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_size(s.px(13.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme::text_primary())
+                                            .child(format!("{}  •  {}/5", rev.author, rev.score)),
+                                    )
+                                    .child(
+                                        s.caption_meta(div())
+                                            .font_features(theme::tabular_nums())
+                                            .child(format!(
+                                                "{}  •  {}",
+                                                format_hours(rev.playtime_secs),
+                                                rev.created_at
+                                            )),
+                                    ),
+                            )
+                            .child(s.caption_meta(div()).child(body))
+                    }))
+                    .into_any_element()
+            })
+            .child(if unlocked {
+                div()
+                    .mt(s.px(4.0))
+                    .p(s.px(12.0))
+                    .rounded(s.r_tag())
+                    .bg(theme::surface_inset())
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(s.px(10.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(s.px(6.0))
+                            .children((1u8..=5).map(|star| {
+                                let active = star <= self.detail_user_rating;
+                                div()
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(move |v, _, _, cx| {
+                                            v.detail_user_rating = star;
+                                            v.play_cue(UiCue::FocusTick);
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(components::badge_pill(&star.to_string(), active, s))
+                            })),
+                    )
+                    .when(!self.detail_user_review_text.is_empty(), |d| {
+                        d.child(
+                            s.caption_meta(div())
+                                .flex_1()
+                                .truncate()
+                                .child(self.detail_user_review_text.clone()),
+                        )
+                    })
+                    .child(
+                        components::primary_pill_button(
+                            if self.detail_review_focused {
+                                "Saving…"
+                            } else {
+                                "Save Rating"
+                            },
+                            None,
+                            false,
+                            false,
+                            s,
+                        )
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|v, _, _, cx| {
+                                v.submit_user_review(cx);
+                            }),
+                        ),
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .mt(s.px(4.0))
+                    .p(s.px(12.0))
+                    .rounded(s.r_tag())
+                    .bg(theme::surface_inset())
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        s.caption_meta(div())
+                            .child("Play more than 15 minutes to unlock your rating & review."),
+                    )
+                    .child(components::badge_pill("PLAYTIME GATE", false, s))
+                    .into_any_element()
+            })
+    }
+
+    fn render_achievements_card(
+        &self,
+        steam_ach: Option<(u32, u32)>,
+        ach_total: Option<u32>,
+        is_installed: bool,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let (headline, frac) = match (steam_ach, ach_total) {
+            (Some((earned, total)), _) if total > 0 => (
+                format!("{earned} / {total} unlocked"),
+                earned as f32 / total as f32,
+            ),
+            (None, Some(total)) if total > 0 => (
+                format!("{total} achievements available  •  Not synced yet"),
+                0.0,
+            ),
+            _ => ("No achievement stats synced yet.".to_string(), 0.0),
+        };
+
+        components::glass_surface(GlassVariant::Card, s, opaque)
+            .flex_1()
+            .min_w_0()
+            .p(s.px(24.0))
+            .flex()
+            .flex_col()
+            .justify_between()
+            .gap(s.px(14.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(s.px(12.0))
+                    .child(s.micro_label(div()).child("ACHIEVEMENTS"))
+                    .child(
+                        div()
+                            .text_size(s.px(18.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_features(theme::tabular_nums())
+                            .text_color(theme::text_primary())
+                            .child(headline),
+                    )
+                    .child(components::monochrome_progress_bar(frac, 8.0, s))
+                    .child(
+                        s.caption_meta(div())
+                            .child("Unified Steam, Epic, RetroAchievements, RPCS3 & shadPS4 sync arrives in Phase 9."),
+                    ),
+            )
+            .when(is_installed, |d| {
+                d.child(
+                    components::glass_pill_button("Sync Steam", Some("sparkle"), false, s, opaque)
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|v, _, _, cx| {
+                                v.trigger_sync_steam_achievements(cx);
+                            }),
+                        ),
+                )
+            })
+    }
+
+    fn render_screenshot_lightbox(
+        &self,
+        idx: usize,
+        screenshots: &[detail_api::ScreenshotEntry],
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let total = screenshots.len().max(1);
+        let safe_idx = idx % total;
+        let ss = screenshots.get(safe_idx);
+        let img_opt = ss.and_then(|entry| {
+            entry
+                .full_key
+                .as_deref()
+                .and_then(artwork::get_cached)
+                .or_else(|| entry.thumb_key.as_deref().and_then(artwork::get_cached))
+        });
+
+        div()
+            .absolute()
+            .inset_0()
+            .bg(theme::scrim_deep())
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .p(s.px(36.0))
+            .gap(s.px(18.0))
+            .child(
+                div()
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .gap(s.px(20.0))
+                    .child(
+                        components::glass_pill_button("Prev", Some("arrow-left"), false, s, opaque)
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(|v, _, _, cx| {
+                                    v.handle_tab_cycle(false, cx);
+                                }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .rounded(s.r_panel())
+                            .overflow_hidden()
+                            .bg(theme::surface_inset())
+                            .border_1()
+                            .border_color(theme::border_card())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(match img_opt {
+                                Some(im) => img(ImageSource::Image(im))
+                                    .size_full()
+                                    .object_fit(ObjectFit::Contain)
+                                    .into_any_element(),
+                                None => {
+                                    theme::icon_svg("image", s.px(48.0), false).into_any_element()
+                                }
+                            }),
+                    )
+                    .child(
+                        components::glass_pill_button("Next", None, false, s, opaque)
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(|v, _, _, cx| {
+                                    v.handle_tab_cycle(true, cx);
+                                }),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(s.px(16.0))
+                    .child(div().font_features(theme::tabular_nums()).child(
+                        components::badge_pill(
+                            &format!("{} / {}", safe_idx + 1, screenshots.len()),
+                            true,
+                            s,
+                        ),
+                    ))
+                    .child(
+                        components::glass_pill_button("Close", None, true, s, opaque)
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(|v, _, _, cx| {
+                                    v.close_detail_lightbox(cx);
+                                }),
+                            ),
+                    ),
+            )
+    }
+
+    fn render_artwork_picker_modal(
+        &self,
+        s: Scale,
+        opaque: bool,
+        pointer_mode: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let sgdb_configured = detail_api::load_sgdb_api_key().is_some();
+        let search_txt = if self.artwork_search_query.is_empty() {
+            "Search SteamGridDB title…".to_string()
+        } else if self.artwork_search_focused {
+            format!("{}|", self.artwork_search_query)
+        } else {
+            self.artwork_search_query.clone()
+        };
+        let local_txt = if self.artwork_local_path.is_empty() {
+            "/path/to/custom/image.png or .jpg or .svg".to_string()
+        } else if self.artwork_local_focused {
+            format!("{}|", self.artwork_local_path)
+        } else {
+            self.artwork_local_path.clone()
+        };
+        let key_txt = if self.artwork_sgdb_key_input.is_empty() {
+            if sgdb_configured {
+                "SteamGridDB API key configured (enter to replace)".to_string()
+            } else {
+                "Optional SteamGridDB API key".to_string()
+            }
+        } else {
+            "•".repeat(self.artwork_sgdb_key_input.len().min(28))
+        };
+
+        div()
+            .absolute()
+            .inset_0()
+            .bg(theme::scrim_deep())
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(s.px(32.0))
+            .child(
+                components::glass_surface(GlassVariant::Panel, s, opaque)
+                    .w(s.px(1080.0))
+                    .max_w(gpui::relative(0.92))
+                    .max_h(s.px(820.0))
+                    .p(s.px(26.0))
+                    .flex()
+                    .flex_col()
+                    .gap(s.px(16.0))
+                    // Modal Header
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(s.px(12.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(s.px(4.0))
+                                    .child(s.title_page(div()).child("Customize Artwork"))
+                                    .child(s.caption_meta(div()).child(
+                                        "Overrides cache locally in ~/.local/share/atrium/artwork/ and persist in atrium.db.",
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .gap(s.px(10.0))
                                     .child(
                                         components::glass_pill_button(
-                                            safe_mode_label,
+                                            "Reset Slot",
                                             None,
-                                            self.focus.is_focused("detail:safe"),
+                                            false,
                                             s,
                                             opaque,
                                         )
@@ -347,110 +1323,423 @@ impl AtriumShellView {
                                         .on_mouse_down(
                                             gpui::MouseButton::Left,
                                             cx.listener(|v, _, _, cx| {
-                                                v.anticheat_safe_mode = !v.anticheat_safe_mode;
-                                                v.play_cue(
-                                                    atrium_shell::audio_haptics::UiCue::FocusTick,
-                                                );
-                                                cx.notify();
+                                                v.reset_artwork_slot(cx);
                                             }),
                                         ),
                                     )
                                     .child(
                                         components::glass_pill_button(
-                                            "Options",
-                                            None,
-                                            self.focus.is_focused("detail:options"),
-                                            s,
-                                            opaque,
+                                            "Close", None, false, s, opaque,
                                         )
                                         .cursor_pointer()
                                         .on_mouse_down(
                                             gpui::MouseButton::Left,
                                             cx.listener(|v, _, _, cx| {
-                                                v.open_overlay(
-                                                    OverlayMode::ExpandedSidebar,
-                                                    "sidebar:nav:2",
-                                                    cx,
-                                                );
+                                                v.close_artwork_modal(cx);
                                             }),
                                         ),
                                     ),
                             ),
                     )
-                    // Lower-right 3 aligned 16:9 gameplay thumbnails (never duplicating main cover!)
+                    // 4 Slot Tabs
                     .child(
                         div()
                             .flex()
-                            .flex_col()
-                            .items_end()
-                            .gap(s.px(14.0))
-                            .children((!is_app_card && !screenshots.is_empty()).then(|| {
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_end()
-                                    .gap(s.px(12.0))
-                                    .children(screenshots.iter().take(3).map(|ss_key| {
-                                        div()
-                                            .w(s.px(192.0))
-                                            .h(s.px(108.0))
-                                            .rounded(s.r_card())
-                                            .border_1()
-                                            .border_color(theme::border_card())
-                                            .shadow(theme::card_shadow())
-                                            .overflow_hidden()
-                                            .child(components::async_cover_image(
-                                                Some(ss_key.as_str()),
-                                                source.icon_name(),
-                                                s.r_card(),
-                                                s,
-                                            ))
-                                    }))
-                            }))
-                            .child(
-                                components::glass_surface(GlassVariant::Pill, s, opaque)
-                                    .px(s.px(16.0))
+                            .flex_row()
+                            .gap(s.px(8.0))
+                            .children(ArtworkSlot::ALL.into_iter().map(|slot| {
+                                let selected = slot == self.artwork_slot;
+                                let base = if selected {
+                                    div()
+                                        .bg(theme::text_primary())
+                                        .text_color(gpui::rgb(theme::BG_BASE))
+                                } else {
+                                    components::apply_pointer_hover(
+                                        components::glass_surface(GlassVariant::Pill, s, opaque)
+                                            .text_color(theme::text_secondary()),
+                                        pointer_mode,
+                                        opaque,
+                                    )
+                                };
+                                base.px(s.px(16.0))
                                     .py(s.px(8.0))
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(s.px(10.0))
+                                    .rounded(s.r_pill())
+                                    .cursor_pointer()
+                                    .text_size(s.px(13.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(move |v, _, _, cx| {
+                                            v.artwork_slot = slot;
+                                            v.fetch_artwork_candidates_for_active(cx);
+                                        }),
+                                    )
+                                    .child(slot.label())
+                            })),
+                    )
+                    // Search & Local File Rows
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(s.px(12.0))
+                            .child(
+                                components::apply_focus_border(
+                                    components::glass_surface(GlassVariant::Pill, s, opaque)
+                                        .flex_1()
+                                        .h(s.px(40.0))
+                                        .px(s.px(16.0))
+                                        .flex()
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Left,
+                                            cx.listener(|v, _, _, cx| {
+                                                v.artwork_search_focused = true;
+                                                v.artwork_local_focused = false;
+                                                v.artwork_sgdb_key_focused = false;
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(s.px(13.0))
+                                                .text_color(if self.artwork_search_query.is_empty() {
+                                                    theme::text_muted()
+                                                } else {
+                                                    theme::text_primary()
+                                                })
+                                                .child(search_txt),
+                                        ),
+                                    self.artwork_search_focused,
+                                ),
+                            )
+                            .child(
+                                components::primary_pill_button("Search", None, false, false, s)
                                     .cursor_pointer()
                                     .on_mouse_down(
                                         gpui::MouseButton::Left,
                                         cx.listener(|v, _, _, cx| {
-                                            v.open_overlay(
-                                                OverlayMode::PartyVoiceAndAi,
-                                                "ai:input",
-                                                cx,
-                                            );
+                                            v.artwork_search_focused = false;
+                                            v.fetch_artwork_candidates_for_active(cx);
                                         }),
-                                    )
-                                    .child(theme::icon_svg("users", s.px(16.0), true))
-                                    .child(
-                                        s.caption_meta(div())
-                                            .text_color(theme::text_primary())
-                                            .child(friends_label),
                                     ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(s.px(12.0))
+                            .child(
+                                components::apply_focus_border(
+                                    components::glass_surface(GlassVariant::Pill, s, opaque)
+                                        .flex_1()
+                                        .h(s.px(38.0))
+                                        .px(s.px(16.0))
+                                        .flex()
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Left,
+                                            cx.listener(|v, _, _, cx| {
+                                                v.artwork_local_focused = true;
+                                                v.artwork_search_focused = false;
+                                                v.artwork_sgdb_key_focused = false;
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(s.px(12.5))
+                                                .text_color(if self.artwork_local_path.is_empty() {
+                                                    theme::text_muted()
+                                                } else {
+                                                    theme::text_primary()
+                                                })
+                                                .child(local_txt),
+                                        ),
+                                    self.artwork_local_focused,
+                                ),
+                            )
+                            .child(
+                                components::glass_pill_button(
+                                    "Apply File",
+                                    None,
+                                    false,
+                                    s,
+                                    opaque,
+                                )
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(|v, _, _, cx| {
+                                        v.apply_artwork_local_path(cx);
+                                    }),
+                                ),
+                            )
+                            .child(
+                                components::apply_focus_border(
+                                    components::glass_surface(GlassVariant::Pill, s, opaque)
+                                        .w(s.px(290.0))
+                                        .h(s.px(38.0))
+                                        .px(s.px(14.0))
+                                        .flex()
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Left,
+                                            cx.listener(|v, _, _, cx| {
+                                                v.artwork_sgdb_key_focused = true;
+                                                v.artwork_search_focused = false;
+                                                v.artwork_local_focused = false;
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(s.px(12.0))
+                                                .text_color(theme::text_muted())
+                                                .child(key_txt),
+                                        ),
+                                    self.artwork_sgdb_key_focused,
+                                ),
+                            ),
+                    )
+                    // Candidate 3-column grid
+                    .child(
+                        div()
+                            .id("artwork-candidates-scroll")
+                            .flex_1()
+                            .min_h(s.px(280.0))
+                            .max_h(s.px(460.0))
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap(s.px(12.0))
+                            .child(if self.artwork_loading {
+                                s.caption_meta(div())
+                                    .child("Searching SteamGridDB & CDN artwork…")
+                                    .into_any_element()
+                            } else if self.artwork_candidates.is_empty() {
+                                components::empty_state_card(
+                                    "image",
+                                    "No Artwork Candidates Found",
+                                    "Paste a local image path above or add a SteamGridDB API key.",
+                                    s,
+                                    opaque,
+                                )
+                                .into_any_element()
+                            } else {
+                                let mut row_els = Vec::new();
+                                for chunk in self.artwork_candidates.chunks(3) {
+                                    let missing = 3usize.saturating_sub(chunk.len());
+                                    row_els.push(
+                                        div()
+                                            .w_full()
+                                            .flex()
+                                            .flex_row()
+                                            .gap(s.px(12.0))
+                                            .children(chunk.iter().map(|cand| {
+                                                let url = cand.full_url.clone();
+                                                components::apply_pointer_hover(
+                                                    components::glass_surface(
+                                                        GlassVariant::Card,
+                                                        s,
+                                                        opaque,
+                                                    )
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .p(s.px(10.0))
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap(s.px(8.0))
+                                                    .cursor_pointer()
+                                                    .on_mouse_down(
+                                                        gpui::MouseButton::Left,
+                                                        cx.listener(move |v, _, _, cx| {
+                                                            v.apply_artwork_candidate_url(
+                                                                url.clone(),
+                                                                cx,
+                                                            );
+                                                        }),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .w_full()
+                                                            .h(s.px(150.0))
+                                                            .rounded(s.r_tag())
+                                                            .overflow_hidden()
+                                                            .bg(theme::surface_inset())
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .child(match cand
+                                                                .thumb_key
+                                                                .as_deref()
+                                                                .and_then(artwork::get_cached)
+                                                            {
+                                                                Some(im) => img(ImageSource::Image(
+                                                                    im,
+                                                                ))
+                                                                .size_full()
+                                                                .object_fit(ObjectFit::Contain)
+                                                                .into_any_element(),
+                                                                None => theme::icon_svg(
+                                                                    "image",
+                                                                    s.px(28.0),
+                                                                    false,
+                                                                )
+                                                                .into_any_element(),
+                                                            }),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_row()
+                                                            .items_center()
+                                                            .justify_between()
+                                                            .child(
+                                                                s.caption_meta(div())
+                                                                    .truncate()
+                                                                    .text_color(
+                                                                        theme::text_primary(),
+                                                                    )
+                                                                    .child(cand.label.clone()),
+                                                            )
+                                                            .child(components::badge_pill(
+                                                                &cand.source_tag,
+                                                                false,
+                                                                s,
+                                                            )),
+                                                    ),
+                                                    pointer_mode,
+                                                    opaque,
+                                                )
+                                            }))
+                                            .children((0..missing).map(|_| {
+                                                div().flex_1().min_w_0().into_any_element()
+                                            })),
+                                    );
+                                }
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(s.px(12.0))
+                                    .children(row_els)
+                                    .into_any_element()
+                            }),
+                    ),
+            )
+    }
+
+    fn render_download_options_modal(
+        &self,
+        title: &str,
+        dl_count: usize,
+        target: DetailTarget,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .absolute()
+            .inset_0()
+            .bg(theme::scrim_deep())
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(s.px(36.0))
+            .child(
+                components::glass_surface(GlassVariant::Panel, s, opaque)
+                    .w(s.px(640.0))
+                    .max_w(gpui::relative(0.90))
+                    .p(s.px(28.0))
+                    .flex()
+                    .flex_col()
+                    .gap(s.px(18.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(s.px(4.0))
+                            .child(s.title_page(div()).child("Download Options"))
+                            .child(s.caption_meta(div()).child(title.to_string())),
+                    )
+                    .child(components::empty_state_card(
+                        "download",
+                        if dl_count == 0 {
+                            "No download options available"
+                        } else {
+                            "Source Matcher Ready"
+                        },
+                        "Add Hydra JSON download sources in Phase 6, or open the official storefront below.",
+                        s,
+                        opaque,
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_end()
+                            .gap(s.px(12.0))
+                            .child(
+                                components::glass_pill_button("Close", None, false, s, opaque)
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(|v, _, _, cx| {
+                                            v.close_download_options_modal(cx);
+                                        }),
+                                    ),
+                            )
+                            .child(
+                                components::glass_pill_button(
+                                    "Open Official Store",
+                                    Some("store"),
+                                    false,
+                                    s,
+                                    opaque,
+                                )
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(move |v, _, _, cx| {
+                                        v.close_download_options_modal(cx);
+                                        if let DetailTarget::Store(idx) = target {
+                                            v.start_store_install(idx, cx);
+                                        }
+                                    }),
+                                ),
+                            )
+                            .child(
+                                components::primary_pill_button(
+                                    "Manage Download Sources",
+                                    Some("hard-drive"),
+                                    true,
+                                    false,
+                                    s,
+                                )
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(|v, _, _, cx| {
+                                        v.close_download_options_modal(cx);
+                                        v.router.navigate(
+                                            ShellRoute::Store(StoreTab::DownloadSources),
+                                            Instant::now(),
+                                        );
+                                        v.focus.reset_to("store:spotlight");
+                                        cx.notify();
+                                    }),
+                                ),
                             ),
                     ),
             )
-            .child(components::bottom_telemetry_bar(
-                &self.telemetry,
-                &[
-                    ActionPrompt::new(
-                        UiAction::Confirm,
-                        if is_installed { "Play" } else { "Install" },
-                    ),
-                    ActionPrompt::new(UiAction::Options, "Game Options"),
-                    ActionPrompt::new(UiAction::Back, "Back"),
-                ],
-                &self.input,
-                s,
-                opaque,
-            ))
-            .into_any_element()
     }
 
     fn render_detail_empty(
@@ -460,46 +1749,38 @@ impl AtriumShellView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         div()
-            .relative()
             .size_full()
+            .bg(gpui::rgb(theme::BG_BASE))
             .flex()
             .flex_col()
             .justify_between()
-            .child(theme::ambient_backdrop_dynamic(None, 0.0, true, opaque))
             .child(
                 div()
-                    .relative()
                     .flex_1()
                     .px(s.margin_x())
                     .flex()
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .gap(s.px(16.0))
+                    .gap(s.px(18.0))
                     .child(components::empty_state_card(
                         "gamepad",
-                        "Title Unavailable",
-                        "Return to Library or Store to pick another game or app.",
+                        "No Title Selected",
+                        "Select an installed game from Library or browse titles in the Store.",
                         s,
                         opaque,
                     ))
                     .child(
-                        components::primary_pill_button(
-                            "Back",
-                            None,
-                            self.focus.is_focused("detail:play"),
-                            false,
-                            s,
-                        )
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            gpui::MouseButton::Left,
-                            cx.listener(|v, _, _, cx| {
-                                v.router.back(Instant::now());
-                                v.focus.reset_to("home:hero");
-                                cx.notify();
-                            }),
-                        ),
+                        components::primary_pill_button("Go Home", Some("home"), true, false, s)
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(|v, _, _, cx| {
+                                    v.router.navigate(ShellRoute::Home, Instant::now());
+                                    v.focus.reset_to("home:hero");
+                                    cx.notify();
+                                }),
+                            ),
                     ),
             )
             .child(components::bottom_telemetry_bar(

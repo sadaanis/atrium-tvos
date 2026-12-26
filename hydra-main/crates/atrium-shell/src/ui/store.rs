@@ -1395,7 +1395,7 @@ impl AtriumShellView {
             .map(protondb_label)
             .or_else(|| is_classic.then(|| "Classic".to_string()));
 
-        components::apply_focus_border(
+        let card_div = components::apply_focus_border(
             components::apply_pointer_hover(
                 components::glass_surface(GlassVariant::Card, s, opaque)
                     .flex_1()
@@ -1460,8 +1460,16 @@ impl AtriumShellView {
                 opaque,
             ),
             focused,
-        )
-        .into_any_element()
+        );
+        card_div
+            .id(("store-card-hover", orig_idx))
+            .on_hover(cx.listener(move |v, hovered: &bool, _, _| {
+                if *hovered && let Some(en) = v.store_catalog.get(orig_idx) {
+                    let req = AtriumShellView::detail_request_for_store(en);
+                    v.schedule_detail_prefetch(req);
+                }
+            }))
+            .into_any_element()
     }
 
     fn render_hero_skeleton(s: Scale, opaque: bool) -> impl IntoElement {

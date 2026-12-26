@@ -288,6 +288,41 @@ impl AtriumDb {
         Ok(row)
     }
 
+    /// Lists all custom artwork override records stored in `custom_artwork`.
+    pub fn list_all_custom_artwork(&self) -> Result<Vec<CustomArtworkRecord>, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        let mut stmt = conn.prepare(
+            "SELECT game_key, cover_path, hero_path, logo_path, icon_path
+             FROM custom_artwork ORDER BY game_key ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(CustomArtworkRecord {
+                    game_key: r.get(0)?,
+                    cover_path: r.get(1)?,
+                    hero_path: r.get(2)?,
+                    logo_path: r.get(3)?,
+                    icon_path: r.get(4)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Counts indexed download options matching `normalized_title` across enabled sources.
+    pub fn count_download_options_for_title(&self, normalized_title: &str) -> Result<i64, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*)
+             FROM download_source_entries e
+             JOIN download_sources s ON s.id = e.source_id
+             WHERE s.enabled = 1 AND e.normalized_title = ?1",
+            params![normalized_title],
+            |r| r.get(0),
+        )?;
+        Ok(count)
+    }
+
     /// Inserts or updates a Hydra-compatible download source.
     pub fn upsert_download_source(&self, src: &DownloadSourceRecord) -> Result<(), DbError> {
         let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
@@ -815,8 +850,19 @@ mod tests {
         )
         .expect("replace entries");
         assert_eq!(db.count_source_entries("src-1").expect("count"), 1);
+        assert_eq!(
+            db.count_download_options_for_title("operation harsh doorstop")
+                .expect("count options"),
+            1
+        );
+        assert_eq!(db.list_all_custom_artwork().expect("list all art").len(), 1);
         db.delete_download_source("src-1").expect("delete source");
         assert_eq!(db.count_source_entries("src-1").expect("cascade count"), 0);
+        assert_eq!(
+            db.count_download_options_for_title("operation harsh doorstop")
+                .expect("count after delete"),
+            0
+        );
 
         db.upsert_download_queue(&DownloadQueueRecord {
             id: "dl-1".into(),
