@@ -11,6 +11,7 @@ use atrium_shell::router::{SettingsCategory, ShellRoute};
 use gpui::{Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div};
 
 use super::components::{self, GlassVariant};
+use super::input::{ActionPrompt, UiAction};
 use super::theme::{self, Scale, WhenExt};
 use crate::AtriumShellView;
 
@@ -146,7 +147,7 @@ impl AtriumShellView {
                                     .child("ATRIUM TVOS"),
                             ),
                     )
-                    .child(
+                    .child(components::apply_focus_border(
                         components::glass_surface(GlassVariant::Card, s, opaque)
                             .w(s.px(560.0))
                             .h(s.px(48.0))
@@ -155,6 +156,14 @@ impl AtriumShellView {
                             .flex_row()
                             .items_center()
                             .gap(s.px(12.0))
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(|v, _, _, cx| {
+                                    v.focus.set("search:input");
+                                    cx.notify();
+                                }),
+                            )
                             .child(theme::icon_svg("search", s.px(19.0), false))
                             .child(
                                 div()
@@ -171,7 +180,8 @@ impl AtriumShellView {
                                         format!("{}|", self.search_query)
                                     }),
                             ),
-                    )
+                        self.focus.is_focused("search:input"),
+                    ))
                     .child(div().w(s.px(220.0))),
             )
             // Center filters + fixed 4-column result track (NEVER stretches 1 result!)
@@ -441,7 +451,8 @@ impl AtriumShellView {
                                     "Backspace" | "Shift" | "123" | "Search" => 112.0,
                                     _ => 68.0,
                                 };
-                                let focused = self.osk_row == r_idx && self.osk_col == c_idx;
+                                let fid = format!("search:osk:{r_idx}:{c_idx}");
+                                let focused = self.focus.is_focused(&fid);
                                 let key_owned = (*key).to_string();
                                 components::apply_focus_border(
                                     components::glass_surface(GlassVariant::Inset, s, opaque)
@@ -457,6 +468,7 @@ impl AtriumShellView {
                                             cx.listener(move |v, _, _, cx| {
                                                 v.osk_row = r_idx;
                                                 v.osk_col = c_idx;
+                                                v.focus.set(format!("search:osk:{r_idx}:{c_idx}"));
                                                 match key_owned.as_str() {
                                                     "Space" => v.search_query.push(' '),
                                                     "Backspace" => {
@@ -492,11 +504,31 @@ impl AtriumShellView {
                                     .flex_row()
                                     .items_center()
                                     .gap(s.px(20.0))
-                                    .child(components::control_prompt("LB/RB", "Cursor", s))
-                                    .child(components::control_prompt("A", "Type", s))
-                                    .child(components::control_prompt("X", "Backspace", s))
-                                    .child(components::control_prompt("Y", "Space", s))
-                                    .child(components::control_prompt("Start", "Search", s)),
+                                    .child(components::action_prompt(
+                                        ActionPrompt::new(UiAction::SwitchTabs, "Cursor"),
+                                        &self.input,
+                                        s,
+                                    ))
+                                    .child(components::action_prompt(
+                                        ActionPrompt::new(UiAction::Confirm, "Type"),
+                                        &self.input,
+                                        s,
+                                    ))
+                                    .child(components::action_prompt(
+                                        ActionPrompt::new(UiAction::Backspace, "Backspace"),
+                                        &self.input,
+                                        s,
+                                    ))
+                                    .child(components::action_prompt(
+                                        ActionPrompt::new(UiAction::Space, "Space"),
+                                        &self.input,
+                                        s,
+                                    ))
+                                    .child(components::action_prompt(
+                                        ActionPrompt::new(UiAction::Continue, "Search"),
+                                        &self.input,
+                                        s,
+                                    )),
                             )
                             .child(
                                 div()

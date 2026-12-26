@@ -15,6 +15,7 @@ use atrium_shell::router::ShellRoute;
 use gpui::{Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div};
 
 use super::components::{self, GlassVariant};
+use super::input::{ActionPrompt, UiAction};
 use super::theme::{self, Scale, WhenExt};
 use crate::{AtriumShellView, CreateProfileStep};
 
@@ -106,7 +107,8 @@ impl AtriumShellView {
                                     .gap(s.px(20.0))
                                     .children(self.profiles.iter().enumerate().map(
                                         |(idx, prof)| {
-                                            let focused = selected_idx == idx;
+                                            let fid = format!("greeter:profile:{idx}");
+                                            let focused = self.focus.is_focused(&fid);
                                             let name_clone = prof.display_name.clone();
                                             let pill = prof.provider_pill();
                                             components::apply_focus_border(
@@ -171,8 +173,7 @@ impl AtriumShellView {
                                     ))
                                     // Add Profile card
                                     .child({
-                                        let add_idx = self.profiles.len();
-                                        let focused = selected_idx == add_idx;
+                                        let focused = self.focus.is_focused("greeter:add");
                                         components::apply_focus_border(
                                             components::glass_surface(
                                                 GlassVariant::Panel,
@@ -263,7 +264,11 @@ impl AtriumShellView {
             )
             .child(components::bottom_minimal_bar(
                 None,
-                &[("A", "Sign In"), ("Y", "Add Profile")],
+                &[
+                    ActionPrompt::new(UiAction::Confirm, "Sign In"),
+                    ActionPrompt::new(UiAction::Search, "Add Profile"),
+                ],
+                &self.input,
                 true,
                 s,
                 opaque,
@@ -330,9 +335,22 @@ impl AtriumShellView {
             .child(components::bottom_minimal_bar(
                 None,
                 match step {
-                    CreateProfileStep::PickKind => &[("A", "Select"), ("B", "Cancel")],
-                    CreateProfileStep::Configure(_) => &[("A", "Create Profile"), ("B", "Back")],
+                    CreateProfileStep::PickKind => {
+                        const PROMPTS: &[ActionPrompt] = &[
+                            ActionPrompt::new(UiAction::Confirm, "Select"),
+                            ActionPrompt::new(UiAction::Back, "Cancel"),
+                        ];
+                        PROMPTS
+                    }
+                    CreateProfileStep::Configure(_) => {
+                        const PROMPTS: &[ActionPrompt] = &[
+                            ActionPrompt::new(UiAction::Confirm, "Create Profile"),
+                            ActionPrompt::new(UiAction::Back, "Back"),
+                        ];
+                        PROMPTS
+                    }
                 },
+                &self.input,
                 true,
                 s,
                 opaque,
@@ -630,7 +648,7 @@ impl AtriumShellView {
                                                 .child("Clear"),
                                         )
                                     }),
-                                true,
+                                self.focus.is_focused("create:username"),
                             ))
                             .when(valid_err.is_some(), |d| {
                                 d.child(

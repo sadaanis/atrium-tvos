@@ -18,3 +18,4 @@ gpui_platform.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 atrium-ipc = { path = "../../../atrium-os/crates/atrium-ipc" }
+atrium-shell = { path = "../atrium-shell" }

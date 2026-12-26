@@ -14,20 +14,21 @@ use std::time::{Duration, Instant};
 
 use atrium_ipc::{EacDiagnostic, FeatureFlags, GpuInfo, ProfileKind};
 use atrium_shell::{
-    assets, audio_haptics, eac_wizard, flathub, focus, greetd, launcher, library_scanner,
+    assets, audio_haptics, eac_wizard, flathub, focus, greetd, input, launcher, library_scanner,
     onboarding, profiles, router, store_api, telemetry, tvd_client,
 };
 use clap::Parser;
 use gpui::{
     App, AppContext, Bounds, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Render, Styled, Window, WindowBounds, WindowOptions, div, px, rgb,
-    size,
+    KeyDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, Styled, Window,
+    WindowBounds, WindowOptions, div, px, rgb, size,
 };
 use hydra_bp_nav::FocusDirection;
 
 use audio_haptics::{UiAudioPlayer, UiCue};
 use flathub::FlathubApp;
 use focus::FocusCoordinator;
+use input::{ActiveInputDevice, GamepadAction, GamepadInputEvent, InputState};
 use launcher::{ActiveSteamDownload, InstallDispatch, InstallProgressEvent, MediaLaunchOutcome};
 use library_scanner::InstalledItem;
 use profiles::ConsoleProfile;
@@ -110,6 +111,10 @@ struct Cli {
     /// Replace spatial slides/zooms with fast opacity crossfades.
     #[arg(long)]
     reduced_motion: bool,
+
+    /// Initial prompt glyph device override (`kb`, `ps`, `xbox`, `nintendo`).
+    #[arg(long)]
+    input_device: Option<String>,
 
     /// Run non-GUI diagnostics and exit 0.
     #[arg(long)]
@@ -239,6 +244,7 @@ enum ShellEvent {
     InstallProgress(InstallProgressEvent),
     Navigate(ShellRoute, &'static str),
     ShowMediaHubPrompt,
+    GamepadInput(GamepadInputEvent),
     Telemetry(Box<SystemTelemetry>),
     Toast(String),
 }
@@ -258,6 +264,8 @@ pub(crate) struct AtriumShellView {
     pub(crate) detail_prev_backdrop_key: Option<String>,
     pub(crate) detail_backdrop_gen: u64,
     pub(crate) detail_loading: bool,
+    pub(crate) input: InputState,
+    pub(crate) last_mouse_pos: Option<Point<Pixels>>,
     pub(crate) last_mouse_move: Instant,
     pub(crate) trophies_modal_open: bool,
     pub(crate) media_hub_prompt_open: bool,
@@ -326,16 +334,25 @@ pub(crate) struct AtriumShellView {
     event_tx: mpsc::Sender<ShellEvent>,
 }
 
+struct ShellLaunchConfig {
+    initial: ShellRoute,
+    initial_overlay: OverlayMode,
+    initial_tile: usize,
+    initial_h: f32,
+    reduced_motion: bool,
+    initial_device: ActiveInputDevice,
+}
+
 impl AtriumShellView {
-    fn new(
-        initial: ShellRoute,
-        initial_overlay: OverlayMode,
-        initial_tile: usize,
-        initial_h: f32,
-        reduced_motion: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    fn new(config: ShellLaunchConfig, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let ShellLaunchConfig {
+            initial,
+            initial_overlay,
+            initial_tile,
+            initial_h,
+            reduced_motion,
+            initial_device,
+        } = config;
         let active_user = std::env::var("USER").unwrap_or_else(|_| "Player".to_string());
         let initial_telemetry = SystemTelemetry {
             active_user: active_user.clone(),
@@ -354,6 +371,18 @@ impl AtriumShellView {
         let focus_handle = cx.focus_handle();
         let (event_tx, event_rx) = mpsc::channel::<ShellEvent>();
         let ui_audio = UiAudioPlayer::new();
+        input::spawn_gamepad_listener({
+            let tx_pad = event_tx.clone();
+            let (raw_tx, raw_rx) = mpsc::channel::<GamepadInputEvent>();
+            std::thread::spawn(move || {
+                while let Ok(ev) = raw_rx.recv() {
+                    if tx_pad.send(ShellEvent::GamepadInput(ev)).is_err() {
+                        break;
+                    }
+                }
+            });
+            raw_tx
+        });
 
         // Open crash-safe local SQLite store (WAL + FULL sync) and load profiles off the UI thread.
         let tx_db = event_tx.clone();
@@ -691,7 +720,11 @@ impl AtriumShellView {
                                 changed = true;
                             }
                             ShellEvent::ShowMediaHubPrompt => {
-                                view.media_hub_prompt_open = true;
+                                view.open_media_hub_prompt(cx);
+                                changed = true;
+                            }
+                            ShellEvent::GamepadInput(gp_ev) => {
+                                view.handle_gamepad_event(gp_ev, cx);
                                 changed = true;
                             }
                             ShellEvent::Telemetry(snap) => {
@@ -757,6 +790,8 @@ impl AtriumShellView {
             detail_prev_backdrop_key: None,
             detail_backdrop_gen: 0,
             detail_loading: false,
+            input: InputState::new(initial_device),
+            last_mouse_pos: None,
             last_mouse_move: Instant::now(),
             trophies_modal_open: false,
             media_hub_prompt_open: false,
@@ -967,6 +1002,43 @@ impl AtriumShellView {
     pub(crate) fn close_overlay(&mut self, cx: &mut Context<Self>) {
         self.router.overlay = OverlayMode::None;
         let _ = self.focus.pop_modal();
+        self.play_cue(UiCue::BackThud);
+        cx.notify();
+    }
+
+    pub(crate) fn open_trophies_modal(&mut self, cx: &mut Context<Self>) {
+        if !self.trophies_modal_open {
+            self.trophies_modal_open = true;
+            self.focus.push_modal("modal:trophies:close");
+            self.bump_focus_gen();
+        }
+        self.play_cue(UiCue::ConfirmChime);
+        cx.notify();
+    }
+
+    pub(crate) fn close_trophies_modal(&mut self, cx: &mut Context<Self>) {
+        if self.trophies_modal_open {
+            self.trophies_modal_open = false;
+            let _ = self.focus.pop_modal();
+        }
+        self.play_cue(UiCue::BackThud);
+        cx.notify();
+    }
+
+    pub(crate) fn open_media_hub_prompt(&mut self, cx: &mut Context<Self>) {
+        if !self.media_hub_prompt_open {
+            self.media_hub_prompt_open = true;
+            self.focus.push_modal("modal:media:start");
+        }
+        self.play_cue(UiCue::FocusTick);
+        cx.notify();
+    }
+
+    pub(crate) fn close_media_hub_prompt(&mut self, cx: &mut Context<Self>) {
+        if self.media_hub_prompt_open {
+            self.media_hub_prompt_open = false;
+            let _ = self.focus.pop_modal();
+        }
         self.play_cue(UiCue::BackThud);
         cx.notify();
     }
@@ -1277,6 +1349,7 @@ impl AtriumShellView {
             ProfileKind::Hydra | ProfileKind::Local => None,
         };
         self.create_profile_step = CreateProfileStep::Configure(kind);
+        self.focus.set("create:username");
         self.play_cue(UiCue::ConfirmChime);
         cx.notify();
     }
@@ -1402,6 +1475,39 @@ impl AtriumShellView {
 
     fn handle_direction(&mut self, dir: FocusDirection, cx: &mut Context<Self>) {
         let now = Instant::now();
+        if self.trophies_modal_open {
+            let next = if self.focus.is_focused("modal:trophies:close") {
+                "modal:trophies:sync"
+            } else {
+                "modal:trophies:close"
+            };
+            self.focus.set(next);
+            self.play_cue(UiCue::FocusTick);
+            cx.notify();
+            return;
+        }
+        if self.media_hub_prompt_open {
+            let order = [
+                "modal:media:start",
+                "modal:media:settings",
+                "modal:media:force",
+                "modal:media:dismiss",
+            ];
+            let cur = order
+                .iter()
+                .position(|id| self.focus.is_focused(id))
+                .unwrap_or(0);
+            let next = match dir {
+                FocusDirection::Right | FocusDirection::Down => (cur + 1) % order.len(),
+                FocusDirection::Left | FocusDirection::Up => {
+                    cur.checked_sub(1).unwrap_or(order.len() - 1)
+                }
+            };
+            self.focus.set(order[next]);
+            self.play_cue(UiCue::FocusTick);
+            cx.notify();
+            return;
+        }
         if self.router.overlay == OverlayMode::GlobalSearch {
             match dir {
                 FocusDirection::Left => self.osk_col = self.osk_col.saturating_sub(1),
@@ -1409,6 +1515,9 @@ impl AtriumShellView {
                 FocusDirection::Up => self.osk_row = self.osk_row.saturating_sub(1),
                 FocusDirection::Down => self.osk_row = (self.osk_row + 1).min(3),
             }
+            self.focus
+                .set(format!("search:osk:{}:{}", self.osk_row, self.osk_col));
+            self.play_cue(UiCue::FocusTick);
             cx.notify();
             return;
         }
@@ -1420,6 +1529,9 @@ impl AtriumShellView {
                 }
                 _ => {}
             }
+            self.focus
+                .set(format!("overlay:dock:{}", self.overlay_dock_idx));
+            self.play_cue(UiCue::FocusTick);
             cx.notify();
             return;
         }
@@ -1431,6 +1543,52 @@ impl AtriumShellView {
                 }
                 _ => {}
             }
+            self.focus
+                .set(format!("sidebar:nav:{}", self.sidebar_nav_idx));
+            self.play_cue(UiCue::FocusTick);
+            cx.notify();
+            return;
+        }
+        if self.router.overlay == OverlayMode::BridgeModal {
+            let order = [
+                "bridge:fw:0",
+                "bridge:fw:1",
+                "bridge:fw:2",
+                "bridge:dismiss",
+                "bridge:flash",
+            ];
+            let cur = order
+                .iter()
+                .position(|id| self.focus.is_focused(id))
+                .unwrap_or(4);
+            let next = match dir {
+                FocusDirection::Right => (cur + 1) % order.len(),
+                FocusDirection::Left => cur.checked_sub(1).unwrap_or(order.len() - 1),
+                FocusDirection::Down => 4,
+                FocusDirection::Up => self.bridge_fw_idx.min(2),
+            };
+            if next < 3 {
+                self.bridge_fw_idx = next;
+            }
+            self.focus.set(order[next]);
+            self.play_cue(UiCue::FocusTick);
+            cx.notify();
+            return;
+        }
+        if self.router.overlay == OverlayMode::PartyVoiceAndAi {
+            let order = ["ai:input", "party:mute", "party:leave"];
+            let cur = order
+                .iter()
+                .position(|id| self.focus.is_focused(id))
+                .unwrap_or(0);
+            let next = match dir {
+                FocusDirection::Right | FocusDirection::Down => (cur + 1) % order.len(),
+                FocusDirection::Left | FocusDirection::Up => {
+                    cur.checked_sub(1).unwrap_or(order.len() - 1)
+                }
+            };
+            self.focus.set(order[next]);
+            self.play_cue(UiCue::FocusTick);
             cx.notify();
             return;
         }
@@ -1515,6 +1673,12 @@ impl AtriumShellView {
                             .unwrap_or(total - 1);
                     }
                 }
+                let fid = if self.selected_profile_idx >= self.profiles.len() {
+                    "greeter:add".to_string()
+                } else {
+                    format!("greeter:profile:{}", self.selected_profile_idx)
+                };
+                self.focus.set(fid);
             }
             ShellRoute::CreateProfile
                 if self.create_profile_step == CreateProfileStep::PickKind =>
@@ -1573,10 +1737,251 @@ impl AtriumShellView {
         cx.notify();
     }
 
-    fn handle_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        cx.hide_cursor_until_mouse_moves();
+    fn handle_tab_cycle(&mut self, forward: bool, cx: &mut Context<Self>) {
         let now = Instant::now();
+        let step = |idx: usize, len: usize| {
+            if len == 0 {
+                0
+            } else if forward {
+                (idx + 1) % len
+            } else {
+                idx.checked_sub(1).unwrap_or(len - 1)
+            }
+        };
+        let next = match self.router.current() {
+            ShellRoute::Store(tab) => {
+                let all = StoreTab::ALL;
+                let i = all.iter().position(|t| *t == tab).unwrap_or(0);
+                ShellRoute::Store(all[step(i, all.len())])
+            }
+            ShellRoute::Library(filter) => {
+                let all = LibraryFilter::ALL;
+                let i = all.iter().position(|f| *f == filter).unwrap_or(0);
+                ShellRoute::Library(all[step(i, all.len())])
+            }
+            ShellRoute::MediaHub(tab) => {
+                let all = MediaTab::ALL;
+                let i = all.iter().position(|t| *t == tab).unwrap_or(0);
+                ShellRoute::MediaHub(all[step(i, all.len())])
+            }
+            ShellRoute::Settings(SettingsCategory::DisplayAndUpscaling) => {
+                let all = DisplaySubTab::ALL;
+                let i = all
+                    .iter()
+                    .position(|t| *t == self.display_sub_tab)
+                    .unwrap_or(0);
+                self.display_sub_tab = all[step(i, all.len())];
+                ShellRoute::Settings(SettingsCategory::DisplayAndUpscaling)
+            }
+            ShellRoute::Home => ShellRoute::Store(StoreTab::Featured),
+            _ => ShellRoute::Home,
+        };
+        self.router.navigate(next, now);
+        self.play_cue(UiCue::FocusTick);
+        cx.notify();
+    }
+
+    fn handle_confirm(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        if self.trophies_modal_open {
+            if self.focus.is_focused("modal:trophies:sync") {
+                self.trigger_sync_steam_achievements(cx);
+            } else {
+                self.close_trophies_modal(cx);
+            }
+            return;
+        }
+        if self.media_hub_prompt_open {
+            let action = if self.focus.is_focused("modal:media:settings") {
+                1
+            } else if self.focus.is_focused("modal:media:force") {
+                2
+            } else if self.focus.is_focused("modal:media:dismiss") {
+                3
+            } else {
+                0
+            };
+            self.close_media_hub_prompt(cx);
+            match action {
+                1 => {
+                    self.router.navigate(
+                        ShellRoute::Settings(SettingsCategory::MediaHub),
+                        Instant::now(),
+                    );
+                    self.focus.reset_to("settings:cat:4");
+                    cx.notify();
+                }
+                2 => self.launch_delfin_force(cx),
+                3 => {}
+                _ => self.start_and_enable_jellyfin(cx),
+            }
+            return;
+        }
+        if self.router.overlay != OverlayMode::None {
+            self.close_overlay(cx);
+            return;
+        }
+        match self.router.current() {
+            ShellRoute::Home => {
+                if self.focus.is_focused("home:store") {
+                    self.router
+                        .navigate(ShellRoute::Store(StoreTab::Featured), now);
+                    self.focus.reset_to("store:spotlight");
+                    self.play_cue(UiCue::ConfirmChime);
+                    cx.notify();
+                } else if self.focus.is_focused("home:library") {
+                    self.router
+                        .navigate(ShellRoute::Library(LibraryFilter::All), now);
+                    self.focus.reset_to("library:item:0");
+                    self.play_cue(UiCue::ConfirmChime);
+                    cx.notify();
+                } else if self.focus.is_focused("home:quick:0") {
+                    self.activate_quick_app("jellyfin", cx);
+                } else if self.focus.is_focused("home:quick:1") {
+                    self.activate_quick_app("moonfin", cx);
+                } else if self.focus.is_focused("home:quick:2") {
+                    self.activate_quick_app("steam", cx);
+                } else if self.focus.is_focused("home:quick:3") {
+                    self.activate_quick_app("epic", cx);
+                } else if self.focus.is_focused("home:util:downloads") {
+                    self.router.navigate(ShellRoute::Downloads, now);
+                    self.focus.reset_to("downloads:pause");
+                    self.play_cue(UiCue::ConfirmChime);
+                    cx.notify();
+                } else if self.focus.is_focused("home:util:party") {
+                    self.open_overlay(OverlayMode::PartyVoiceAndAi, "ai:input", cx);
+                } else if self.focus.is_focused("home:util:trophies") {
+                    self.open_trophies_modal(cx);
+                } else {
+                    let pool = self.home_hero_items();
+                    if pool.is_empty() {
+                        self.router
+                            .navigate(ShellRoute::Store(StoreTab::Featured), now);
+                        self.focus.reset_to("store:spotlight");
+                    } else {
+                        let (orig_idx, _) = pool[self.hero_index % pool.len()];
+                        self.open_installed_detail(orig_idx, cx);
+                        return;
+                    }
+                    self.play_cue(UiCue::ConfirmChime);
+                    cx.notify();
+                }
+            }
+            ShellRoute::Greeter => {
+                if self.selected_profile_idx >= self.profiles.len() {
+                    self.create_profile_step = CreateProfileStep::PickKind;
+                    self.router.navigate(ShellRoute::CreateProfile, now);
+                    self.focus.reset_to("create:0");
+                } else {
+                    self.active_profile = self.profiles[self.selected_profile_idx]
+                        .display_name
+                        .clone();
+                    self.router.navigate(ShellRoute::Home, now);
+                    self.focus.reset_to("home:hero");
+                }
+                self.play_cue(UiCue::ConfirmChime);
+                cx.notify();
+            }
+            ShellRoute::CreateProfile
+                if self.create_profile_step == CreateProfileStep::PickKind =>
+            {
+                let kind = if self.focus.is_focused("create:1") {
+                    ProfileKind::Hydra
+                } else if self.focus.is_focused("create:2") {
+                    ProfileKind::Hybrid
+                } else if self.focus.is_focused("create:3") {
+                    ProfileKind::Local
+                } else {
+                    ProfileKind::DecentralizedAtriumId
+                };
+                self.begin_create_profile(kind, cx);
+            }
+            ShellRoute::Onboarding => {
+                self.router.navigate(ShellRoute::Home, now);
+                self.focus.reset_to("home:hero");
+                self.play_cue(UiCue::ConfirmChime);
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_back(&mut self, is_backspace: bool, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        if self.media_hub_prompt_open {
+            self.close_media_hub_prompt(cx);
+        } else if self.trophies_modal_open {
+            self.close_trophies_modal(cx);
+        } else if self.router.overlay == OverlayMode::GlobalSearch
+            && is_backspace
+            && !self.search_query.is_empty()
+        {
+            self.search_query.pop();
+            cx.notify();
+        } else if self.router.overlay != OverlayMode::None {
+            self.close_overlay(cx);
+        } else if self.router.back(now) {
+            self.focus
+                .reset_to(initial_focus_for(self.router.current(), OverlayMode::None));
+            self.play_cue(UiCue::BackThud);
+            cx.notify();
+        }
+    }
+
+    fn handle_gamepad_event(&mut self, ev: GamepadInputEvent, cx: &mut Context<Self>) {
+        self.input.set_device(ev.device);
+        cx.hide_cursor_until_mouse_moves();
+        if ev
+            .action
+            .resolves_confirm(ev.device, self.input.nintendo_swap_confirm)
+        {
+            self.handle_confirm(cx);
+            return;
+        }
+        if ev
+            .action
+            .resolves_back(ev.device, self.input.nintendo_swap_confirm)
+        {
+            self.handle_back(false, cx);
+            return;
+        }
+        match ev.action {
+            GamepadAction::Up => self.handle_direction(FocusDirection::Up, cx),
+            GamepadAction::Down => self.handle_direction(FocusDirection::Down, cx),
+            GamepadAction::Left => self.handle_direction(FocusDirection::Left, cx),
+            GamepadAction::Right => self.handle_direction(FocusDirection::Right, cx),
+            GamepadAction::PrevTab => self.handle_tab_cycle(false, cx),
+            GamepadAction::NextTab => self.handle_tab_cycle(true, cx),
+            GamepadAction::Search => {
+                if self.router.overlay == OverlayMode::None {
+                    self.open_overlay(OverlayMode::GlobalSearch, "search:input", cx);
+                }
+            }
+            GamepadAction::Options => {
+                if self.router.overlay == OverlayMode::None {
+                    self.open_overlay(OverlayMode::ExpandedSidebar, "sidebar:nav:2", cx);
+                }
+            }
+            GamepadAction::Menu | GamepadAction::Guide => {
+                if self.router.overlay == OverlayMode::QuickOverlay {
+                    self.close_overlay(cx);
+                } else {
+                    self.open_overlay(OverlayMode::QuickOverlay, "overlay:dock:1", cx);
+                }
+            }
+            GamepadAction::South | GamepadAction::East => {}
+        }
+    }
+
+    fn handle_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.input.set_device(ActiveInputDevice::KeyboardMouse);
+        cx.hide_cursor_until_mouse_moves();
         let key = ev.keystroke.key.as_str();
+        if ev.keystroke.modifiers.control && key == "k" && self.router.overlay == OverlayMode::None
+        {
+            self.open_overlay(OverlayMode::GlobalSearch, "search:input", cx);
+            return;
+        }
         // Live physical keyboard typing on Create Profile Step 2 form
         if self.router.current() == ShellRoute::CreateProfile
             && let CreateProfileStep::Configure(kind) = self.create_profile_step
@@ -1595,6 +2000,7 @@ impl AtriumShellView {
                 "escape" => {
                     self.create_profile_step = CreateProfileStep::PickKind;
                     self.new_profile_error = None;
+                    self.focus.set("create:0");
                     cx.notify();
                     return;
                 }
@@ -1618,37 +2024,11 @@ impl AtriumShellView {
             "right" => self.handle_direction(FocusDirection::Right, cx),
             "up" => self.handle_direction(FocusDirection::Up, cx),
             "down" => self.handle_direction(FocusDirection::Down, cx),
-            "tab" | "]" => {
-                let next = match self.router.current() {
-                    ShellRoute::Store(tab) => {
-                        let all = StoreTab::ALL;
-                        let i = all.iter().position(|t| *t == tab).unwrap_or(0);
-                        ShellRoute::Store(all[(i + 1) % all.len()])
-                    }
-                    ShellRoute::Library(filter) => {
-                        let all = LibraryFilter::ALL;
-                        let i = all.iter().position(|f| *f == filter).unwrap_or(0);
-                        ShellRoute::Library(all[(i + 1) % all.len()])
-                    }
-                    ShellRoute::MediaHub(tab) => {
-                        let all = MediaTab::ALL;
-                        let i = all.iter().position(|t| *t == tab).unwrap_or(0);
-                        ShellRoute::MediaHub(all[(i + 1) % all.len()])
-                    }
-                    ShellRoute::Settings(SettingsCategory::DisplayAndUpscaling) => {
-                        let all = DisplaySubTab::ALL;
-                        let i = all
-                            .iter()
-                            .position(|t| *t == self.display_sub_tab)
-                            .unwrap_or(0);
-                        self.display_sub_tab = all[(i + 1) % all.len()];
-                        ShellRoute::Settings(SettingsCategory::DisplayAndUpscaling)
-                    }
-                    ShellRoute::Home => ShellRoute::Store(StoreTab::Featured),
-                    _ => ShellRoute::Home,
-                };
-                self.router.navigate(next, now);
-                cx.notify();
+            "[" | "q" if self.router.overlay == OverlayMode::None => {
+                self.handle_tab_cycle(false, cx);
+            }
+            "tab" | "]" | "e" if self.router.overlay == OverlayMode::None => {
+                self.handle_tab_cycle(true, cx);
             }
             "f12" | "m" => {
                 if self.router.overlay == OverlayMode::QuickOverlay {
@@ -1657,7 +2037,7 @@ impl AtriumShellView {
                     self.open_overlay(OverlayMode::QuickOverlay, "overlay:dock:1", cx);
                 }
             }
-            "s" if self.router.overlay == OverlayMode::None => {
+            "s" | "f2" if self.router.overlay == OverlayMode::None => {
                 self.open_overlay(OverlayMode::ExpandedSidebar, "sidebar:nav:2", cx);
             }
             "p" if self.router.overlay == OverlayMode::None => {
@@ -1666,122 +2046,8 @@ impl AtriumShellView {
             "y" | "/" if self.router.overlay == OverlayMode::None => {
                 self.open_overlay(OverlayMode::GlobalSearch, "search:input", cx);
             }
-            "escape" | "backspace" => {
-                if self.media_hub_prompt_open {
-                    self.media_hub_prompt_open = false;
-                    self.play_cue(UiCue::BackThud);
-                    cx.notify();
-                } else if self.trophies_modal_open {
-                    self.trophies_modal_open = false;
-                    self.play_cue(UiCue::BackThud);
-                    cx.notify();
-                } else if self.router.overlay == OverlayMode::GlobalSearch
-                    && key == "backspace"
-                    && !self.search_query.is_empty()
-                {
-                    self.search_query.pop();
-                    cx.notify();
-                } else if self.router.overlay != OverlayMode::None {
-                    self.close_overlay(cx);
-                } else if self.router.back(now) {
-                    self.focus
-                        .reset_to(initial_focus_for(self.router.current(), OverlayMode::None));
-                    self.play_cue(UiCue::BackThud);
-                    cx.notify();
-                }
-            }
-            "enter" | "space" => {
-                if self.router.overlay != OverlayMode::None {
-                    self.close_overlay(cx);
-                    return;
-                }
-                match self.router.current() {
-                    ShellRoute::Home => {
-                        if self.focus.is_focused("home:store") {
-                            self.router
-                                .navigate(ShellRoute::Store(StoreTab::Featured), now);
-                            self.focus.reset_to("store:spotlight");
-                            self.play_cue(UiCue::ConfirmChime);
-                            cx.notify();
-                        } else if self.focus.is_focused("home:library") {
-                            self.router
-                                .navigate(ShellRoute::Library(LibraryFilter::All), now);
-                            self.focus.reset_to("library:item:0");
-                            self.play_cue(UiCue::ConfirmChime);
-                            cx.notify();
-                        } else if self.focus.is_focused("home:quick:0") {
-                            self.activate_quick_app("jellyfin", cx);
-                        } else if self.focus.is_focused("home:quick:1") {
-                            self.activate_quick_app("moonfin", cx);
-                        } else if self.focus.is_focused("home:quick:2") {
-                            self.activate_quick_app("steam", cx);
-                        } else if self.focus.is_focused("home:quick:3") {
-                            self.activate_quick_app("epic", cx);
-                        } else if self.focus.is_focused("home:util:downloads") {
-                            self.router.navigate(ShellRoute::Downloads, now);
-                            self.focus.reset_to("downloads:pause");
-                            self.play_cue(UiCue::ConfirmChime);
-                            cx.notify();
-                        } else if self.focus.is_focused("home:util:party") {
-                            self.open_overlay(OverlayMode::PartyVoiceAndAi, "ai:input", cx);
-                        } else if self.focus.is_focused("home:util:trophies") {
-                            self.trophies_modal_open = true;
-                            self.bump_focus_gen();
-                            self.play_cue(UiCue::ConfirmChime);
-                            cx.notify();
-                        } else {
-                            let pool = self.home_hero_items();
-                            if pool.is_empty() {
-                                self.router
-                                    .navigate(ShellRoute::Store(StoreTab::Featured), now);
-                                self.focus.reset_to("store:spotlight");
-                            } else {
-                                let (orig_idx, _) = pool[self.hero_index % pool.len()];
-                                self.open_installed_detail(orig_idx, cx);
-                                return;
-                            }
-                            self.play_cue(UiCue::ConfirmChime);
-                            cx.notify();
-                        }
-                    }
-                    ShellRoute::Greeter => {
-                        if self.selected_profile_idx >= self.profiles.len() {
-                            self.create_profile_step = CreateProfileStep::PickKind;
-                            self.router.navigate(ShellRoute::CreateProfile, now);
-                            self.focus.reset_to("create:0");
-                        } else {
-                            self.active_profile = self.profiles[self.selected_profile_idx]
-                                .display_name
-                                .clone();
-                            self.router.navigate(ShellRoute::Home, now);
-                            self.focus.reset_to("home:hero");
-                        }
-                        self.play_cue(UiCue::ConfirmChime);
-                        cx.notify();
-                    }
-                    ShellRoute::CreateProfile
-                        if self.create_profile_step == CreateProfileStep::PickKind =>
-                    {
-                        let kind = if self.focus.is_focused("create:1") {
-                            ProfileKind::Hydra
-                        } else if self.focus.is_focused("create:2") {
-                            ProfileKind::Hybrid
-                        } else if self.focus.is_focused("create:3") {
-                            ProfileKind::Local
-                        } else {
-                            ProfileKind::DecentralizedAtriumId
-                        };
-                        self.begin_create_profile(kind, cx);
-                    }
-                    ShellRoute::Onboarding => {
-                        self.router.navigate(ShellRoute::Home, now);
-                        self.focus.reset_to("home:hero");
-                        self.play_cue(UiCue::ConfirmChime);
-                        cx.notify();
-                    }
-                    _ => {}
-                }
-            }
+            "escape" | "backspace" => self.handle_back(key == "backspace", cx),
+            "enter" | "space" => self.handle_confirm(cx),
             ch if self.router.overlay == OverlayMode::GlobalSearch && ch.len() == 1 => {
                 self.search_query.push_str(&ch.to_ascii_uppercase());
                 cx.notify();
@@ -1820,8 +2086,40 @@ impl Render for AtriumShellView {
         let mut root = div()
             .relative()
             .track_focus(&self.focus_handle)
-            .on_mouse_move(cx.listener(|v, _, _, _| {
+            .on_mouse_move(cx.listener(|v, ev: &MouseMoveEvent, _, cx| {
+                let moved = match v.last_mouse_pos {
+                    None => {
+                        v.last_mouse_pos = Some(ev.position);
+                        false
+                    }
+                    Some(prev) => {
+                        let dx = (f32::from(ev.position.x) - f32::from(prev.x)).abs();
+                        let dy = (f32::from(ev.position.y) - f32::from(prev.y)).abs();
+                        dx.max(dy) > 4.0
+                    }
+                };
+                if moved {
+                    v.last_mouse_pos = Some(ev.position);
+                    v.last_mouse_move = Instant::now();
+                    if v.input.set_device(ActiveInputDevice::KeyboardMouse) {
+                        cx.notify();
+                    }
+                }
+            }))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|v, _, _, cx| {
+                    v.last_mouse_move = Instant::now();
+                    if v.input.set_device(ActiveInputDevice::KeyboardMouse) {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_scroll_wheel(cx.listener(|v, _, _, cx| {
                 v.last_mouse_move = Instant::now();
+                if v.input.set_device(ActiveInputDevice::KeyboardMouse) {
+                    cx.notify();
+                }
             }))
             .on_key_down(cx.listener(Self::handle_key_down))
             .font_family(theme::FONT_FAMILY)
@@ -1909,11 +2207,18 @@ fn main() -> anyhow::Result<()> {
             }),
             Err(err) => serde_json::json!({ "error": err.to_string() }),
         };
+        let initial_device = cli
+            .input_device
+            .as_deref()
+            .and_then(ActiveInputDevice::parse_cli)
+            .unwrap_or(ActiveInputDevice::KeyboardMouse);
         let summary = serde_json::json!({
             "ok": true,
             "initial_route": format!("{initial:?}"),
             "initial_overlay": format!("{initial_overlay:?}"),
             "reduced_motion": cli.reduced_motion,
+            "active_input_device": initial_device.as_key(),
+            "nintendo_swap_confirm": false,
             "gpui_wgpu_max_backdrop_blur_px": theme::MAX_BACKDROP_BLUR_PX,
             "atrium_db": db_summary,
             "atrium_id_iroh_len": identity.iroh_endpoint_id_hex.len(),
@@ -1932,6 +2237,11 @@ fn main() -> anyhow::Result<()> {
 
     let app = gpui_platform::application().with_assets(assets::AtriumAssets);
     let reduced = cli.reduced_motion;
+    let initial_device = cli
+        .input_device
+        .as_deref()
+        .and_then(ActiveInputDevice::parse_cli)
+        .unwrap_or(ActiveInputDevice::KeyboardMouse);
     let initial_tile = cli.tile;
     let win_w = cli.width;
     let win_h = cli.height;
@@ -1948,11 +2258,14 @@ fn main() -> anyhow::Result<()> {
             move |window, cx| {
                 cx.new(|cx| {
                     let view = AtriumShellView::new(
-                        initial,
-                        initial_overlay,
-                        initial_tile,
-                        win_h,
-                        reduced,
+                        ShellLaunchConfig {
+                            initial,
+                            initial_overlay,
+                            initial_tile,
+                            initial_h: win_h,
+                            reduced_motion: reduced,
+                            initial_device,
+                        },
                         window,
                         cx,
                     );

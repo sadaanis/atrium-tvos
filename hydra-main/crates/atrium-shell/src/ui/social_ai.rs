@@ -9,6 +9,7 @@
 use gpui::{Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div};
 
 use super::components::{self, GlassVariant};
+use super::input::{ActionPrompt, UiAction};
 use super::theme::{self, Scale, WhenExt};
 use crate::AtriumShellView;
 
@@ -287,7 +288,7 @@ impl AtriumShellView {
                                                 .bg(theme::border_chrome()),
                                         )
                                         .child(s.caption_meta(div()).child(summary)),
-                                    true,
+                                    self.focus.is_focused("ai:input"),
                                 ),
                             ),
                     ),
@@ -295,10 +296,11 @@ impl AtriumShellView {
             .child(components::bottom_telemetry_bar(
                 &self.telemetry,
                 &[
-                    ("A", "Confirm"),
-                    ("X", "Voice Input"),
-                    ("B", "Dismiss"),
+                    ActionPrompt::new(UiAction::Confirm, "Confirm"),
+                    ActionPrompt::new(UiAction::Options, "Voice Input"),
+                    ActionPrompt::new(UiAction::Back, "Dismiss"),
                 ],
+                &self.input,
                 s,
                 opaque,
             ))

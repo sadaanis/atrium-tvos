@@ -4,12 +4,13 @@
 
 use std::time::Duration;
 
+use atrium_shell::input::{ActionPrompt, ActiveInputDevice, InputState, UiAction};
 use atrium_shell::telemetry::SystemTelemetry;
 use atrium_shell::{artwork, assets};
 use gpui::{
-    Animation, AnimationExt, Div, FontWeight, ImageSource, IntoElement, ObjectFit, ParentElement,
-    Pixels, Styled, StyledImage, div, ease_out_quint, img, linear_color_stop, linear_gradient, px,
-    rgb, rgba,
+    Animation, AnimationExt, Div, FontWeight, ImageSource, InteractiveElement, IntoElement,
+    ObjectFit, ParentElement, Pixels, Styled, StyledImage, div, ease_out_quint, img,
+    linear_color_stop, linear_gradient, px, rgb, rgba,
 };
 
 use super::theme::{self, Scale, WhenExt};
@@ -143,6 +144,19 @@ pub fn apply_selected_surface(el: Div, selected: bool, opaque: bool) -> Div {
     }
 }
 
+/// Natural pointer hover highlight when `KeyboardMouse` is the active modality.
+#[must_use]
+pub fn apply_pointer_hover(el: Div, pointer_mode: bool, opaque: bool) -> Div {
+    if pointer_mode {
+        el.hover(move |st| {
+            st.bg(theme::surface_elevated(opaque))
+                .border_color(theme::border_sheen())
+        })
+    } else {
+        el
+    }
+}
+
 /// Solid white primary action pill (`PLAY`, `INSTALL`, `Continue`, `Flash Firmware`).
 /// Supports a crisp `2px` outer offset focus ring so focus stays unmistakable on white pills.
 #[must_use]
@@ -250,18 +264,42 @@ pub fn badge_pill(label: &str, bordered: bool, s: Scale) -> impl IntoElement + u
         .child(label.to_string())
 }
 
-/// Crisp outlined monochrome controller button glyph (`A`, `B`, `X`, `Y`, `LB`, `RB`, `Start`).
+/// Dynamic button/keycap badge driven by the active [`InputState`].
+///
+/// Renders sleek monochrome rounded-rect keycaps in `KeyboardMouse` mode and crisp
+/// circular/pill outlined controller glyphs for `PlayStation`, `Xbox`, and `Nintendo`.
 #[must_use]
-pub fn controller_badge(glyph: &str, s: Scale) -> impl IntoElement {
-    let wide = glyph.len() > 1;
+pub fn action_badge(action: UiAction, input: &InputState, s: Scale) -> impl IntoElement {
+    let spec = input.glyph_for(action);
     let h_px = s.val(24.0).max(22.0);
-    let min_w = if wide { s.val(38.0).max(32.0) } else { h_px };
-    let font_px = s.val(12.0).max(11.0);
+    let min_w = if spec.is_wide || spec.is_keycap {
+        s.val(32.0).max(28.0)
+    } else {
+        h_px
+    };
+    let is_ps_symbol = input.active_device == ActiveInputDevice::PlayStation && !spec.is_wide;
+    let font_px = if spec.is_keycap {
+        s.val(11.0).max(10.5)
+    } else if is_ps_symbol {
+        s.val(13.0).max(12.0)
+    } else {
+        s.val(12.0).max(11.0)
+    };
+    let radius = if spec.is_keycap {
+        s.px(6.0)
+    } else {
+        s.r_pill()
+    };
+    let pad_x = if spec.is_wide || spec.is_keycap {
+        s.val(8.0).max(6.0)
+    } else {
+        0.0
+    };
     div()
         .min_w(px(min_w))
         .h(px(h_px))
-        .px(px(if wide { s.val(8.0).max(6.0) } else { 0.0 }))
-        .rounded(s.r_pill())
+        .px(px(pad_x))
+        .rounded(radius)
         .bg(theme::surface_inset())
         .border_1()
         .border_color(theme::border_badge())
@@ -273,24 +311,24 @@ pub fn controller_badge(glyph: &str, s: Scale) -> impl IntoElement {
         .line_height(px(font_px))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme::text_primary())
-        .child(glyph.to_string())
+        .child(spec.glyph)
 }
 
-/// Prompt pair (`[A] Launch`) sized for 10-foot TV legibility (`15px` Medium).
+/// Reactive prompt pair (`[Enter] Launch` / `[✕] Launch` / `[A] Launch`).
 #[must_use]
-pub fn control_prompt(glyph: &str, label: &str, s: Scale) -> impl IntoElement {
+pub fn action_prompt(prompt: ActionPrompt, input: &InputState, s: Scale) -> impl IntoElement {
     div()
         .flex()
         .flex_row()
         .items_center()
         .gap(s.px(9.0))
-        .child(controller_badge(glyph, s))
+        .child(action_badge(prompt.action, input, s))
         .child(
             div()
                 .text_size(s.px(15.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme::text_secondary())
-                .child(label.to_string()),
+                .child(prompt.label),
         )
 }
 
@@ -666,11 +704,12 @@ pub fn empty_state_card(
         .child(s.body(div()).child(guidance.to_string()))
 }
 
-/// Unified slim `56px` bottom telemetry bar with live °C, controller count, prompts, and clock.
+/// Unified slim `56px` bottom telemetry bar with live °C, controller count, reactive prompts, and clock.
 #[must_use]
 pub fn bottom_telemetry_bar(
     telemetry: &SystemTelemetry,
-    prompts: &[(&str, &str)],
+    prompts: &[ActionPrompt],
+    input: &InputState,
     s: Scale,
     opaque: bool,
 ) -> impl IntoElement {
@@ -738,7 +777,7 @@ pub fn bottom_telemetry_bar(
                 .flex_row()
                 .items_center()
                 .gap(s.px(22.0))
-                .children(prompts.iter().map(|(g, l)| control_prompt(g, l, s))),
+                .children(prompts.iter().copied().map(|p| action_prompt(p, input, s))),
         )
         // Right tabular clock
         .child(
@@ -755,7 +794,8 @@ pub fn bottom_telemetry_bar(
 #[must_use]
 pub fn bottom_minimal_bar(
     left_label: Option<&str>,
-    prompts: &[(&str, &str)],
+    prompts: &[ActionPrompt],
+    input: &InputState,
     show_power: bool,
     s: Scale,
     opaque: bool,
@@ -783,7 +823,7 @@ pub fn bottom_minimal_bar(
                 .flex_row()
                 .items_center()
                 .gap(s.px(20.0))
-                .children(prompts.iter().map(|(g, l)| control_prompt(g, l, s))),
+                .children(prompts.iter().copied().map(|p| action_prompt(p, input, s))),
         })
         .child(if left_label.is_some() {
             div()
@@ -791,7 +831,7 @@ pub fn bottom_minimal_bar(
                 .flex_row()
                 .items_center()
                 .gap(s.px(20.0))
-                .children(prompts.iter().map(|(g, l)| control_prompt(g, l, s)))
+                .children(prompts.iter().copied().map(|p| action_prompt(p, input, s)))
         } else if show_power {
             div().child(theme::icon_svg("power", s.px(18.0), false))
         } else {

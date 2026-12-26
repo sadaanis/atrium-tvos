@@ -9,6 +9,7 @@ use atrium_shell::router::ShellRoute;
 use gpui::{Context, InteractiveElement, IntoElement, ParentElement, Styled, div};
 
 use super::components::{self, GlassVariant};
+use super::input::{ActionPrompt, UiAction};
 use super::theme::{self, Scale};
 use crate::AtriumShellView;
 
@@ -120,10 +121,11 @@ impl AtriumShellView {
             .child(components::bottom_minimal_bar(
                 Some("Step 1 of 2"),
                 &[
-                    ("A", "Toggle"),
-                    ("X", "Recommended Defaults"),
-                    ("Start", "Continue"),
+                    ActionPrompt::new(UiAction::Confirm, "Toggle"),
+                    ActionPrompt::new(UiAction::Options, "Recommended Defaults"),
+                    ActionPrompt::new(UiAction::Continue, "Continue"),
                 ],
+                &self.input,
                 false,
                 s,
                 opaque,

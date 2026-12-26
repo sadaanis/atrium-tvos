@@ -7,6 +7,7 @@
 use gpui::{Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div};
 
 use super::components::{self, GlassVariant};
+use super::input::{ActionPrompt, UiAction};
 use super::theme::{self, Scale};
 use crate::AtriumShellView;
 
@@ -172,37 +173,44 @@ impl AtriumShellView {
                                     .children(firmware_cards.into_iter().enumerate().map(
                                         |(idx, (title, desc, icon))| {
                                             let selected = self.bridge_fw_idx == idx;
+                                            let fid = format!("bridge:fw:{idx}");
+                                            let focused = self.focus.is_focused(&fid);
                                             components::apply_focus_border(
-                                                components::glass_surface(
-                                                    GlassVariant::Card,
-                                                    s,
+                                                components::apply_selected_surface(
+                                                    components::glass_surface(
+                                                        GlassVariant::Card,
+                                                        s,
+                                                        opaque,
+                                                    )
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .h_full()
+                                                    .p(s.px(22.0))
+                                                    .flex()
+                                                    .flex_col()
+                                                    .justify_between()
+                                                    .cursor_pointer()
+                                                    .on_mouse_down(
+                                                        gpui::MouseButton::Left,
+                                                        cx.listener(move |v, _, _, cx| {
+                                                            v.bridge_fw_idx = idx;
+                                                            v.focus.set(format!("bridge:fw:{idx}"));
+                                                            cx.notify();
+                                                        }),
+                                                    )
+                                                    .child(theme::icon_svg(icon, s.px(28.0), selected))
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_col()
+                                                            .gap(s.px(6.0))
+                                                            .child(s.title_card(div()).child(title))
+                                                            .child(s.caption_meta(div()).child(desc)),
+                                                    ),
+                                                    selected && !focused,
                                                     opaque,
-                                                )
-                                                .flex_1()
-                                                .min_w_0()
-                                                .h_full()
-                                                .p(s.px(22.0))
-                                                .flex()
-                                                .flex_col()
-                                                .justify_between()
-                                                .cursor_pointer()
-                                                .on_mouse_down(
-                                                    gpui::MouseButton::Left,
-                                                    cx.listener(move |v, _, _, cx| {
-                                                        v.bridge_fw_idx = idx;
-                                                        cx.notify();
-                                                    }),
-                                                )
-                                                .child(theme::icon_svg(icon, s.px(28.0), selected))
-                                                .child(
-                                                    div()
-                                                        .flex()
-                                                        .flex_col()
-                                                        .gap(s.px(6.0))
-                                                        .child(s.title_card(div()).child(title))
-                                                        .child(s.caption_meta(div()).child(desc)),
                                                 ),
-                                                selected,
+                                                focused,
                                             )
                                         },
                                     ))
@@ -264,7 +272,11 @@ impl AtriumShellView {
             // Slim Bottom Bar
             .child(components::bottom_telemetry_bar(
                 &self.telemetry,
-                &[("A", "Select Module"), ("B", "Dismiss")],
+                &[
+                    ActionPrompt::new(UiAction::Confirm, "Select Module"),
+                    ActionPrompt::new(UiAction::Back, "Dismiss"),
+                ],
+                &self.input,
                 s,
                 opaque,
             ))

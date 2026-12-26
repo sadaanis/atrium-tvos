@@ -21,6 +21,7 @@ use gpui::{
 
 use super::catalog::QUICK_APP_TILES;
 use super::components::{self, GlassVariant};
+use super::input::{ActionPrompt, UiAction};
 use super::theme::{self, Scale, WhenExt};
 use crate::AtriumShellView;
 
@@ -485,9 +486,7 @@ impl AtriumShellView {
                                                 focus_gen,
                                                 cx,
                                                 |v, cx| {
-                                                    v.trophies_modal_open = true;
-                                                    v.bump_focus_gen();
-                                                    cx.notify();
+                                                    v.open_trophies_modal(cx);
                                                 },
                                             )),
                                     ),
@@ -541,7 +540,12 @@ impl AtriumShellView {
             // Bottom telemetry bar (`56px` at 1080p)
             .child(components::bottom_telemetry_bar(
                 &self.telemetry,
-                &[("A", "Launch"), ("X", "Options"), ("Y", "Search")],
+                &[
+                    ActionPrompt::new(UiAction::Confirm, "Launch"),
+                    ActionPrompt::new(UiAction::Options, "Options"),
+                    ActionPrompt::new(UiAction::Search, "Search"),
+                ],
+                &self.input,
                 s,
                 opaque,
             ))
@@ -601,7 +605,7 @@ impl AtriumShellView {
                                         components::glass_pill_button(
                                             "Sync Steam",
                                             Some("refresh"),
-                                            false,
+                                            self.focus.is_focused("modal:trophies:sync"),
                                             s,
                                             opaque,
                                         )
@@ -615,17 +619,17 @@ impl AtriumShellView {
                                     )
                                     .child(
                                         components::glass_pill_button(
-                                            "Close", None, true, s, opaque,
+                                            "Close",
+                                            None,
+                                            self.focus.is_focused("modal:trophies:close"),
+                                            s,
+                                            opaque,
                                         )
                                         .cursor_pointer()
                                         .on_mouse_down(
                                             gpui::MouseButton::Left,
                                             cx.listener(|v, _, _, cx| {
-                                                v.trophies_modal_open = false;
-                                                v.play_cue(
-                                                    atrium_shell::audio_haptics::UiCue::BackThud,
-                                                );
-                                                cx.notify();
+                                                v.close_trophies_modal(cx);
                                             }),
                                         ),
                                     ),
@@ -738,7 +742,7 @@ impl AtriumShellView {
                                 components::primary_pill_button(
                                     "Start & Enable Jellyfin",
                                     Some("play"),
-                                    true,
+                                    self.focus.is_focused("modal:media:start"),
                                     false,
                                     s,
                                 )
@@ -746,7 +750,7 @@ impl AtriumShellView {
                                 .on_mouse_down(
                                     gpui::MouseButton::Left,
                                     cx.listener(|v, _, _, cx| {
-                                        v.media_hub_prompt_open = false;
+                                        v.close_media_hub_prompt(cx);
                                         v.start_and_enable_jellyfin(cx);
                                     }),
                                 ),
@@ -755,7 +759,7 @@ impl AtriumShellView {
                                 components::glass_pill_button(
                                     "Media Settings",
                                     Some("settings"),
-                                    false,
+                                    self.focus.is_focused("modal:media:settings"),
                                     s,
                                     opaque,
                                 )
@@ -763,7 +767,7 @@ impl AtriumShellView {
                                 .on_mouse_down(
                                     gpui::MouseButton::Left,
                                     cx.listener(|v, _, _, cx| {
-                                        v.media_hub_prompt_open = false;
+                                        v.close_media_hub_prompt(cx);
                                         v.router.navigate(
                                             ShellRoute::Settings(
                                                 atrium_shell::router::SettingsCategory::MediaHub,
@@ -782,7 +786,7 @@ impl AtriumShellView {
                                 components::glass_pill_button(
                                     "Launch Delfin Anyway",
                                     None,
-                                    false,
+                                    self.focus.is_focused("modal:media:force"),
                                     s,
                                     opaque,
                                 )
@@ -790,22 +794,24 @@ impl AtriumShellView {
                                 .on_mouse_down(
                                     gpui::MouseButton::Left,
                                     cx.listener(|v, _, _, cx| {
-                                        v.media_hub_prompt_open = false;
+                                        v.close_media_hub_prompt(cx);
                                         v.launch_delfin_force(cx);
                                     }),
                                 ),
                             )
                             .child(
                                 components::glass_pill_button(
-                                    "Dismiss", None, false, s, opaque,
+                                    "Dismiss",
+                                    None,
+                                    self.focus.is_focused("modal:media:dismiss"),
+                                    s,
+                                    opaque,
                                 )
                                 .cursor_pointer()
                                 .on_mouse_down(
                                     gpui::MouseButton::Left,
                                     cx.listener(|v, _, _, cx| {
-                                        v.media_hub_prompt_open = false;
-                                        v.play_cue(atrium_shell::audio_haptics::UiCue::BackThud);
-                                        cx.notify();
+                                        v.close_media_hub_prompt(cx);
                                     }),
                                 ),
                             ),

@@ -16,6 +16,7 @@ use atrium_shell::router::{DisplaySubTab, OverlayMode, SettingsCategory, ShellRo
 use gpui::{Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div};
 
 use super::components::{self, GlassVariant};
+use super::input::{ActionPrompt, UiAction};
 use super::theme::{self, Scale, WhenExt};
 use crate::AtriumShellView;
 
@@ -115,7 +116,11 @@ impl AtriumShellView {
                                             );
                                         }),
                                     )
-                                    .child(components::controller_badge("Y", s))
+                                    .child(components::action_badge(
+                                        UiAction::Search,
+                                        &self.input,
+                                        s,
+                                    ))
                                     .child(
                                         s.caption_meta(div())
                                             .text_color(theme::text_secondary())
@@ -150,53 +155,60 @@ impl AtriumShellView {
                                     let active = cat == category;
                                     let fid = format!("settings:cat:{idx}");
                                     let focused = self.focus.is_focused(&fid);
+                                    let pointer_mode = self.input.is_pointer_mode();
                                     components::apply_focus_border(
-                                        components::apply_selected_surface(
-                                            components::glass_surface(
-                                                GlassVariant::Card,
-                                                s,
+                                        components::apply_pointer_hover(
+                                            components::apply_selected_surface(
+                                                components::glass_surface(
+                                                    GlassVariant::Card,
+                                                    s,
+                                                    opaque,
+                                                )
+                                                .w_full()
+                                                .h(s.px(54.0))
+                                                .px(s.px(18.0))
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap(s.px(12.0))
+                                                .cursor_pointer()
+                                                .on_mouse_down(
+                                                    gpui::MouseButton::Left,
+                                                    cx.listener(move |v, _, _, cx| {
+                                                        v.router.navigate(
+                                                            ShellRoute::Settings(cat),
+                                                            Instant::now(),
+                                                        );
+                                                        v.focus.reset_to(format!(
+                                                            "settings:cat:{idx}"
+                                                        ));
+                                                        cx.notify();
+                                                    }),
+                                                )
+                                                .child(theme::icon_svg(
+                                                    cat.icon_name(),
+                                                    s.px(19.0),
+                                                    active,
+                                                ))
+                                                .child(
+                                                    div()
+                                                        .text_size(s.px(15.0))
+                                                        .font_weight(if active {
+                                                            FontWeight::SEMIBOLD
+                                                        } else {
+                                                            FontWeight::MEDIUM
+                                                        })
+                                                        .text_color(if active {
+                                                            theme::text_primary()
+                                                        } else {
+                                                            theme::text_secondary()
+                                                        })
+                                                        .child(cat.label()),
+                                                ),
+                                                active && !focused,
                                                 opaque,
-                                            )
-                                            .w_full()
-                                            .h(s.px(54.0))
-                                            .px(s.px(18.0))
-                                            .flex()
-                                            .flex_row()
-                                            .items_center()
-                                            .gap(s.px(12.0))
-                                            .cursor_pointer()
-                                            .on_mouse_down(
-                                                gpui::MouseButton::Left,
-                                                cx.listener(move |v, _, _, cx| {
-                                                    v.router.navigate(
-                                                        ShellRoute::Settings(cat),
-                                                        Instant::now(),
-                                                    );
-                                                    v.focus.reset_to(format!("settings:cat:{idx}"));
-                                                    cx.notify();
-                                                }),
-                                            )
-                                            .child(theme::icon_svg(
-                                                cat.icon_name(),
-                                                s.px(19.0),
-                                                active,
-                                            ))
-                                            .child(
-                                                div()
-                                                    .text_size(s.px(15.0))
-                                                    .font_weight(if active {
-                                                        FontWeight::SEMIBOLD
-                                                    } else {
-                                                        FontWeight::MEDIUM
-                                                    })
-                                                    .text_color(if active {
-                                                        theme::text_primary()
-                                                    } else {
-                                                        theme::text_secondary()
-                                                    })
-                                                    .child(cat.label()),
                                             ),
-                                            active && !focused,
+                                            pointer_mode && !focused,
                                             opaque,
                                         ),
                                         focused,
@@ -244,11 +256,12 @@ impl AtriumShellView {
             .child(components::bottom_telemetry_bar(
                 &self.telemetry,
                 &[
-                    ("A", "Select"),
-                    ("B", "Back"),
-                    ("X", "Reset"),
-                    ("Y", "Search"),
+                    ActionPrompt::new(UiAction::Confirm, "Select"),
+                    ActionPrompt::new(UiAction::Back, "Back"),
+                    ActionPrompt::new(UiAction::Options, "Reset"),
+                    ActionPrompt::new(UiAction::Search, "Search"),
                 ],
+                &self.input,
                 s,
                 opaque,
             ))
@@ -271,7 +284,7 @@ impl AtriumShellView {
                     .flex_row()
                     .items_center()
                     .gap(s.px(10.0))
-                    .child(components::controller_badge("LB", s))
+                    .child(components::action_badge(UiAction::PrevTab, &self.input, s))
                     .children(DisplaySubTab::ALL.into_iter().enumerate().map(|(ti, tab)| {
                         let active = tab == self.display_sub_tab;
                         let fid = format!("settings:subtab:{ti}");
@@ -308,7 +321,7 @@ impl AtriumShellView {
                             focused,
                         )
                     }))
-                    .child(components::controller_badge("RB", s)),
+                    .child(components::action_badge(UiAction::NextTab, &self.input, s)),
             )
             // Distinct live-bound content panel per sub-tab
             .child(match self.display_sub_tab {
@@ -906,6 +919,38 @@ impl AtriumShellView {
                     cx.notify();
                 },
             ))
+            .child(self.setting_value_row(
+                "gamepad",
+                "Active Prompt Glyph Family",
+                self.input.active_device.label(),
+                s,
+                opaque,
+                cx,
+                |v, cx| {
+                    use atrium_shell::input::ActiveInputDevice;
+                    let next = match v.input.active_device {
+                        ActiveInputDevice::KeyboardMouse => ActiveInputDevice::PlayStation,
+                        ActiveInputDevice::PlayStation => ActiveInputDevice::Xbox,
+                        ActiveInputDevice::Xbox => ActiveInputDevice::Nintendo,
+                        ActiveInputDevice::Nintendo => ActiveInputDevice::KeyboardMouse,
+                    };
+                    v.input.set_device(next);
+                    cx.notify();
+                },
+            ))
+            .child(self.setting_toggle_row(
+                "refresh",
+                "Nintendo Confirm / Cancel Swap",
+                Some("When ON, bottom face button confirms and right button goes back"),
+                self.input.nintendo_swap_confirm,
+                s,
+                opaque,
+                cx,
+                |v, cx| {
+                    v.input.nintendo_swap_confirm = !v.input.nintendo_swap_confirm;
+                    cx.notify();
+                },
+            ))
     }
 
     fn render_settings_accounts(
@@ -1167,48 +1212,52 @@ impl AtriumShellView {
         cx: &mut Context<Self>,
         on_toggle: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) -> impl IntoElement {
-        components::glass_surface(GlassVariant::Card, s, opaque)
-            .w_full()
-            .min_h(s.px(66.0))
-            .px(s.px(22.0))
-            .py(s.px(14.0))
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .cursor_pointer()
-            .on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(move |v, _, _, cx| on_toggle(v, cx)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(s.px(14.0))
-                    .child(theme::icon_svg(icon, s.px(20.0), false))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(s.px(2.0))
-                            .child(
-                                div()
-                                    .text_size(s.px(16.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme::text_primary())
-                                    .child(title.to_string()),
+        components::apply_pointer_hover(
+            components::glass_surface(GlassVariant::Card, s, opaque)
+                .w_full()
+                .min_h(s.px(66.0))
+                .px(s.px(22.0))
+                .py(s.px(14.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .cursor_pointer(),
+            self.input.is_pointer_mode(),
+            opaque,
+        )
+        .on_mouse_down(
+            gpui::MouseButton::Left,
+            cx.listener(move |v, _, _, cx| on_toggle(v, cx)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(s.px(14.0))
+                .child(theme::icon_svg(icon, s.px(20.0), false))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(s.px(2.0))
+                        .child(
+                            div()
+                                .text_size(s.px(16.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme::text_primary())
+                                .child(title.to_string()),
+                        )
+                        .when(subtitle.is_some(), |d| {
+                            d.child(
+                                s.caption_meta(div())
+                                    .child(subtitle.unwrap_or_default().to_string()),
                             )
-                            .when(subtitle.is_some(), |d| {
-                                d.child(
-                                    s.caption_meta(div())
-                                        .child(subtitle.unwrap_or_default().to_string()),
-                                )
-                            }),
-                    ),
-            )
-            .child(components::monochrome_toggle(enabled, false, s))
+                        }),
+                ),
+        )
+        .child(components::monochrome_toggle(enabled, false, s))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1222,50 +1271,54 @@ impl AtriumShellView {
         cx: &mut Context<Self>,
         on_click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) -> impl IntoElement {
-        components::glass_surface(GlassVariant::Card, s, opaque)
-            .w_full()
-            .h(s.px(66.0))
-            .px(s.px(22.0))
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .cursor_pointer()
-            .on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(move |v, _, _, cx| on_click(v, cx)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(s.px(14.0))
-                    .child(theme::icon_svg(icon, s.px(20.0), false))
-                    .child(
-                        div()
-                            .text_size(s.px(16.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme::text_primary())
-                            .child(title.to_string()),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(s.px(8.0))
-                    .child(
-                        div()
-                            .text_size(s.px(15.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .font_features(theme::tabular_nums())
-                            .text_color(theme::text_primary())
-                            .child(value.to_string()),
-                    )
-                    .child(theme::icon_svg("chevron-down", s.px(16.0), false)),
-            )
+        components::apply_pointer_hover(
+            components::glass_surface(GlassVariant::Card, s, opaque)
+                .w_full()
+                .h(s.px(66.0))
+                .px(s.px(22.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .cursor_pointer(),
+            self.input.is_pointer_mode(),
+            opaque,
+        )
+        .on_mouse_down(
+            gpui::MouseButton::Left,
+            cx.listener(move |v, _, _, cx| on_click(v, cx)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(s.px(14.0))
+                .child(theme::icon_svg(icon, s.px(20.0), false))
+                .child(
+                    div()
+                        .text_size(s.px(16.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme::text_primary())
+                        .child(title.to_string()),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(s.px(8.0))
+                .child(
+                    div()
+                        .text_size(s.px(15.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .font_features(theme::tabular_nums())
+                        .text_color(theme::text_primary())
+                        .child(value.to_string()),
+                )
+                .child(theme::icon_svg("chevron-down", s.px(16.0), false)),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]

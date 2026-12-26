@@ -13,6 +13,7 @@ use gpui::{Context, FontWeight, InteractiveElement, IntoElement, ParentElement, 
 
 use super::catalog::DownloadItem;
 use super::components::{self, GlassVariant};
+use super::input::{ActionPrompt, UiAction};
 use super::theme::{self, Scale, WhenExt};
 use crate::AtriumShellView;
 
@@ -329,7 +330,8 @@ impl AtriumShellView {
                                         components::primary_pill_button(
                                             "Open Store",
                                             Some("store"),
-                                            true,
+                                            self.focus.is_focused("downloads:pause")
+                                                || self.focus.is_focused("downloads:open_store"),
                                             false,
                                             s,
                                         )
@@ -498,7 +500,12 @@ impl AtriumShellView {
             )
             .child(components::bottom_telemetry_bar(
                 &self.telemetry,
-                &[("A", "Manage"), ("X", "Pause All"), ("B", "Back")],
+                &[
+                    ActionPrompt::new(UiAction::Confirm, "Manage"),
+                    ActionPrompt::new(UiAction::Options, "Pause All"),
+                    ActionPrompt::new(UiAction::Back, "Back"),
+                ],
+                &self.input,
                 s,
                 opaque,
             ))

@@ -12,6 +12,7 @@ use atrium_shell::router::{SettingsCategory, ShellRoute};
 use gpui::{Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div};
 
 use super::components::{self, GlassVariant};
+use super::input::{ActionPrompt, UiAction};
 use super::theme::{self, Scale, WhenExt};
 use crate::AtriumShellView;
 
@@ -326,7 +327,11 @@ impl AtriumShellView {
             )
             .child(components::bottom_telemetry_bar(
                 &self.telemetry,
-                &[("A", "Select"), ("B", "Back")],
+                &[
+                    ActionPrompt::new(UiAction::Confirm, "Select"),
+                    ActionPrompt::new(UiAction::Back, "Back"),
+                ],
+                &self.input,
                 s,
                 opaque,
             ))

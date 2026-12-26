@@ -607,6 +607,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "atrium-ipc",
+ "atrium-shell",
  "clap",
  "gpui-ce",
  "gpui_ce_platform",
@@ -637,6 +638,7 @@ dependencies = [
  "hex",
  "hydra-bp-nav",
  "image",
+ "libc",
  "rand_core 0.6.4",
  "reqwest",
  "rustls",

@@ -86,6 +86,21 @@ impl FocusCoordinator {
     pub fn modal_depth(&self) -> usize {
         self.modal_stack.len()
     }
+
+    #[must_use]
+    pub fn has_modal(&self) -> bool {
+        !self.modal_stack.is_empty()
+    }
+
+    /// Counts how many IDs in `candidate_ids` are currently focused (strictly `<= 1`
+    /// whenever `candidate_ids` contains unique IDs).
+    #[must_use]
+    pub fn active_count_in(&self, candidate_ids: &[&str]) -> usize {
+        candidate_ids
+            .iter()
+            .filter(|id| self.is_focused(id))
+            .count()
+    }
 }
 
 #[cfg(test)]
@@ -97,6 +112,7 @@ mod tests {
         let mut fc = FocusCoordinator::new("home:hero");
         assert!(fc.is_focused("home:hero"));
         assert!(!fc.is_focused("home:store"));
+        assert!(!fc.has_modal());
 
         fc.set("home:quick:steam");
         assert!(fc.is_focused("home:quick:steam"));
@@ -104,6 +120,7 @@ mod tests {
 
         fc.push_modal("overlay:dock:performance");
         assert_eq!(fc.modal_depth(), 1);
+        assert!(fc.has_modal());
         assert!(fc.is_focused("overlay:dock:performance"));
         assert!(!fc.is_focused("home:quick:steam"));
 
@@ -117,5 +134,34 @@ mod tests {
         assert!(fc.is_focused("home:quick:steam"));
         assert!(!fc.pop_modal());
         assert!(fc.is_focused("home:quick:steam"));
+    }
+
+    #[test]
+    fn single_ring_invariant_holds_across_settings_and_modals() {
+        let mut fc = FocusCoordinator::new("settings:cat:0");
+        let settings_ids = [
+            "settings:cat:0",
+            "settings:cat:1",
+            "settings:subtab:0",
+            "settings:subtab:1",
+            "settings:upscaler:0",
+            "settings:upscaler:1",
+            "settings:upscaler:2",
+        ];
+        assert_eq!(fc.active_count_in(&settings_ids), 1);
+
+        fc.set("settings:upscaler:1");
+        assert_eq!(fc.active_count_in(&settings_ids), 1);
+
+        fc.push_modal("modal:trophies:close");
+        assert_eq!(fc.active_count_in(&settings_ids), 0);
+        assert_eq!(
+            fc.active_count_in(&["modal:trophies:sync", "modal:trophies:close"]),
+            1
+        );
+
+        assert!(fc.pop_modal());
+        assert_eq!(fc.active_count_in(&settings_ids), 1);
+        assert!(fc.is_focused("settings:upscaler:1"));
     }
 }

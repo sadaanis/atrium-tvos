@@ -18,6 +18,7 @@ use gpui::{
 
 use super::catalog::SourceKind;
 use super::components::{self, GlassVariant};
+use super::input::{ActionPrompt, UiAction};
 use super::theme::{self, Scale};
 use crate::AtriumShellView;
 
@@ -474,11 +475,12 @@ impl AtriumShellView {
             .child(components::bottom_telemetry_bar(
                 &self.telemetry,
                 &[
-                    ("LB/RB", "Tabs"),
-                    ("A", "Select"),
-                    ("B", "Back"),
-                    ("Y", "Search"),
+                    ActionPrompt::new(UiAction::SwitchTabs, "Tabs"),
+                    ActionPrompt::new(UiAction::Confirm, "Select"),
+                    ActionPrompt::new(UiAction::Back, "Back"),
+                    ActionPrompt::new(UiAction::Search, "Search"),
                 ],
+                &self.input,
                 s,
                 opaque,
             ))

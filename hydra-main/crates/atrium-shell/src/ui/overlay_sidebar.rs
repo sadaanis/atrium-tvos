@@ -14,6 +14,7 @@ use atrium_shell::router::OverlayMode;
 use gpui::{Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div};
 
 use super::components::{self, GlassVariant};
+use super::input::{ActionPrompt, UiAction};
 use super::theme::{self, Scale, WhenExt};
 use crate::AtriumShellView;
 
@@ -308,10 +309,11 @@ impl AtriumShellView {
             .child(components::bottom_telemetry_bar(
                 &self.telemetry,
                 &[
-                    ("A", "Select"),
-                    ("X", "Reset Profile"),
-                    ("B", "Resume Game"),
+                    ActionPrompt::new(UiAction::Confirm, "Select"),
+                    ActionPrompt::new(UiAction::Options, "Reset Profile"),
+                    ActionPrompt::new(UiAction::Back, "Resume Game"),
                 ],
+                &self.input,
                 s,
                 opaque,
             ))

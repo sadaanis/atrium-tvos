@@ -6,6 +6,7 @@ pub mod eac;
 pub mod game_detail;
 pub mod greeter;
 pub mod home;
+pub mod input;
 pub mod library;
 pub mod media_hub;
 pub mod onboarding;

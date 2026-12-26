@@ -14,6 +14,7 @@ use gpui::{
 };
 
 use super::components::{self, GlassVariant};
+use super::input::{ActionPrompt, UiAction};
 use super::theme::{self, Scale, WhenExt};
 use crate::AtriumShellView;
 
@@ -356,7 +357,7 @@ impl AtriumShellView {
                                     ),
                             )
                             .children(self.epg_programs.iter().enumerate().map(|(i, prog)| {
-                                let focused = i == 0;
+                                let focused = self.focus.is_focused(&format!("media:{i}"));
                                 div()
                                     .w_full()
                                     .flex()
@@ -418,11 +419,12 @@ impl AtriumShellView {
             .child(components::bottom_telemetry_bar(
                 &self.telemetry,
                 &[
-                    ("LB/RB", "Tabs"),
-                    ("A", "Watch Live"),
-                    ("X", "Record DVR"),
-                    ("B", "Back"),
+                    ActionPrompt::new(UiAction::SwitchTabs, "Tabs"),
+                    ActionPrompt::new(UiAction::Confirm, "Watch Live"),
+                    ActionPrompt::new(UiAction::Options, "Record DVR"),
+                    ActionPrompt::new(UiAction::Back, "Back"),
                 ],
+                &self.input,
                 s,
                 opaque,
             ))

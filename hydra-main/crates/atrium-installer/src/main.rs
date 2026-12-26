@@ -10,14 +10,18 @@ mod provision;
 
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use atrium_shell::input::{
+    self, ActiveInputDevice, GamepadAction, GamepadInputEvent, InputState, UiAction,
+};
 use clap::Parser;
 use gpui::{
     App, AppContext, Bounds, Context, FocusHandle, FontFeatures, FontWeight, ImageSource,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ObjectFit, ParentElement, Render,
-    SharedString, Styled, StyledImage, Window, WindowBounds, WindowOptions, div, img,
-    linear_color_stop, linear_gradient, px, relative, rgb, rgba, size, svg,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseMoveEvent, ObjectFit,
+    ParentElement, Pixels, Point, Render, SharedString, Styled, StyledImage, Window, WindowBounds,
+    WindowOptions, div, img, linear_color_stop, linear_gradient, px, relative, rgb, rgba, size,
+    svg,
 };
 use provision::{FormFactor, HardwareProbe, InstallEvent, InstallMode, PartitionPlan};
 
@@ -78,6 +82,10 @@ struct Cli {
     #[arg(long)]
     show_log: bool,
 
+    /// Initial prompt glyph device override (`kb`, `ps`, `xbox`, `nintendo`).
+    #[arg(long)]
+    input_device: Option<String>,
+
     /// Window width override (default 1280).
     #[arg(long, default_value_t = 1280.0)]
     width: f32,
@@ -113,7 +121,11 @@ struct InstallerView {
     elapsed_secs: u64,
     status_subtitle: String,
     clock_label: String,
+    input: InputState,
+    last_mouse_pos: Option<Point<Pixels>>,
+    last_mouse_move: Instant,
     rx: Option<Receiver<InstallEvent>>,
+    gamepad_rx: Receiver<GamepadInputEvent>,
     focus_handle: FocusHandle,
 }
 
@@ -123,6 +135,7 @@ impl InstallerView {
         initial_step: u8,
         show_log: bool,
         auto_install: bool,
+        initial_device: ActiveInputDevice,
         cx: &mut Context<Self>,
     ) -> Self {
         let probe = provision::probe_host_hardware();
@@ -179,9 +192,76 @@ impl InstallerView {
                 "Dry-run preview — no host disks are modified.".to_string()
             },
             clock_label: read_clock(),
+            input: InputState::new(initial_device),
+            last_mouse_pos: None,
+            last_mouse_move: Instant::now(),
             rx: None,
+            gamepad_rx: {
+                let (gp_tx, gp_rx) = mpsc::channel::<GamepadInputEvent>();
+                input::spawn_gamepad_listener(gp_tx);
+                gp_rx
+            },
             focus_handle: cx.focus_handle(),
         };
+
+        // Poll gamepad input and 1.5s cursor idle auto-hide off the render path.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(80))
+                    .await;
+                let cont = this.update(cx, |view, cx| {
+                    let mut changed = false;
+                    while let Ok(gp_ev) = view.gamepad_rx.try_recv() {
+                        view.input.set_device(gp_ev.device);
+                        cx.hide_cursor_until_mouse_moves();
+                        if gp_ev
+                            .action
+                            .resolves_confirm(gp_ev.device, view.input.nintendo_swap_confirm)
+                        {
+                            if !view.show_plan_modal {
+                                view.advance(cx);
+                            }
+                        } else if gp_ev
+                            .action
+                            .resolves_back(gp_ev.device, view.input.nintendo_swap_confirm)
+                        {
+                            view.back();
+                        } else {
+                            match gp_ev.action {
+                                GamepadAction::Search => match view.step {
+                                    Step::Disk => view.show_plan_modal = !view.show_plan_modal,
+                                    Step::Provision => view.show_log_drawer = !view.show_log_drawer,
+                                    Step::Probe => {}
+                                },
+                                GamepadAction::Up | GamepadAction::Down
+                                    if view.step == Step::Disk =>
+                                {
+                                    view.mode = match view.mode {
+                                        InstallMode::EraseDisk => InstallMode::AdvancedPartitioning,
+                                        InstallMode::AdvancedPartitioning => InstallMode::EraseDisk,
+                                    };
+                                }
+                                _ => {}
+                            }
+                        }
+                        changed = true;
+                    }
+                    if view.last_mouse_move.elapsed() >= Duration::from_millis(1500)
+                        && cx.is_cursor_visible()
+                    {
+                        cx.hide_cursor_until_mouse_moves();
+                    }
+                    if changed {
+                        cx.notify();
+                    }
+                });
+                if cont.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
 
         if auto_install && live_mode {
             view.start_install(cx);
@@ -309,6 +389,17 @@ impl InstallerView {
     }
 
     fn handle_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.input.set_device(ActiveInputDevice::KeyboardMouse);
+        cx.hide_cursor_until_mouse_moves();
+        if ev.keystroke.modifiers.control && ev.keystroke.key.as_str() == "k" {
+            match self.step {
+                Step::Disk => self.show_plan_modal = !self.show_plan_modal,
+                Step::Provision => self.show_log_drawer = !self.show_log_drawer,
+                Step::Probe => {}
+            }
+            cx.notify();
+            return;
+        }
         match ev.keystroke.key.as_str() {
             "t" => Self::launch_shell_preview(),
             "y" => {
@@ -352,7 +443,14 @@ impl InstallerView {
             })
     }
 
-    fn prompt_badge(glyph: &str, label: &str) -> impl IntoElement {
+    fn prompt_badge(action: UiAction, label: &str, input: &InputState) -> impl IntoElement {
+        let spec = input.glyph_for(action);
+        let min_w = if spec.is_wide || spec.is_keycap {
+            30.0
+        } else {
+            24.0
+        };
+        let radius = if spec.is_keycap { 6.0 } else { 999.0 };
         div()
             .flex()
             .flex_row()
@@ -360,10 +458,14 @@ impl InstallerView {
             .gap(px(8.0))
             .child(
                 div()
-                    .min_w(px(24.0))
+                    .min_w(px(min_w))
                     .h(px(24.0))
-                    .px(px(if glyph.len() > 1 { 8.0 } else { 0.0 }))
-                    .rounded(px(999.0))
+                    .px(px(if spec.is_wide || spec.is_keycap {
+                        8.0
+                    } else {
+                        0.0
+                    }))
+                    .rounded(px(radius))
                     .border_1()
                     .border_color(rgba(BORDER_SHEEN))
                     .flex()
@@ -372,7 +474,7 @@ impl InstallerView {
                     .text_size(px(11.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(TEXT_PRIMARY))
-                    .child(glyph.to_string()),
+                    .child(spec.glyph),
             )
             .child(
                 div()
@@ -1084,6 +1186,35 @@ impl Render for InstallerView {
         let mut root = div()
             .relative()
             .track_focus(&self.focus_handle)
+            .on_mouse_move(cx.listener(|v, ev: &MouseMoveEvent, _, cx| {
+                let moved = match v.last_mouse_pos {
+                    None => {
+                        v.last_mouse_pos = Some(ev.position);
+                        false
+                    }
+                    Some(prev) => {
+                        let dx = (f32::from(ev.position.x) - f32::from(prev.x)).abs();
+                        let dy = (f32::from(ev.position.y) - f32::from(prev.y)).abs();
+                        dx.max(dy) > 4.0
+                    }
+                };
+                if moved {
+                    v.last_mouse_pos = Some(ev.position);
+                    v.last_mouse_move = Instant::now();
+                    if v.input.set_device(ActiveInputDevice::KeyboardMouse) {
+                        cx.notify();
+                    }
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|v, _, _, cx| {
+                    v.last_mouse_move = Instant::now();
+                    if v.input.set_device(ActiveInputDevice::KeyboardMouse) {
+                        cx.notify();
+                    }
+                }),
+            )
             .on_key_down(cx.listener(Self::handle_key_down))
             .font_family(FONT_FAMILY)
             .size_full()
@@ -1220,7 +1351,11 @@ impl Render for InstallerView {
                                                     cx.notify();
                                                 }),
                                             )
-                                            .child(Self::prompt_badge("B", "Back")),
+                                            .child(Self::prompt_badge(
+                                                UiAction::Back,
+                                                "Back",
+                                                &self.input,
+                                            )),
                                     )
                                     .child(
                                         div()
@@ -1245,11 +1380,25 @@ impl Render for InstallerView {
                             })
                             .child(div().flex().flex_row().items_center().gap(px(20.0)).child(
                                 match self.step {
-                                    Step::Probe => Self::prompt_badge("A", "Continue"),
-                                    Step::Disk => Self::prompt_badge("Y", "Inspect Commands"),
-                                    Step::Provision => {
-                                        Self::prompt_badge("Y", "Hide Technical Log")
-                                    }
+                                    Step::Probe => Self::prompt_badge(
+                                        UiAction::Confirm,
+                                        "Continue",
+                                        &self.input,
+                                    ),
+                                    Step::Disk => Self::prompt_badge(
+                                        UiAction::Search,
+                                        "Inspect Commands",
+                                        &self.input,
+                                    ),
+                                    Step::Provision => Self::prompt_badge(
+                                        UiAction::Search,
+                                        if self.show_log_drawer {
+                                            "Hide Technical Log"
+                                        } else {
+                                            "Show Technical Log"
+                                        },
+                                        &self.input,
+                                    ),
                                 },
                             ))
                             .child(match self.step {
@@ -1440,6 +1589,11 @@ fn main() -> anyhow::Result<()> {
     let initial_step = cli.step;
     let show_log = cli.show_log;
     let auto_install = cli.auto_install;
+    let initial_device = cli
+        .input_device
+        .as_deref()
+        .and_then(ActiveInputDevice::parse_cli)
+        .unwrap_or(ActiveInputDevice::KeyboardMouse);
     let win_w = cli.width;
     let win_h = cli.height;
     app.run(move |cx: &mut App| {
@@ -1459,6 +1613,7 @@ fn main() -> anyhow::Result<()> {
                         initial_step,
                         show_log,
                         auto_install,
+                        initial_device,
                         cx,
                     );
                     view.focus_handle.focus(window, cx);

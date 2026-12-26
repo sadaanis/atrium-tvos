@@ -12,6 +12,7 @@ use atrium_shell::router::{LibraryFilter, OverlayMode, ShellRoute, StoreTab};
 use gpui::{Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div};
 
 use super::components::{self, GlassVariant};
+use super::input::{ActionPrompt, UiAction};
 use super::theme::{self, Scale, WhenExt};
 use crate::AtriumShellView;
 
@@ -206,7 +207,8 @@ impl AtriumShellView {
                                     components::primary_pill_button(
                                         "Open Store",
                                         Some("store"),
-                                        true,
+                                        self.focus.is_focused("library:item:0")
+                                            || self.focus.is_focused("library:open_store"),
                                         false,
                                         s,
                                     )
@@ -245,11 +247,12 @@ impl AtriumShellView {
             .child(components::bottom_telemetry_bar(
                 &self.telemetry,
                 &[
-                    ("LB/RB", "Filter"),
-                    ("A", "Launch"),
-                    ("X", "Manage"),
-                    ("Y", "Search"),
+                    ActionPrompt::new(UiAction::SwitchTabs, "Filter"),
+                    ActionPrompt::new(UiAction::Confirm, "Launch"),
+                    ActionPrompt::new(UiAction::Options, "Manage"),
+                    ActionPrompt::new(UiAction::Search, "Search"),
                 ],
+                &self.input,
                 s,
                 opaque,
             ))

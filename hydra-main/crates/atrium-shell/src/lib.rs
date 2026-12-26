@@ -5,6 +5,7 @@ pub mod eac_wizard;
 pub mod flathub;
 pub mod focus;
 pub mod greetd;
+pub mod input;
 pub mod launcher;
 pub mod library_scanner;
 pub mod motion;

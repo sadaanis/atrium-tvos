@@ -11,6 +11,7 @@ use atrium_shell::router::{OverlayMode, SettingsCategory, ShellRoute};
 use gpui::{Context, InteractiveElement, IntoElement, ParentElement, Styled, div};
 
 use super::components::{self, GlassVariant};
+use super::input::{ActionPrompt, UiAction};
 use super::theme::{self, Scale};
 use crate::{AtriumShellView, DetailTarget};
 
@@ -438,10 +439,14 @@ impl AtriumShellView {
             .child(components::bottom_telemetry_bar(
                 &self.telemetry,
                 &[
-                    ("A", if is_installed { "Play" } else { "Install" }),
-                    ("X", "Game Options"),
-                    ("B", "Back"),
+                    ActionPrompt::new(
+                        UiAction::Confirm,
+                        if is_installed { "Play" } else { "Install" },
+                    ),
+                    ActionPrompt::new(UiAction::Options, "Game Options"),
+                    ActionPrompt::new(UiAction::Back, "Back"),
                 ],
+                &self.input,
                 s,
                 opaque,
             ))
@@ -479,21 +484,28 @@ impl AtriumShellView {
                         opaque,
                     ))
                     .child(
-                        components::primary_pill_button("Back", None, true, false, s)
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                gpui::MouseButton::Left,
-                                cx.listener(|v, _, _, cx| {
-                                    v.router.back(Instant::now());
-                                    v.focus.reset_to("home:hero");
-                                    cx.notify();
-                                }),
-                            ),
+                        components::primary_pill_button(
+                            "Back",
+                            None,
+                            self.focus.is_focused("detail:play"),
+                            false,
+                            s,
+                        )
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|v, _, _, cx| {
+                                v.router.back(Instant::now());
+                                v.focus.reset_to("home:hero");
+                                cx.notify();
+                            }),
+                        ),
                     ),
             )
             .child(components::bottom_telemetry_bar(
                 &self.telemetry,
-                &[("B", "Back")],
+                &[ActionPrompt::new(UiAction::Back, "Back")],
+                &self.input,
                 s,
                 opaque,
             ))

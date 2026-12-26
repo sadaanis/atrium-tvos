@@ -19,6 +19,7 @@ gpui_platform.workspace = true
 hex = "0.4"
 hydra-bp-nav = { path = "../hydra-bp-nav" }
 image.workspace = true
+libc = "0.2"
 rand_core = { version = "0.6", features = ["getrandom"] }
 reqwest.workspace = true
 rustls.workspace = true

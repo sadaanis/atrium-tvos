@@ -16,7 +16,8 @@ use gpui::{
 };
 
 use super::components::{self, GlassVariant};
-use super::theme::{self, Scale, WhenExt};
+use super::input::{ActionPrompt, UiAction};
+use super::theme::{self, Scale};
 use crate::AtriumShellView;
 
 impl AtriumShellView {
@@ -295,9 +296,21 @@ impl AtriumShellView {
                                     .flex_row()
                                     .items_center()
                                     .gap(s.px(16.0))
-                                    .child(components::control_prompt("A", "Select", s))
-                                    .child(components::control_prompt("B", "Resume", s))
-                                    .child(components::control_prompt("X", "Options", s)),
+                                    .child(components::action_prompt(
+                                        ActionPrompt::new(UiAction::Confirm, "Select"),
+                                        &self.input,
+                                        s,
+                                    ))
+                                    .child(components::action_prompt(
+                                        ActionPrompt::new(UiAction::Back, "Resume"),
+                                        &self.input,
+                                        s,
+                                    ))
+                                    .child(components::action_prompt(
+                                        ActionPrompt::new(UiAction::Options, "Options"),
+                                        &self.input,
+                                        s,
+                                    )),
                             )
                             // Centered PS5-style rounded frosted dock
                             .child(
@@ -311,67 +324,71 @@ impl AtriumShellView {
                                     .children(dock_items.into_iter().enumerate().map(
                                         |(idx, (icon, _label))| {
                                             let active = self.overlay_dock_idx == idx;
-                                            div()
-                                                .size(s.px(44.0))
-                                                .rounded(s.r_pill())
-                                                .when(active, |d| {
-                                                    d.border_2()
-                                                        .border_color(theme::border_focus())
-                                                        .bg(theme::surface_elevated(opaque))
-                                                })
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .cursor_pointer()
-                                                .on_mouse_down(
-                                                    gpui::MouseButton::Left,
-                                                    cx.listener(move |v, _, _, cx| {
-                                                        v.overlay_dock_idx = idx;
-                                                        match idx {
-                                                            0 => {
-                                                                v.close_overlay(cx);
-                                                                v.router.navigate(
-                                                                    ShellRoute::Home,
-                                                                    Instant::now(),
-                                                                );
-                                                                v.focus.reset_to("home:hero");
-                                                            }
-                                                            1 => {
-                                                                v.sidebar_nav_idx = 0;
-                                                                v.open_overlay(
-                                                                    OverlayMode::ExpandedSidebar,
-                                                                    "sidebar:nav:0",
-                                                                    cx,
-                                                                );
-                                                            }
-                                                            2 => {
-                                                                v.sidebar_nav_idx = 2;
-                                                                v.open_overlay(
-                                                                    OverlayMode::ExpandedSidebar,
-                                                                    "sidebar:nav:2",
-                                                                    cx,
-                                                                );
-                                                            }
-                                                            3 | 4 => {
-                                                                v.open_overlay(
-                                                                    OverlayMode::PartyVoiceAndAi,
-                                                                    "ai:input",
-                                                                    cx,
-                                                                );
-                                                            }
-                                                            _ => {
-                                                                v.sidebar_nav_idx = 5;
-                                                                v.open_overlay(
-                                                                    OverlayMode::ExpandedSidebar,
-                                                                    "sidebar:nav:5",
-                                                                    cx,
-                                                                );
-                                                            }
+                                            let fid = format!("overlay:dock:{idx}");
+                                            let focused = self.focus.is_focused(&fid);
+                                            components::apply_focus_border(
+                                                components::apply_selected_surface(
+                                                    div()
+                                                        .size(s.px(44.0))
+                                                        .rounded(s.r_pill())
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .cursor_pointer(),
+                                                    active && !focused,
+                                                    opaque,
+                                                ),
+                                                focused,
+                                            )
+                                            .on_mouse_down(
+                                                gpui::MouseButton::Left,
+                                                cx.listener(move |v, _, _, cx| {
+                                                    v.overlay_dock_idx = idx;
+                                                    match idx {
+                                                        0 => {
+                                                            v.close_overlay(cx);
+                                                            v.router.navigate(
+                                                                ShellRoute::Home,
+                                                                Instant::now(),
+                                                            );
+                                                            v.focus.reset_to("home:hero");
                                                         }
-                                                        cx.notify();
-                                                    }),
-                                                )
-                                                .child(theme::icon_svg(icon, s.px(22.0), active))
+                                                        1 => {
+                                                            v.sidebar_nav_idx = 0;
+                                                            v.open_overlay(
+                                                                OverlayMode::ExpandedSidebar,
+                                                                "sidebar:nav:0",
+                                                                cx,
+                                                            );
+                                                        }
+                                                        2 => {
+                                                            v.sidebar_nav_idx = 2;
+                                                            v.open_overlay(
+                                                                OverlayMode::ExpandedSidebar,
+                                                                "sidebar:nav:2",
+                                                                cx,
+                                                            );
+                                                        }
+                                                        3 | 4 => {
+                                                            v.open_overlay(
+                                                                OverlayMode::PartyVoiceAndAi,
+                                                                "ai:input",
+                                                                cx,
+                                                            );
+                                                        }
+                                                        _ => {
+                                                            v.sidebar_nav_idx = 5;
+                                                            v.open_overlay(
+                                                                OverlayMode::ExpandedSidebar,
+                                                                "sidebar:nav:5",
+                                                                cx,
+                                                            );
+                                                        }
+                                                    }
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .child(theme::icon_svg(icon, s.px(22.0), active))
                                         },
                                     )),
                             )
