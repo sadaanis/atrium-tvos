@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none">
+  <title>Atrium TVOS App Icon</title>
+  <defs>
+    <radialGradient id="tvosBg" cx="50%" cy="18%" r="92%">
+      <stop offset="0%" stop-color="#202836"/>
+      <stop offset="52%" stop-color="#10151D"/>
+      <stop offset="100%" stop-color="#07090D"/>
+    </radialGradient>
+    <linearGradient id="tvosRim" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.28"/>
+      <stop offset="40%" stop-color="#FFFFFF" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.03"/>
+    </linearGradient>
+    <linearGradient id="tvosPrism" x1="50%" y1="12%" x2="50%" y2="88%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="68%" stop-color="#DCE2EC"/>
+      <stop offset="100%" stop-color="#B9C4D6"/>
+    </linearGradient>
+    <linearGradient id="tvosCore" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#F4F6F9" stop-opacity="0.46"/>
+      <stop offset="100%" stop-color="#F4F6F9" stop-opacity="0.08"/>
+    </linearGradient>
+    <filter id="tvosGlow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#000000" flood-opacity="0.65"/>
+    </filter>
+    <clipPath id="squircleClip">
+      <rect x="4" y="4" width="248" height="248" rx="60"/>
+    </clipPath>
+  </defs>
+
+  <!-- Smoked liquid-glass squircle base -->
+  <g clip-path="url(#squircleClip)">
+    <rect x="4" y="4" width="248" height="248" fill="url(#tvosBg)"/>
+    <!-- Subtle top-edge liquid-glass sheen -->
+    <ellipse cx="128" cy="-8" rx="136" ry="72" fill="#FFFFFF" fill-opacity="0.08"/>
+    <!-- Subtle horizon band echoing 16:9 living-room display -->
+    <rect x="0" y="182" width="256" height="74" fill="#05070A" fill-opacity="0.32"/>
+    <line x1="28" y1="182" x2="228" y2="182" stroke="#FFFFFF" stroke-opacity="0.07" stroke-width="1.5"/>
+  </g>
+
+  <!-- Hairline perimeter border -->
+  <rect x="4.75" y="4.75" width="246.5" height="246.5" rx="59.25" stroke="url(#tvosRim)" stroke-width="1.5"/>
+
+  <!-- Architectural nested triangle inspired by Atrium OS -->
+  <g filter="url(#tvosGlow)">
+    <polygon points="128,44 204,180 52,180" fill="none" stroke="url(#tvosPrism)" stroke-width="16" stroke-linejoin="round"/>
+    <polygon points="128,96 164,162 92,162" fill="url(#tvosCore)" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="2" stroke-linejoin="round"/>
+  </g>
+
+  <!-- Precision base horizon dot bar (console status slit, monochrome) -->
+  <rect x="108" y="202" width="40" height="4" rx="2" fill="#F4F6F9" fill-opacity="0.36"/>
+</svg>

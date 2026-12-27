@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <title>Atrium TVOS Mark</title>
+  <!-- Architectural equilateral triangle with inner aperture, inspired by Atrium OS -->
+  <path d="M32 7 L58 53 L6 53 Z" fill="#F4F6F9"/>
+  <path d="M32 23 L45.5 47 L18.5 47 Z" fill="#0B0E13"/>
+  <path d="M32 32.5 L39 45 L25 45 Z" fill="#F4F6F9" fill-opacity="0.48"/>
+</svg>
