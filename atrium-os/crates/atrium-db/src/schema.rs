@@ -5,7 +5,7 @@ use rusqlite::{Connection, TransactionBehavior};
 use crate::error::DbError;
 
 /// Latest schema version bundled in this build.
-pub const LATEST_SCHEMA_VERSION: u32 = 2;
+pub const LATEST_SCHEMA_VERSION: u32 = 3;
 
 const MIGRATION_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS games (
@@ -130,6 +130,34 @@ CREATE TABLE IF NOT EXISTS game_settings (
 );
 "#;
 
+const MIGRATION_V3: &str = r#"
+CREATE TABLE IF NOT EXISTS rom_entries (
+    id              TEXT PRIMARY KEY,
+    system          TEXT NOT NULL,
+    emulator_id     TEXT NOT NULL,
+    title           TEXT NOT NULL,
+    matched_title   TEXT,
+    region          TEXT,
+    discs_json      TEXT NOT NULL DEFAULT '[]',
+    active_disc_idx INTEGER NOT NULL DEFAULT 0,
+    box_art_url     TEXT,
+    ps2_memcard     TEXT,
+    launchbox_id    TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_rom_entries_system ON rom_entries(system);
+
+CREATE TABLE IF NOT EXISTS recomp_installs (
+    slug            TEXT PRIMARY KEY,
+    name            TEXT NOT NULL,
+    platform        TEXT NOT NULL,
+    version         TEXT,
+    binary_path     TEXT,
+    rom_asset_path  TEXT,
+    verified        INTEGER NOT NULL DEFAULT 0,
+    installed_at    INTEGER NOT NULL DEFAULT 0
+);
+"#;
+
 /// Applies pending schema migrations atomically and returns the resulting schema version.
 pub fn migrate(conn: &mut Connection, now_unix: i64) -> Result<u32, DbError> {
     conn.execute_batch(
@@ -161,6 +189,16 @@ pub fn migrate(conn: &mut Connection, now_unix: i64) -> Result<u32, DbError> {
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
             rusqlite::params![2u32, now_unix],
+        )?;
+        tx.commit()?;
+    }
+
+    if current < 3 {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(MIGRATION_V3)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+            rusqlite::params![3u32, now_unix],
         )?;
         tx.commit()?;
     }

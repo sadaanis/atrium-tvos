@@ -19,7 +19,7 @@ pub use error::DbError;
 pub use models::{
     AchievementRecord, CollectionRecord, CustomArtworkRecord, DbOpenReport, DownloadQueueRecord,
     DownloadSourceEntryRecord, DownloadSourceRecord, GameRecord, GameSettingsRecord,
-    MetadataCacheEntry, SouvenirRecord,
+    MetadataCacheEntry, RecompInstallRecord, RomEntryRecord, SouvenirRecord,
 };
 pub use schema::LATEST_SCHEMA_VERSION;
 
@@ -193,10 +193,205 @@ impl AtriumDb {
         Ok(rows)
     }
 
-    /// Removes a game row by primary key.
+    /// Deletes a game row by primary key.
     pub fn delete_game(&self, id: &str) -> Result<(), DbError> {
         let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
         conn.execute("DELETE FROM games WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// Inserts or updates a grouped ROM / Classic console title.
+    pub fn upsert_rom_entry(&self, rec: &RomEntryRecord) -> Result<(), DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        conn.execute(
+            "INSERT INTO rom_entries (
+                id, system, emulator_id, title, matched_title, region, discs_json,
+                active_disc_idx, box_art_url, ps2_memcard, launchbox_id
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+            ON CONFLICT(id) DO UPDATE SET
+                system = excluded.system,
+                emulator_id = excluded.emulator_id,
+                title = excluded.title,
+                matched_title = COALESCE(excluded.matched_title, rom_entries.matched_title),
+                region = COALESCE(excluded.region, rom_entries.region),
+                discs_json = excluded.discs_json,
+                active_disc_idx = excluded.active_disc_idx,
+                box_art_url = COALESCE(excluded.box_art_url, rom_entries.box_art_url),
+                ps2_memcard = COALESCE(excluded.ps2_memcard, rom_entries.ps2_memcard),
+                launchbox_id = COALESCE(excluded.launchbox_id, rom_entries.launchbox_id)",
+            params![
+                rec.id,
+                rec.system,
+                rec.emulator_id,
+                rec.title,
+                rec.matched_title,
+                rec.region,
+                rec.discs_json,
+                i64::from(rec.active_disc_idx),
+                rec.box_art_url,
+                rec.ps2_memcard,
+                rec.launchbox_id,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Lists all persisted ROM entries ordered by system and title.
+    pub fn list_rom_entries(&self) -> Result<Vec<RomEntryRecord>, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        let mut stmt = conn.prepare(
+            "SELECT id, system, emulator_id, title, matched_title, region, discs_json,
+                    active_disc_idx, box_art_url, ps2_memcard, launchbox_id
+             FROM rom_entries ORDER BY system ASC, title COLLATE NOCASE ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(RomEntryRecord {
+                    id: r.get(0)?,
+                    system: r.get(1)?,
+                    emulator_id: r.get(2)?,
+                    title: r.get(3)?,
+                    matched_title: r.get(4)?,
+                    region: r.get(5)?,
+                    discs_json: r.get(6)?,
+                    active_disc_idx: u32::try_from(r.get::<_, i64>(7)?.max(0)).unwrap_or(0),
+                    box_art_url: r.get(8)?,
+                    ps2_memcard: r.get(9)?,
+                    launchbox_id: r.get(10)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Fetches a single ROM entry by primary key.
+    pub fn get_rom_entry(&self, id: &str) -> Result<Option<RomEntryRecord>, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        let row = conn
+            .query_row(
+                "SELECT id, system, emulator_id, title, matched_title, region, discs_json,
+                        active_disc_idx, box_art_url, ps2_memcard, launchbox_id
+                 FROM rom_entries WHERE id = ?1",
+                params![id],
+                |r| {
+                    Ok(RomEntryRecord {
+                        id: r.get(0)?,
+                        system: r.get(1)?,
+                        emulator_id: r.get(2)?,
+                        title: r.get(3)?,
+                        matched_title: r.get(4)?,
+                        region: r.get(5)?,
+                        discs_json: r.get(6)?,
+                        active_disc_idx: u32::try_from(r.get::<_, i64>(7)?.max(0)).unwrap_or(0),
+                        box_art_url: r.get(8)?,
+                        ps2_memcard: r.get(9)?,
+                        launchbox_id: r.get(10)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn update_rom_match(
+        &self,
+        id: &str,
+        matched_title: &str,
+        box_art_url: Option<&str>,
+        launchbox_id: Option<&str>,
+    ) -> Result<(), DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        conn.execute(
+            "UPDATE rom_entries SET matched_title = ?2, box_art_url = COALESCE(?3, box_art_url), launchbox_id = COALESCE(?4, launchbox_id) WHERE id = ?1",
+            params![id, matched_title, box_art_url, launchbox_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_rom_active_disc(&self, id: &str, disc_idx: u32) -> Result<(), DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        conn.execute(
+            "UPDATE rom_entries SET active_disc_idx = ?2 WHERE id = ?1",
+            params![id, i64::from(disc_idx)],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_rom_ps2_memcard(
+        &self,
+        id: &str,
+        memcard_path: Option<&str>,
+    ) -> Result<(), DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        conn.execute(
+            "UPDATE rom_entries SET ps2_memcard = ?2 WHERE id = ?1",
+            params![id, memcard_path],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_rom_entry(&self, id: &str) -> Result<(), DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        conn.execute("DELETE FROM rom_entries WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// Inserts or updates a native PC recompilation install record.
+    pub fn upsert_recomp_install(&self, rec: &RecompInstallRecord) -> Result<(), DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        conn.execute(
+            "INSERT INTO recomp_installs (
+                slug, name, platform, version, binary_path, rom_asset_path, verified, installed_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            ON CONFLICT(slug) DO UPDATE SET
+                name = excluded.name,
+                platform = excluded.platform,
+                version = COALESCE(excluded.version, recomp_installs.version),
+                binary_path = COALESCE(excluded.binary_path, recomp_installs.binary_path),
+                rom_asset_path = COALESCE(excluded.rom_asset_path, recomp_installs.rom_asset_path),
+                verified = excluded.verified,
+                installed_at = excluded.installed_at",
+            params![
+                rec.slug,
+                rec.name,
+                rec.platform,
+                rec.version,
+                rec.binary_path,
+                rec.rom_asset_path,
+                i64::from(rec.verified),
+                rec.installed_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Lists all persisted native PC recompilation installs.
+    pub fn list_recomp_installs(&self) -> Result<Vec<RecompInstallRecord>, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        let mut stmt = conn.prepare(
+            "SELECT slug, name, platform, version, binary_path, rom_asset_path, verified, installed_at
+             FROM recomp_installs ORDER BY name COLLATE NOCASE ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(RecompInstallRecord {
+                    slug: r.get(0)?,
+                    name: r.get(1)?,
+                    platform: r.get(2)?,
+                    version: r.get(3)?,
+                    binary_path: r.get(4)?,
+                    rom_asset_path: r.get(5)?,
+                    verified: r.get::<_, i64>(6)? != 0,
+                    installed_at: r.get(7)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn remove_recomp_install(&self, slug: &str) -> Result<(), DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        conn.execute("DELETE FROM recomp_installs WHERE slug = ?1", params![slug])?;
         Ok(())
     }
 
@@ -877,7 +1072,7 @@ mod tests {
         assert_eq!(report.journal_mode, "wal");
         assert_eq!(report.synchronous, 2); // FULL
         assert!(report.foreign_keys);
-        assert_eq!(report.schema_version, 2);
+        assert_eq!(report.schema_version, 3);
         assert_eq!(report.schema_version, LATEST_SCHEMA_VERSION);
         assert!(!report.recovered_from_corruption);
         assert!(db.integrity_check().expect("quick_check"));
@@ -1131,6 +1326,56 @@ mod tests {
                 .expect("get game_settings"),
             Some(gs)
         );
+        let rom = RomEntryRecord {
+            id: "ps2:shadow-of-the-colossus".into(),
+            system: "ps2".into(),
+            emulator_id: "pcsx2".into(),
+            title: "Shadow of the Colossus".into(),
+            matched_title: None,
+            region: Some("USA".into()),
+            discs_json: r#"[{"index":1,"label":"Disc 1","path":"/roms/sotc.iso"}]"#.into(),
+            active_disc_idx: 0,
+            box_art_url: None,
+            ps2_memcard: None,
+            launchbox_id: None,
+        };
+        db.upsert_rom_entry(&rom).expect("upsert rom");
+        db.update_rom_match(
+            &rom.id,
+            "Shadow of the Colossus (USA)",
+            Some("https://img.invalid/sotc.png"),
+            Some("1234"),
+        )
+        .expect("match rom");
+        db.update_rom_active_disc(&rom.id, 0).expect("disc");
+        db.update_rom_ps2_memcard(&rom.id, Some("/mc/card1.ps2"))
+            .expect("mc");
+        assert_eq!(db.list_rom_entries().expect("list roms").len(), 1);
+        assert_eq!(
+            db.get_rom_entry(&rom.id)
+                .expect("get rom")
+                .expect("some")
+                .ps2_memcard
+                .as_deref(),
+            Some("/mc/card1.ps2")
+        );
+        db.delete_rom_entry(&rom.id).expect("del rom");
+
+        let recomp = RecompInstallRecord {
+            slug: "zelda64-recomp".into(),
+            name: "Zelda 64: Recompiled".into(),
+            platform: "n64".into(),
+            version: Some("1.2.0".into()),
+            binary_path: Some("/recomps/zelda64/Zelda64Recompiled".into()),
+            rom_asset_path: Some("/roms/mm.z64".into()),
+            verified: true,
+            installed_at: 2005,
+        };
+        db.upsert_recomp_install(&recomp).expect("upsert recomp");
+        assert_eq!(db.list_recomp_installs().expect("list recomps").len(), 1);
+        db.remove_recomp_install(&recomp.slug)
+            .expect("remove recomp");
+
         db.delete_game("steam:736590").expect("delete game");
         assert!(
             db.get_game("steam:736590")

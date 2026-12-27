@@ -203,15 +203,24 @@ impl AtriumShellView {
                             .flex()
                             .flex_col()
                             .gap(s.px(14.0))
-                            .when(!matches!(tab, StoreTab::DownloadSources), |d| {
-                                d.child(self.render_store_controls_bar(
-                                    tab,
-                                    &active_focus,
-                                    s,
-                                    opaque,
-                                    pointer_mode,
-                                    cx,
-                                ))
+                            .when(
+                                !matches!(tab, StoreTab::DownloadSources)
+                                    && !(tab == StoreTab::Classics
+                                        && self.classics_sub_tab
+                                            != atrium_shell::router::ClassicsSubTab::Catalogue),
+                                |d| {
+                                    d.child(self.render_store_controls_bar(
+                                        tab,
+                                        &active_focus,
+                                        s,
+                                        opaque,
+                                        pointer_mode,
+                                        cx,
+                                    ))
+                                },
+                            )
+                            .when(tab == StoreTab::Classics, |d| {
+                                d.child(self.render_classics_subtab_strip(s, opaque, cx))
                             })
                             .child(self.render_store_canvas(
                                 tab,
@@ -231,6 +240,18 @@ impl AtriumShellView {
                 s,
                 opaque,
             ))
+            .when(self.ps2_memcards_modal_open, |d| {
+                d.child(self.render_ps2_memcards_modal(s, opaque, cx))
+            })
+            .when(self.ps4_pkg_modal_open, |d| {
+                d.child(self.render_ps4_pkg_modal(s, opaque, cx))
+            })
+            .when(self.rom_rematch_modal_open, |d| {
+                d.child(self.render_rom_rematch_modal(s, opaque, cx))
+            })
+            .when(self.recomp_rom_modal_open, |d| {
+                d.child(self.render_recomp_rom_modal(s, opaque, cx))
+            })
     }
 
     fn render_store_header(
@@ -740,6 +761,26 @@ impl AtriumShellView {
             return self
                 .render_download_sources_view(s, opaque, pointer_mode, cx)
                 .into_any_element();
+        }
+        if tab == StoreTab::Classics {
+            match self.classics_sub_tab {
+                atrium_shell::router::ClassicsSubTab::Emulators => {
+                    return self
+                        .render_classics_emulators_view(s, opaque, cx)
+                        .into_any_element();
+                }
+                atrium_shell::router::ClassicsSubTab::Recomps => {
+                    return self
+                        .render_classics_recomps_view(s, opaque, cx)
+                        .into_any_element();
+                }
+                atrium_shell::router::ClassicsSubTab::Roms => {
+                    return self
+                        .render_classics_roms_view(s, opaque, cx)
+                        .into_any_element();
+                }
+                atrium_shell::router::ClassicsSubTab::Catalogue => {}
+            }
         }
 
         let scroll = div()

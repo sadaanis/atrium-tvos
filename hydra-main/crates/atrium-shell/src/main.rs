@@ -34,8 +34,8 @@ use launcher::{ActiveSteamDownload, InstallDispatch, InstallProgressEvent, Media
 use library_scanner::InstalledItem;
 use profiles::ConsoleProfile;
 use router::{
-    AppearanceSubTab, CompatibilitySubTab, DisplaySubTab, DownloadsSettingsSubTab, LibraryFilter,
-    MediaTab, OverlayMode, SettingsCategory, ShellRoute, ShellRouter, StoreTab,
+    AppearanceSubTab, ClassicsSubTab, CompatibilitySubTab, DisplaySubTab, DownloadsSettingsSubTab,
+    LibraryFilter, MediaTab, OverlayMode, SettingsCategory, ShellRoute, ShellRouter, StoreTab,
 };
 use store_api::StoreEntry;
 use telemetry::SystemTelemetry;
@@ -88,9 +88,17 @@ struct Cli {
     #[arg(long)]
     screen: Option<String>,
 
-    /// Start on a specific store tab (`featured`, `steam`, `epic`, `apps`, `free`).
+    /// Start on a specific store tab (`featured`, `steam`, `epic`, `apps`, `free`, `classics`).
     #[arg(long)]
     store_tab: Option<String>,
+
+    /// Start on a specific Classics sub-tab (`catalogue`, `emulators`, `recomps`, `roms`).
+    #[arg(long)]
+    classics_tab: Option<String>,
+
+    /// Optional initial modal on Classics Emulators (`memcards`, `ps4pkg`).
+    #[arg(long)]
+    emulators_modal: Option<String>,
 
     /// Start on a specific settings category (`display`, `audio`, `controllers`, `accounts`,
     /// `media`, `eac`, `ai`, `system`).
@@ -344,6 +352,19 @@ enum ShellEvent {
     EpicStatusLoaded(tvd_client::EpicAuthStatus),
     GameSettingsLoaded(atrium_db::GameSettingsRecord),
     DriveScanCompleted(Result<Vec<tvd_client::DiscoveredGame>, String>),
+    EmulatorsHydrated {
+        emulators: Vec<tvd_client::EmulatorStatus>,
+        rom_root: String,
+        roms: Vec<atrium_db::RomEntryRecord>,
+        memcards: Vec<tvd_client::Ps2MemcardInfo>,
+        recomps: Vec<tvd_client::RecompStatus>,
+    },
+    EmulatorJobsPolled(Vec<tvd_client::EmulatorJobStatus>),
+    RomsUpdated(Vec<atrium_db::RomEntryRecord>),
+    Ps2MemcardsUpdated(Vec<tvd_client::Ps2MemcardInfo>),
+    Ps4PkgInspected(Result<String, String>),
+    RecompsUpdated(Vec<tvd_client::RecompStatus>),
+    RomRematchResults(Vec<tvd_client::RomMatchCandidate>),
     Navigate(ShellRoute, &'static str),
     ShowMediaHubPrompt,
     GamepadInput(GamepadInputEvent),
@@ -419,6 +440,35 @@ pub(crate) struct AtriumShellView {
     pub(crate) scan_drive_loading: bool,
     pub(crate) scan_discovered: Vec<tvd_client::DiscoveredGame>,
     pub(crate) scan_selected_ids: std::collections::HashSet<String>,
+    // Phase 8 — Hydra Classics (7 Emulators, ROMs, PS2 Memcards, shadPS4 .pkg, Recomps)
+    pub(crate) classics_sub_tab: ClassicsSubTab,
+    pub(crate) emulators: Vec<tvd_client::EmulatorStatus>,
+    pub(crate) emulator_jobs_cache: Vec<tvd_client::EmulatorJobStatus>,
+    pub(crate) rom_root_input: String,
+    pub(crate) rom_root_focused: bool,
+    pub(crate) scanned_roms: Vec<atrium_db::RomEntryRecord>,
+    pub(crate) ps2_memcards: Vec<tvd_client::Ps2MemcardInfo>,
+    pub(crate) ps2_memcards_modal_open: bool,
+    pub(crate) ps2_mc_name_input: String,
+    pub(crate) ps2_mc_name_focused: bool,
+    pub(crate) ps2_mc_target_rom_id: Option<String>,
+    pub(crate) ps4_pkg_modal_open: bool,
+    pub(crate) ps4_base_pkg_input: String,
+    pub(crate) ps4_base_pkg_focused: bool,
+    pub(crate) ps4_update_pkg_input: String,
+    pub(crate) ps4_update_pkg_focused: bool,
+    pub(crate) ps4_pkg_status_text: Option<String>,
+    pub(crate) recomps: Vec<tvd_client::RecompStatus>,
+    pub(crate) recomp_rom_modal_open: bool,
+    pub(crate) recomp_rom_target_slug: String,
+    pub(crate) recomp_rom_path_input: String,
+    pub(crate) recomp_rom_path_focused: bool,
+    pub(crate) rom_rematch_modal_open: bool,
+    pub(crate) rom_rematch_target_id: String,
+    pub(crate) rom_rematch_target_sys: String,
+    pub(crate) rom_rematch_query: String,
+    pub(crate) rom_rematch_focused: bool,
+    pub(crate) rom_rematch_candidates: Vec<tvd_client::RomMatchCandidate>,
     pub(crate) detail_artwork_modal_open: bool,
     pub(crate) artwork_slot: detail_api::ArtworkSlot,
     pub(crate) artwork_search_query: String,
@@ -536,6 +586,8 @@ struct ShellLaunchConfig {
     initial_detail_modal: Option<String>,
     initial_library_modal: Option<String>,
     initial_open_uri: Option<String>,
+    initial_classics_tab: ClassicsSubTab,
+    initial_emulators_modal: Option<String>,
 }
 
 impl AtriumShellView {
@@ -555,6 +607,8 @@ impl AtriumShellView {
             initial_detail_modal,
             initial_library_modal,
             initial_open_uri,
+            initial_classics_tab,
+            initial_emulators_modal,
         } = config;
         let active_user = std::env::var("USER").unwrap_or_else(|_| "Player".to_string());
         let initial_telemetry = SystemTelemetry {
@@ -794,15 +848,29 @@ impl AtriumShellView {
                         protons,
                         scan_roots,
                     });
-                    // Poll daemon downloads & compat jobs cleanly off the UI thread (~every 2s).
+                    let emulators = client.list_emulators().await;
+                    let rom_root = client.get_rom_root().await;
+                    let roms = client.list_roms().await;
+                    let memcards = client.list_ps2_memcards().await;
+                    let recomps = client.list_recomps().await;
+                    let _ = tx_tvd.send(ShellEvent::EmulatorsHydrated {
+                        emulators,
+                        rom_root,
+                        roms,
+                        memcards,
+                        recomps,
+                    });
+                    // Poll daemon downloads, compat jobs & emulator jobs cleanly off the UI thread (~every 2s).
                     let tx_dl = tx_tvd.clone();
                     let client_dl = client.clone();
                     tokio::spawn(async move {
                         loop {
                             let rows = client_dl.list_downloads().await;
                             let cjobs = client_dl.list_compat_jobs().await;
+                            let ejobs = client_dl.list_emulator_jobs().await;
                             if tx_dl.send(ShellEvent::TvdDownloadsPolled(rows)).is_err()
                                 || tx_dl.send(ShellEvent::CompatJobsPolled(cjobs)).is_err()
+                                || tx_dl.send(ShellEvent::EmulatorJobsPolled(ejobs)).is_err()
                             {
                                 break;
                             }
@@ -1390,6 +1458,53 @@ impl AtriumShellView {
                                 }
                                 changed = true;
                             }
+                            ShellEvent::EmulatorsHydrated {
+                                emulators,
+                                rom_root,
+                                roms,
+                                memcards,
+                                recomps,
+                            } => {
+                                view.emulators = emulators;
+                                if view.rom_root_input.is_empty() && !rom_root.is_empty() {
+                                    view.rom_root_input = rom_root;
+                                }
+                                view.scanned_roms = roms;
+                                view.ps2_memcards = memcards;
+                                view.recomps = recomps;
+                                changed = true;
+                            }
+                            ShellEvent::EmulatorJobsPolled(rows) => {
+                                view.emulator_jobs_cache = rows;
+                                view.rebuild_daemon_downloads();
+                                changed = true;
+                            }
+                            ShellEvent::RomsUpdated(roms) => {
+                                view.scanned_roms = roms;
+                                changed = true;
+                            }
+                            ShellEvent::Ps2MemcardsUpdated(cards) => {
+                                view.ps2_memcards = cards;
+                                changed = true;
+                            }
+                            ShellEvent::Ps4PkgInspected(res) => {
+                                match res {
+                                    Ok(msg) => view.ps4_pkg_status_text = Some(msg),
+                                    Err(err) => {
+                                        view.ps4_pkg_status_text = Some(err.clone());
+                                        view.set_toast(err);
+                                    }
+                                }
+                                changed = true;
+                            }
+                            ShellEvent::RecompsUpdated(list) => {
+                                view.recomps = list;
+                                changed = true;
+                            }
+                            ShellEvent::RomRematchResults(cands) => {
+                                view.rom_rematch_candidates = cands;
+                                changed = true;
+                            }
                             ShellEvent::TorrentFilesInspected(res) => {
                                 view.torrent_picker_loading = false;
                                 match res {
@@ -1537,6 +1652,8 @@ impl AtriumShellView {
         let mut initial_downloads_open = false;
         let mut initial_game_settings_open = false;
         let initial_scan_open = initial_library_modal.as_deref() == Some("scan");
+        let initial_memcards_open = initial_emulators_modal.as_deref() == Some("memcards");
+        let initial_ps4_pkg_open = initial_emulators_modal.as_deref() == Some("ps4pkg");
         if let Some(appid) = initial_detail_appid {
             let game_key = format!("steam:{appid}");
             let entry = StoreEntry {
@@ -1689,6 +1806,34 @@ impl AtriumShellView {
             scan_drive_loading: false,
             scan_discovered: Vec::new(),
             scan_selected_ids: std::collections::HashSet::new(),
+            classics_sub_tab: initial_classics_tab,
+            emulators: Vec::new(),
+            emulator_jobs_cache: Vec::new(),
+            rom_root_input: String::new(),
+            rom_root_focused: false,
+            scanned_roms: Vec::new(),
+            ps2_memcards: Vec::new(),
+            ps2_memcards_modal_open: initial_memcards_open,
+            ps2_mc_name_input: String::new(),
+            ps2_mc_name_focused: false,
+            ps2_mc_target_rom_id: None,
+            ps4_pkg_modal_open: initial_ps4_pkg_open,
+            ps4_base_pkg_input: String::new(),
+            ps4_base_pkg_focused: false,
+            ps4_update_pkg_input: String::new(),
+            ps4_update_pkg_focused: false,
+            ps4_pkg_status_text: None,
+            recomps: Vec::new(),
+            recomp_rom_modal_open: false,
+            recomp_rom_target_slug: String::new(),
+            recomp_rom_path_input: String::new(),
+            recomp_rom_path_focused: false,
+            rom_rematch_modal_open: false,
+            rom_rematch_target_id: String::new(),
+            rom_rematch_target_sys: String::new(),
+            rom_rematch_query: String::new(),
+            rom_rematch_focused: false,
+            rom_rematch_candidates: Vec::new(),
             detail_artwork_modal_open: initial_artwork_open,
             artwork_slot: detail_api::ArtworkSlot::Cover,
             artwork_search_query: String::new(),
@@ -2663,6 +2808,7 @@ impl AtriumShellView {
                 || id.starts_with("legendary-")
                 || id.starts_with("epic-")
                 || id.starts_with("verify-");
+            let is_emu = id.starts_with("emu-") || id.starts_with("recomp-");
             std::thread::spawn(move || {
                 if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
@@ -2674,6 +2820,10 @@ impl AtriumShellView {
                                 client.cancel_compat_job(&id).await;
                                 let cj = client.list_compat_jobs().await;
                                 let _ = tx.send(ShellEvent::CompatJobsPolled(cj));
+                            } else if is_emu {
+                                client.cancel_emulator_job(&id).await;
+                                let ej = client.list_emulator_jobs().await;
+                                let _ = tx.send(ShellEvent::EmulatorJobsPolled(ej));
                             } else {
                                 client.cancel_download(&id, false).await;
                                 let rows = client.list_downloads().await;
@@ -2691,6 +2841,7 @@ impl AtriumShellView {
         self.downloads.retain(|d| !d.is_daemon_job);
         let dl_rows = self.tvd_downloads_cache.clone();
         let compat_rows = self.compat_jobs_cache.clone();
+        let emu_rows = self.emulator_jobs_cache.clone();
         for r in dl_rows {
             let is_active = matches!(
                 r.status.as_str(),
@@ -2794,6 +2945,628 @@ impl AtriumShellView {
                 error: c.error,
             });
         }
+        for e in emu_rows {
+            let is_active = matches!(
+                e.status.as_str(),
+                "downloading" | "verifying" | "extracting" | "installing"
+            );
+            let badge = if e.kind.contains("recomp") {
+                "RECOMP"
+            } else {
+                "EMULATOR"
+            };
+            let status_label = match e.status.as_str() {
+                "verifying" => "Verifying…",
+                "extracting" => "Extracting…",
+                "installing" => "Installing…",
+                "completed" => "Installed",
+                "failed" => "Failed",
+                "cancelled" => "Cancelled",
+                _ => "Downloading",
+            };
+            self.downloads.push(DownloadItem {
+                id: e.id,
+                title: e.title,
+                source: atrium_shell::library_scanner::SourceKind::OpenSource,
+                cover_key: None,
+                size_label: e.detail.clone(),
+                status_label: status_label.to_string(),
+                progress: e.progress.clamp(0.0, 1.0),
+                speed_eta: format!("{:.0}%", e.progress * 100.0),
+                active: is_active,
+                paused: false,
+                is_runtime: !e.kind.contains("recomp"),
+                protocol_badge: Some(badge.to_string()),
+                peers: 0,
+                extract_pct: (e.status == "extracting").then_some((e.progress * 100.0) as u8),
+                detected_exes: Vec::new(),
+                is_daemon_job: true,
+                error: e.error,
+            });
+        }
+    }
+
+    // ---------- Phase 8 Actions: Hydra Classics, ROMs, PS2 Memcards, shadPS4 .pkg, Recomps ----------
+
+    pub(crate) fn refresh_emulators_async(&mut self, cx: &mut Context<Self>) {
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    let Some(client) = tvd_client::TvdClient::connect().await else {
+                        let _ = tx.send(ShellEvent::Toast(
+                            "atrium-tvd daemon is offline".to_string(),
+                        ));
+                        return;
+                    };
+                    let emulators = client.list_emulators().await;
+                    let rom_root = client.get_rom_root().await;
+                    let roms = client.list_roms().await;
+                    let memcards = client.list_ps2_memcards().await;
+                    let recomps = client.list_recomps().await;
+                    let _ = tx.send(ShellEvent::EmulatorsHydrated {
+                        emulators,
+                        rom_root,
+                        roms,
+                        memcards,
+                        recomps,
+                    });
+                });
+            }
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn install_emulator_async(&mut self, id: String, cx: &mut Context<Self>) {
+        let tx = self.event_tx.clone();
+        self.set_toast(format!("Installing {id}…"));
+        self.play_cue(UiCue::ConfirmChime);
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    let Some(client) = tvd_client::TvdClient::connect().await else {
+                        let _ = tx.send(ShellEvent::Toast(
+                            "atrium-tvd daemon is offline".to_string(),
+                        ));
+                        return;
+                    };
+                    match client.install_emulator(&id).await {
+                        Ok(msg) => {
+                            let _ = tx.send(ShellEvent::Toast(msg));
+                            let emulators = client.list_emulators().await;
+                            let rom_root = client.get_rom_root().await;
+                            let roms = client.list_roms().await;
+                            let memcards = client.list_ps2_memcards().await;
+                            let recomps = client.list_recomps().await;
+                            let _ = tx.send(ShellEvent::EmulatorsHydrated {
+                                emulators,
+                                rom_root,
+                                roms,
+                                memcards,
+                                recomps,
+                            });
+                            let ej = client.list_emulator_jobs().await;
+                            let _ = tx.send(ShellEvent::EmulatorJobsPolled(ej));
+                        }
+                        Err(err) => {
+                            let _ = tx.send(ShellEvent::Toast(err));
+                        }
+                    }
+                });
+            }
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn scan_roms_async(&mut self, cx: &mut Context<Self>) {
+        let root = self.rom_root_input.trim().to_string();
+        self.rom_root_focused = false;
+        self.set_toast("Scanning ROM directories…");
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    let Some(client) = tvd_client::TvdClient::connect().await else {
+                        let _ = tx.send(ShellEvent::Toast(
+                            "atrium-tvd daemon is offline".to_string(),
+                        ));
+                        return;
+                    };
+                    if !root.is_empty() {
+                        let _ = client.set_rom_root(&root).await;
+                    }
+                    match client.scan_roms(&root).await {
+                        Ok(roms) => {
+                            let count = roms.len();
+                            let _ = tx.send(ShellEvent::RomsUpdated(roms));
+                            let _ = tx.send(ShellEvent::Toast(format!("Scanned {count} ROM(s)")));
+                            let scanned = library_scanner::scan_installed_library();
+                            let _ = tx.send(ShellEvent::LibraryScanned(scanned));
+                        }
+                        Err(err) => {
+                            let _ = tx.send(ShellEvent::Toast(err));
+                        }
+                    }
+                });
+            }
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn swap_rom_disc_async(
+        &mut self,
+        rom_id: String,
+        disc_idx: u32,
+        cx: &mut Context<Self>,
+    ) {
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    if let Some(client) = tvd_client::TvdClient::connect().await {
+                        match client.set_rom_active_disc(&rom_id, disc_idx).await {
+                            Ok(()) => {
+                                let roms = client.list_roms().await;
+                                let _ = tx.send(ShellEvent::RomsUpdated(roms));
+                                let _ = tx.send(ShellEvent::Toast(format!(
+                                    "Switched to Disc {}",
+                                    disc_idx + 1
+                                )));
+                            }
+                            Err(err) => {
+                                let _ = tx.send(ShellEvent::Toast(err));
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn launch_rom_async(&mut self, rom_id: String, cx: &mut Context<Self>) {
+        let tx = self.event_tx.clone();
+        self.set_toast("Launching ROM in fullscreen Gamescope…");
+        self.play_cue(UiCue::ConfirmChime);
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    let Some(client) = tvd_client::TvdClient::connect().await else {
+                        let _ = tx.send(ShellEvent::Toast(
+                            "atrium-tvd daemon is offline".to_string(),
+                        ));
+                        return;
+                    };
+                    match client.launch_rom(&rom_id).await {
+                        Ok(msg) => {
+                            let _ = tx.send(ShellEvent::Toast(msg));
+                        }
+                        Err(err) => {
+                            let _ = tx.send(ShellEvent::Toast(err));
+                        }
+                    }
+                });
+            }
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn open_ps2_memcards_modal(
+        &mut self,
+        target_rom_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.ps2_mc_target_rom_id = target_rom_id;
+        self.ps2_memcards_modal_open = true;
+        self.ps2_mc_name_focused = false;
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    if let Some(client) = tvd_client::TvdClient::connect().await {
+                        let cards = client.list_ps2_memcards().await;
+                        let _ = tx.send(ShellEvent::Ps2MemcardsUpdated(cards));
+                    }
+                });
+            }
+        });
+        self.play_cue(UiCue::ConfirmChime);
+        cx.notify();
+    }
+
+    pub(crate) fn create_ps2_memcard_async(&mut self, size_mb: u32, cx: &mut Context<Self>) {
+        let name = self.ps2_mc_name_input.trim().to_string();
+        if name.is_empty() {
+            self.set_toast("Enter a memory card name first");
+            cx.notify();
+            return;
+        }
+        self.ps2_mc_name_focused = false;
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    let Some(client) = tvd_client::TvdClient::connect().await else {
+                        let _ = tx.send(ShellEvent::Toast(
+                            "atrium-tvd daemon is offline".to_string(),
+                        ));
+                        return;
+                    };
+                    match client.create_ps2_memcard(&name, size_mb).await {
+                        Ok(info) => {
+                            let cards = client.list_ps2_memcards().await;
+                            let _ = tx.send(ShellEvent::Ps2MemcardsUpdated(cards));
+                            let _ = tx.send(ShellEvent::Toast(format!(
+                                "Created {} ({} MB)",
+                                info.name, info.size_mb
+                            )));
+                        }
+                        Err(err) => {
+                            let _ = tx.send(ShellEvent::Toast(err));
+                        }
+                    }
+                });
+            }
+        });
+        self.ps2_mc_name_input.clear();
+        cx.notify();
+    }
+
+    pub(crate) fn backup_ps2_memcard_async(&mut self, path: String, cx: &mut Context<Self>) {
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    if let Some(client) = tvd_client::TvdClient::connect().await {
+                        match client.backup_ps2_memcard(&path).await {
+                            Ok(dest) => {
+                                let _ = tx.send(ShellEvent::Toast(format!("Backed up to {dest}")));
+                            }
+                            Err(err) => {
+                                let _ = tx.send(ShellEvent::Toast(err));
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn assign_ps2_memcard_async(
+        &mut self,
+        rom_id: String,
+        memcard_name: String,
+        cx: &mut Context<Self>,
+    ) {
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    if let Some(client) = tvd_client::TvdClient::connect().await {
+                        match client.assign_ps2_memcard(&rom_id, &memcard_name).await {
+                            Ok(()) => {
+                                let roms = client.list_roms().await;
+                                let _ = tx.send(ShellEvent::RomsUpdated(roms));
+                                let _ =
+                                    tx.send(ShellEvent::Toast(format!("Assigned {memcard_name}")));
+                            }
+                            Err(err) => {
+                                let _ = tx.send(ShellEvent::Toast(err));
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        self.ps2_memcards_modal_open = false;
+        cx.notify();
+    }
+
+    pub(crate) fn open_ps4_pkg_modal(&mut self, cx: &mut Context<Self>) {
+        self.ps4_pkg_modal_open = true;
+        self.ps4_base_pkg_focused = true;
+        self.ps4_update_pkg_focused = false;
+        self.ps4_pkg_status_text = None;
+        self.play_cue(UiCue::ConfirmChime);
+        cx.notify();
+    }
+
+    pub(crate) fn inspect_ps4_pkg_async(&mut self, cx: &mut Context<Self>) {
+        let base = self.ps4_base_pkg_input.trim().to_string();
+        if base.is_empty() {
+            self.ps4_pkg_status_text = Some("Enter a base .pkg path to inspect.".to_string());
+            cx.notify();
+            return;
+        }
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    let Some(client) = tvd_client::TvdClient::connect().await else {
+                        let _ = tx.send(ShellEvent::Ps4PkgInspected(Err(
+                            "atrium-tvd daemon is offline".to_string(),
+                        )));
+                        return;
+                    };
+                    match client.inspect_ps4_pkg(&base).await {
+                        Ok(info) => {
+                            let kind = if info.is_update { "Update/Patch" } else { "Base" };
+                            let mb = info.size_bytes / (1024 * 1024);
+                            let _ = tx.send(ShellEvent::Ps4PkgInspected(Ok(format!(
+                                "Valid PS4 {kind} PKG  •  Title ID: {}  •  Content ID: {}  •  {} MB",
+                                info.title_id, info.content_id, mb
+                            ))));
+                        }
+                        Err(err) => {
+                            let _ = tx.send(ShellEvent::Ps4PkgInspected(Err(err)));
+                        }
+                    }
+                });
+            }
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn install_ps4_pkg_async(&mut self, cx: &mut Context<Self>) {
+        let base = self.ps4_base_pkg_input.trim().to_string();
+        let upd = self.ps4_update_pkg_input.trim().to_string();
+        if base.is_empty() {
+            self.ps4_pkg_status_text = Some("Enter a base .pkg path first.".to_string());
+            cx.notify();
+            return;
+        }
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    let Some(client) = tvd_client::TvdClient::connect().await else {
+                        let _ = tx.send(ShellEvent::Ps4PkgInspected(Err(
+                            "atrium-tvd daemon is offline".to_string(),
+                        )));
+                        return;
+                    };
+                    match client.install_ps4_pkg(&base, &upd).await {
+                        Ok(msg) => {
+                            let _ = tx.send(ShellEvent::Ps4PkgInspected(Ok(msg.clone())));
+                            let _ = tx.send(ShellEvent::Toast(msg));
+                            let roms = client.list_roms().await;
+                            let _ = tx.send(ShellEvent::RomsUpdated(roms));
+                            let scanned = library_scanner::scan_installed_library();
+                            let _ = tx.send(ShellEvent::LibraryScanned(scanned));
+                        }
+                        Err(err) => {
+                            let _ = tx.send(ShellEvent::Ps4PkgInspected(Err(err)));
+                        }
+                    }
+                });
+            }
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn open_rom_rematch_modal(
+        &mut self,
+        rom_id: String,
+        system: String,
+        initial_query: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.rom_rematch_target_id = rom_id;
+        self.rom_rematch_target_sys = system;
+        self.rom_rematch_query = initial_query;
+        self.rom_rematch_candidates.clear();
+        self.rom_rematch_modal_open = true;
+        self.rom_rematch_focused = true;
+        self.search_rom_rematch_async(cx);
+    }
+
+    pub(crate) fn search_rom_rematch_async(&mut self, cx: &mut Context<Self>) {
+        let q = self.rom_rematch_query.trim().to_string();
+        let sys = self.rom_rematch_target_sys.clone();
+        if q.is_empty() {
+            cx.notify();
+            return;
+        }
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    if let Some(client) = tvd_client::TvdClient::connect().await {
+                        let cands = client.rematch_rom_search(&q, &sys).await;
+                        let _ = tx.send(ShellEvent::RomRematchResults(cands));
+                    }
+                });
+            }
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn apply_rom_rematch_async(
+        &mut self,
+        matched_title: String,
+        box_art_url: String,
+        launchbox_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        let rom_id = self.rom_rematch_target_id.clone();
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    if let Some(client) = tvd_client::TvdClient::connect().await {
+                        match client
+                            .apply_rom_match(&rom_id, &matched_title, &box_art_url, &launchbox_id)
+                            .await
+                        {
+                            Ok(()) => {
+                                let roms = client.list_roms().await;
+                                let _ = tx.send(ShellEvent::RomsUpdated(roms));
+                                let _ = tx
+                                    .send(ShellEvent::Toast(format!("Matched to {matched_title}")));
+                            }
+                            Err(err) => {
+                                let _ = tx.send(ShellEvent::Toast(err));
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        self.rom_rematch_modal_open = false;
+        self.rom_rematch_focused = false;
+        cx.notify();
+    }
+
+    pub(crate) fn open_recomp_rom_modal(&mut self, slug: String, cx: &mut Context<Self>) {
+        self.recomp_rom_target_slug = slug;
+        self.recomp_rom_path_input.clear();
+        self.recomp_rom_modal_open = true;
+        self.recomp_rom_path_focused = true;
+        self.play_cue(UiCue::ConfirmChime);
+        cx.notify();
+    }
+
+    pub(crate) fn verify_recomp_rom_async(&mut self, cx: &mut Context<Self>) {
+        let slug = self.recomp_rom_target_slug.clone();
+        let path = self.recomp_rom_path_input.trim().to_string();
+        if path.is_empty() {
+            self.set_toast("Enter the path to your owned ROM or disc dump");
+            cx.notify();
+            return;
+        }
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    let Some(client) = tvd_client::TvdClient::connect().await else {
+                        let _ = tx.send(ShellEvent::Toast(
+                            "atrium-tvd daemon is offline".to_string(),
+                        ));
+                        return;
+                    };
+                    match client.verify_recomp_asset(&slug, &path).await {
+                        Ok(msg) => {
+                            let _ = tx.send(ShellEvent::Toast(msg));
+                            let list = client.list_recomps().await;
+                            let _ = tx.send(ShellEvent::RecompsUpdated(list));
+                        }
+                        Err(err) => {
+                            let _ = tx.send(ShellEvent::Toast(err));
+                        }
+                    }
+                });
+            }
+        });
+        self.recomp_rom_modal_open = false;
+        self.recomp_rom_path_focused = false;
+        cx.notify();
+    }
+
+    pub(crate) fn install_recomp_async(&mut self, slug: String, cx: &mut Context<Self>) {
+        let tx = self.event_tx.clone();
+        self.set_toast(format!("Installing {slug}…"));
+        self.play_cue(UiCue::ConfirmChime);
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    let Some(client) = tvd_client::TvdClient::connect().await else {
+                        let _ = tx.send(ShellEvent::Toast(
+                            "atrium-tvd daemon is offline".to_string(),
+                        ));
+                        return;
+                    };
+                    match client.install_recomp(&slug).await {
+                        Ok(msg) => {
+                            let _ = tx.send(ShellEvent::Toast(msg));
+                            let list = client.list_recomps().await;
+                            let _ = tx.send(ShellEvent::RecompsUpdated(list));
+                            let scanned = library_scanner::scan_installed_library();
+                            let _ = tx.send(ShellEvent::LibraryScanned(scanned));
+                        }
+                        Err(err) => {
+                            let _ = tx.send(ShellEvent::Toast(err));
+                        }
+                    }
+                });
+            }
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn launch_recomp_async(&mut self, slug: String, cx: &mut Context<Self>) {
+        let tx = self.event_tx.clone();
+        self.set_toast(format!("Launching {slug}…"));
+        self.play_cue(UiCue::ConfirmChime);
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    let Some(client) = tvd_client::TvdClient::connect().await else {
+                        let _ = tx.send(ShellEvent::Toast(
+                            "atrium-tvd daemon is offline".to_string(),
+                        ));
+                        return;
+                    };
+                    match client.launch_recomp(&slug).await {
+                        Ok(msg) => {
+                            let _ = tx.send(ShellEvent::Toast(msg));
+                        }
+                        Err(err) => {
+                            let _ = tx.send(ShellEvent::Toast(err));
+                        }
+                    }
+                });
+            }
+        });
+        cx.notify();
     }
 
     // ---------- Phase 7 Actions: Proton Manager, Native Epic, Per-Game Settings, Drive Scanner ----------
@@ -3861,6 +4634,14 @@ impl AtriumShellView {
             return;
         };
         let game_id = item.id.clone();
+        if let Some(rom_id) = game_id.strip_prefix("rom:") {
+            self.launch_rom_async(rom_id.to_string(), cx);
+            return;
+        }
+        if let Some(slug) = game_id.strip_prefix("recomp:") {
+            self.launch_recomp_async(slug.to_string(), cx);
+            return;
+        }
         let game_dir = item
             .install_dir
             .as_ref()
@@ -4756,6 +5537,27 @@ impl AtriumShellView {
             self.close_game_settings_modal(cx);
         } else if self.detail_download_options_open {
             self.close_download_options_modal(cx);
+        } else if self.ps2_memcards_modal_open {
+            self.ps2_memcards_modal_open = false;
+            self.ps2_mc_name_focused = false;
+            self.play_cue(UiCue::BackThud);
+            cx.notify();
+        } else if self.ps4_pkg_modal_open {
+            self.ps4_pkg_modal_open = false;
+            self.ps4_base_pkg_focused = false;
+            self.ps4_update_pkg_focused = false;
+            self.play_cue(UiCue::BackThud);
+            cx.notify();
+        } else if self.rom_rematch_modal_open {
+            self.rom_rematch_modal_open = false;
+            self.rom_rematch_focused = false;
+            self.play_cue(UiCue::BackThud);
+            cx.notify();
+        } else if self.recomp_rom_modal_open {
+            self.recomp_rom_modal_open = false;
+            self.recomp_rom_path_focused = false;
+            self.play_cue(UiCue::BackThud);
+            cx.notify();
         } else if self.scan_drives_modal_open {
             self.close_scan_drives_modal(cx);
         } else if self.epic_auth_modal_open {
@@ -5033,6 +5835,184 @@ impl AtriumShellView {
                 ch if ch.len() == 1 && !ev.keystroke.modifiers.control => {
                     if self.scan_drive_path_input.len() < 260 {
                         self.scan_drive_path_input.push_str(ch);
+                        cx.notify();
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        // Live physical keyboard typing inside Phase 8 Classics inputs & modals
+        if self.ps2_memcards_modal_open && self.ps2_mc_name_focused {
+            match key {
+                "escape" => {
+                    self.ps2_mc_name_focused = false;
+                    cx.notify();
+                    return;
+                }
+                "enter" => {
+                    self.create_ps2_memcard_async(8, cx);
+                    return;
+                }
+                "backspace" => {
+                    self.ps2_mc_name_input.pop();
+                    cx.notify();
+                    return;
+                }
+                ch if ch.len() == 1 && !ev.keystroke.modifiers.control => {
+                    if self.ps2_mc_name_input.len() < 64 {
+                        self.ps2_mc_name_input.push_str(ch);
+                        cx.notify();
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if self.ps4_pkg_modal_open && (self.ps4_base_pkg_focused || self.ps4_update_pkg_focused) {
+            match key {
+                "escape" => {
+                    self.ps4_base_pkg_focused = false;
+                    self.ps4_update_pkg_focused = false;
+                    cx.notify();
+                    return;
+                }
+                "enter" => {
+                    self.inspect_ps4_pkg_async(cx);
+                    return;
+                }
+                "backspace" => {
+                    if self.ps4_base_pkg_focused {
+                        self.ps4_base_pkg_input.pop();
+                    } else {
+                        self.ps4_update_pkg_input.pop();
+                    }
+                    cx.notify();
+                    return;
+                }
+                "space" => {
+                    let target = if self.ps4_base_pkg_focused {
+                        &mut self.ps4_base_pkg_input
+                    } else {
+                        &mut self.ps4_update_pkg_input
+                    };
+                    if target.len() < 320 {
+                        target.push(' ');
+                        cx.notify();
+                    }
+                    return;
+                }
+                ch if ch.len() == 1 && !ev.keystroke.modifiers.control => {
+                    let target = if self.ps4_base_pkg_focused {
+                        &mut self.ps4_base_pkg_input
+                    } else {
+                        &mut self.ps4_update_pkg_input
+                    };
+                    if target.len() < 320 {
+                        target.push_str(ch);
+                        cx.notify();
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if self.rom_rematch_modal_open && self.rom_rematch_focused {
+            match key {
+                "escape" => {
+                    self.rom_rematch_focused = false;
+                    cx.notify();
+                    return;
+                }
+                "enter" => {
+                    self.search_rom_rematch_async(cx);
+                    return;
+                }
+                "backspace" => {
+                    self.rom_rematch_query.pop();
+                    cx.notify();
+                    return;
+                }
+                "space" => {
+                    if self.rom_rematch_query.len() < 120 {
+                        self.rom_rematch_query.push(' ');
+                        cx.notify();
+                    }
+                    return;
+                }
+                ch if ch.len() == 1 && !ev.keystroke.modifiers.control => {
+                    if self.rom_rematch_query.len() < 120 {
+                        self.rom_rematch_query.push_str(ch);
+                        cx.notify();
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if self.recomp_rom_modal_open && self.recomp_rom_path_focused {
+            match key {
+                "escape" => {
+                    self.recomp_rom_path_focused = false;
+                    cx.notify();
+                    return;
+                }
+                "enter" => {
+                    self.verify_recomp_rom_async(cx);
+                    return;
+                }
+                "backspace" => {
+                    self.recomp_rom_path_input.pop();
+                    cx.notify();
+                    return;
+                }
+                "space" => {
+                    if self.recomp_rom_path_input.len() < 320 {
+                        self.recomp_rom_path_input.push(' ');
+                        cx.notify();
+                    }
+                    return;
+                }
+                ch if ch.len() == 1 && !ev.keystroke.modifiers.control => {
+                    if self.recomp_rom_path_input.len() < 320 {
+                        self.recomp_rom_path_input.push_str(ch);
+                        cx.notify();
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if let ShellRoute::Store(StoreTab::Classics) = self.router.current()
+            && self.classics_sub_tab == ClassicsSubTab::Roms
+            && self.rom_root_focused
+            && self.router.overlay == OverlayMode::None
+        {
+            match key {
+                "escape" => {
+                    self.rom_root_focused = false;
+                    cx.notify();
+                    return;
+                }
+                "enter" => {
+                    self.scan_roms_async(cx);
+                    return;
+                }
+                "backspace" => {
+                    self.rom_root_input.pop();
+                    cx.notify();
+                    return;
+                }
+                "space" => {
+                    if self.rom_root_input.len() < 260 {
+                        self.rom_root_input.push(' ');
+                        cx.notify();
+                    }
+                    return;
+                }
+                ch if ch.len() == 1 && !ev.keystroke.modifiers.control => {
+                    if self.rom_root_input.len() < 260 {
+                        self.rom_root_input.push_str(ch);
                         cx.notify();
                     }
                     return;
@@ -5520,6 +6500,18 @@ fn main() -> anyhow::Result<()> {
     let initial_detail_modal = cli.detail_modal.clone();
     let initial_library_modal = cli.library_modal.clone();
     let initial_open_uri = cli.open_uri.clone();
+    let initial_classics_tab = match cli
+        .classics_tab
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("emulators") => ClassicsSubTab::Emulators,
+        Some("recomps") => ClassicsSubTab::Recomps,
+        Some("roms") => ClassicsSubTab::Roms,
+        _ => ClassicsSubTab::Catalogue,
+    };
+    let initial_emulators_modal = cli.emulators_modal.clone();
     let initial_tile = cli.tile;
     let win_w = cli.width;
     let win_h = cli.height;
@@ -5551,6 +6543,8 @@ fn main() -> anyhow::Result<()> {
                             initial_detail_modal,
                             initial_library_modal,
                             initial_open_uri,
+                            initial_classics_tab,
+                            initial_emulators_modal,
                         },
                         window,
                         cx,

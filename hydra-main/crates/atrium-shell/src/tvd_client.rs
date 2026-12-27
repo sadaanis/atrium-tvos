@@ -4,9 +4,9 @@
 //! and gracefully falls back to clean offline defaults if `atrium-tvd` is not running.
 
 use atrium_ipc::dbus::{
-    BUS_TVD, IFACE_COMPAT, IFACE_DOWNLOADS, IFACE_GAME_LAUNCHER, IFACE_HARDWARE, IFACE_MEDIA,
-    IFACE_SYSTEM, IFACE_USER_MANAGER, PATH_COMPAT, PATH_DOWNLOADS, PATH_GAME_LAUNCHER,
-    PATH_HARDWARE, PATH_MEDIA, PATH_SYSTEM, PATH_USER_MANAGER,
+    BUS_TVD, IFACE_COMPAT, IFACE_DOWNLOADS, IFACE_EMULATORS, IFACE_GAME_LAUNCHER, IFACE_HARDWARE,
+    IFACE_MEDIA, IFACE_SYSTEM, IFACE_USER_MANAGER, PATH_COMPAT, PATH_DOWNLOADS, PATH_EMULATORS,
+    PATH_GAME_LAUNCHER, PATH_HARDWARE, PATH_MEDIA, PATH_SYSTEM, PATH_USER_MANAGER,
 };
 use atrium_ipc::{AiTier, EacDiagnostic, FeatureFlags, GpuInfo, LaunchPlan, UserProfile};
 use serde::{Deserialize, Serialize};
@@ -147,6 +147,85 @@ pub struct CompatJobStatus {
     pub progress: f32,
     pub bytes_done: u64,
     pub bytes_total: u64,
+    pub detail: String,
+    pub error: Option<String>,
+}
+
+/// First-class emulator status returned by `org.atrium.Emulators.ListEmulatorsJson`.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct EmulatorStatus {
+    pub id: String,
+    pub name: String,
+    pub systems_label: String,
+    pub description: String,
+    pub installed: bool,
+    pub install_source: String,
+    pub target: Option<String>,
+    pub flatpak_id: Option<String>,
+    pub input_profile: String,
+}
+
+/// Physical disc inside a grouped ROM entry.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct DiscEntry {
+    pub index: u32,
+    pub label: String,
+    pub path: String,
+}
+
+/// Candidate match returned by `RematchRomSearchJson`.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct RomMatchCandidate {
+    pub title: String,
+    pub platform: String,
+    pub box_art_url: String,
+    pub launchbox_id: Option<String>,
+}
+
+/// PS2 `.ps2` memory card metadata returned by `ListPs2MemcardsJson`.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Ps2MemcardInfo {
+    pub name: String,
+    pub path: String,
+    pub size_mb: u32,
+    pub formatted: bool,
+    pub modified_unix: u64,
+}
+
+/// PS4 `.pkg` header inspection result returned by `InspectPs4PkgJson`.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Ps4PkgInfo {
+    pub path: String,
+    pub content_id: String,
+    pub title_id: String,
+    pub is_update: bool,
+    pub size_bytes: u64,
+}
+
+/// Native PC recompilation port status returned by `ListRecompsJson`.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct RecompStatus {
+    pub slug: String,
+    pub name: String,
+    pub source_console: String,
+    pub github_repo: String,
+    pub required_extensions: Vec<String>,
+    pub description: String,
+    pub installed: bool,
+    pub version: Option<String>,
+    pub binary_path: Option<String>,
+    pub rom_asset_path: Option<String>,
+    pub verified: bool,
+}
+
+/// Live background progress row returned by `ListEmulatorJobsJson`.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct EmulatorJobStatus {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub status: String,
+    pub progress: f32,
     pub detail: String,
     pub error: Option<String>,
 }
@@ -838,6 +917,213 @@ impl TvdClient {
 
     async fn call_compat_json<T: serde::de::DeserializeOwned>(&self, method: &str) -> Option<T> {
         let raw = self.call_compat_str(method, &()).await.ok()?;
+        serde_json::from_str(&raw).ok()
+    }
+
+    pub async fn list_emulators(&self) -> Vec<EmulatorStatus> {
+        self.call_emu_json("ListEmulatorsJson")
+            .await
+            .unwrap_or_default()
+    }
+
+    pub async fn install_emulator(&self, id: &str) -> Result<String, String> {
+        self.call_emu_str("InstallEmulator", &(id,)).await
+    }
+
+    pub async fn get_rom_root(&self) -> String {
+        self.call_emu_str("GetRomRoot", &())
+            .await
+            .unwrap_or_default()
+    }
+
+    pub async fn set_rom_root(&self, path: &str) -> Result<(), String> {
+        self.conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_EMULATORS,
+                Some(IFACE_EMULATORS),
+                "SetRomRoot",
+                &(path,),
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| format!("SetRomRoot failed: {e}"))
+    }
+
+    pub async fn scan_roms(&self, path: &str) -> Result<Vec<atrium_db::RomEntryRecord>, String> {
+        let _ = self.call_emu_str("ScanRomsJson", &(path,)).await?;
+        Ok(self.list_roms().await)
+    }
+
+    pub async fn list_roms(&self) -> Vec<atrium_db::RomEntryRecord> {
+        self.call_emu_json("ListRomsJson").await.unwrap_or_default()
+    }
+
+    pub async fn rematch_rom_search(&self, query: &str, system: &str) -> Vec<RomMatchCandidate> {
+        let Ok(raw) = self
+            .call_emu_str("RematchRomSearchJson", &(query, system))
+            .await
+        else {
+            return Vec::new();
+        };
+        serde_json::from_str(&raw).unwrap_or_default()
+    }
+
+    pub async fn apply_rom_match(
+        &self,
+        rom_id: &str,
+        matched_title: &str,
+        box_art_url: &str,
+        launchbox_id: &str,
+    ) -> Result<(), String> {
+        self.conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_EMULATORS,
+                Some(IFACE_EMULATORS),
+                "ApplyRomMatch",
+                &(rom_id, matched_title, box_art_url, launchbox_id),
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| format!("ApplyRomMatch failed: {e}"))
+    }
+
+    pub async fn set_rom_active_disc(&self, rom_id: &str, disc_idx: u32) -> Result<(), String> {
+        self.conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_EMULATORS,
+                Some(IFACE_EMULATORS),
+                "SetRomActiveDisc",
+                &(rom_id, disc_idx),
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| format!("SetRomActiveDisc failed: {e}"))
+    }
+
+    pub async fn assign_ps2_memcard(&self, rom_id: &str, memcard_name: &str) -> Result<(), String> {
+        self.conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_EMULATORS,
+                Some(IFACE_EMULATORS),
+                "AssignPs2Memcard",
+                &(rom_id, memcard_name),
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| format!("AssignPs2Memcard failed: {e}"))
+    }
+
+    pub async fn launch_rom(&self, rom_id: &str) -> Result<String, String> {
+        self.call_emu_str("LaunchRom", &(rom_id,)).await
+    }
+
+    pub async fn list_ps2_memcards(&self) -> Vec<Ps2MemcardInfo> {
+        self.call_emu_json("ListPs2MemcardsJson")
+            .await
+            .unwrap_or_default()
+    }
+
+    pub async fn create_ps2_memcard(
+        &self,
+        name: &str,
+        size_mb: u32,
+    ) -> Result<Ps2MemcardInfo, String> {
+        let raw = self
+            .call_emu_str("CreatePs2Memcard", &(name, size_mb))
+            .await?;
+        serde_json::from_str(&raw).map_err(|e| format!("parse error: {e}"))
+    }
+
+    pub async fn backup_ps2_memcard(&self, path: &str) -> Result<String, String> {
+        self.call_emu_str("BackupPs2Memcard", &(path,)).await
+    }
+
+    pub async fn inspect_ps4_pkg(&self, path: &str) -> Result<Ps4PkgInfo, String> {
+        let raw = self.call_emu_str("InspectPs4PkgJson", &(path,)).await?;
+        serde_json::from_str(&raw).map_err(|e| format!("parse error: {e}"))
+    }
+
+    pub async fn install_ps4_pkg(
+        &self,
+        base_path: &str,
+        update_path: &str,
+    ) -> Result<String, String> {
+        self.call_emu_str("InstallPs4Pkg", &(base_path, update_path))
+            .await
+    }
+
+    pub async fn list_recomps(&self) -> Vec<RecompStatus> {
+        self.call_emu_json("ListRecompsJson")
+            .await
+            .unwrap_or_default()
+    }
+
+    pub async fn install_recomp(&self, slug: &str) -> Result<String, String> {
+        self.call_emu_str("InstallRecomp", &(slug,)).await
+    }
+
+    pub async fn verify_recomp_asset(
+        &self,
+        slug: &str,
+        asset_path: &str,
+    ) -> Result<String, String> {
+        self.call_emu_str("VerifyRecompAsset", &(slug, asset_path))
+            .await
+    }
+
+    pub async fn launch_recomp(&self, slug: &str) -> Result<String, String> {
+        self.call_emu_str("LaunchRecomp", &(slug,)).await
+    }
+
+    pub async fn list_emulator_jobs(&self) -> Vec<EmulatorJobStatus> {
+        self.call_emu_json("ListEmulatorJobsJson")
+            .await
+            .unwrap_or_default()
+    }
+
+    pub async fn cancel_emulator_job(&self, id: &str) -> bool {
+        self.conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_EMULATORS,
+                Some(IFACE_EMULATORS),
+                "CancelEmulatorJob",
+                &(id,),
+            )
+            .await
+            .ok()
+            .and_then(|r| r.body().deserialize::<bool>().ok())
+            .unwrap_or(false)
+    }
+
+    async fn call_emu_str<B: serde::Serialize + zbus::zvariant::DynamicType>(
+        &self,
+        method: &str,
+        body: &B,
+    ) -> Result<String, String> {
+        let reply = self
+            .conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_EMULATORS,
+                Some(IFACE_EMULATORS),
+                method,
+                body,
+            )
+            .await
+            .map_err(|e| format!("{method} failed: {e}"))?;
+        reply
+            .body()
+            .deserialize::<String>()
+            .map_err(|e| format!("decode error: {e}"))
+    }
+
+    async fn call_emu_json<T: serde::de::DeserializeOwned>(&self, method: &str) -> Option<T> {
+        let raw = self.call_emu_str(method, &()).await.ok()?;
         serde_json::from_str(&raw).ok()
     }
 }

@@ -68,6 +68,30 @@ impl StoreTab {
     }
 }
 
+/// Sub-tabs inside `Store -> Classics & Recomps`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ClassicsSubTab {
+    #[default]
+    Catalogue,
+    Emulators,
+    Recomps,
+    Roms,
+}
+
+impl ClassicsSubTab {
+    pub const ALL: [Self; 4] = [Self::Catalogue, Self::Emulators, Self::Recomps, Self::Roms];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Catalogue => "Catalogue",
+            Self::Emulators => "Emulators (7)",
+            Self::Recomps => "Recomps",
+            Self::Roms => "ROM Library",
+        }
+    }
+}
+
 /// Filter pills inside Library Grid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LibraryFilter {
@@ -76,16 +100,20 @@ pub enum LibraryFilter {
     Installed,
     Steam,
     Epic,
+    Classics,
+    Recomps,
     Apps,
     Favorites,
 }
 
 impl LibraryFilter {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::All,
         Self::Installed,
         Self::Steam,
         Self::Epic,
+        Self::Classics,
+        Self::Recomps,
         Self::Apps,
         Self::Favorites,
     ];
@@ -97,6 +125,8 @@ impl LibraryFilter {
             Self::Installed => "Installed",
             Self::Steam => "Steam",
             Self::Epic => "Epic",
+            Self::Classics => "Classics",
+            Self::Recomps => "Recomps",
             Self::Apps => "Apps",
             Self::Favorites => "Favorites",
         }

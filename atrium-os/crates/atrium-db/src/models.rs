@@ -33,6 +33,35 @@ pub struct GameRecord {
     pub umu_game_id: Option<String>,
 }
 
+/// Grouped scanned ROM / Classic console title (`rom_entries`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RomEntryRecord {
+    pub id: String,
+    pub system: String,
+    pub emulator_id: String,
+    pub title: String,
+    pub matched_title: Option<String>,
+    pub region: Option<String>,
+    pub discs_json: String,
+    pub active_disc_idx: u32,
+    pub box_art_url: Option<String>,
+    pub ps2_memcard: Option<String>,
+    pub launchbox_id: Option<String>,
+}
+
+/// Installed native PC recompilation port (`recomp_installs`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecompInstallRecord {
+    pub slug: String,
+    pub name: String,
+    pub platform: String,
+    pub version: Option<String>,
+    pub binary_path: Option<String>,
+    pub rom_asset_path: Option<String>,
+    pub verified: bool,
+    pub installed_at: i64,
+}
+
 /// Per-game compatibility, runner, Gamescope, and upscaling settings (`game_settings`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GameSettingsRecord {

@@ -24,6 +24,8 @@ fn matches_library_filter(item: &InstalledItem, filter: LibraryFilter) -> bool {
         LibraryFilter::All | LibraryFilter::Installed => !item.is_desktop_utility,
         LibraryFilter::Steam => item.source == SourceKind::Steam,
         LibraryFilter::Epic => item.source == SourceKind::Epic,
+        LibraryFilter::Classics => item.id.starts_with("rom:"),
+        LibraryFilter::Recomps => item.id.starts_with("recomp:"),
         LibraryFilter::Apps => item.source == SourceKind::Flathub,
         LibraryFilter::Favorites => item.favorite,
     }

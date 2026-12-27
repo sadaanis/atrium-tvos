@@ -1,5 +1,6 @@
 pub mod bridge_modal;
 pub mod catalog;
+pub mod classics;
 pub mod components;
 pub mod downloads;
 pub mod eac;

@@ -122,6 +122,7 @@ pub fn scan_installed_library() -> Vec<InstalledItem> {
         ));
     }
     items.extend(scan_db_imported_games());
+    items.extend(scan_db_roms_and_recomps());
     items.extend(scan_atrium_manifest(Path::new(
         "/var/lib/atrium/games/manifest.json",
     )));
@@ -542,6 +543,80 @@ fn scan_db_imported_games() -> Vec<InstalledItem> {
             is_desktop_utility: false,
             steam_achievements: None,
         });
+    }
+    out
+}
+
+fn scan_db_roms_and_recomps() -> Vec<InstalledItem> {
+    let Ok((db, _)) = atrium_db::AtriumDb::open_default() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if let Ok(roms) = db.list_rom_entries() {
+        for r in roms {
+            let display_title = r.matched_title.unwrap_or(r.title);
+            let region = r.region.unwrap_or_default();
+            out.push(InstalledItem {
+                id: format!("rom:{}", r.id),
+                title: display_title,
+                source: SourceKind::OpenSource,
+                runtime: r.system.to_ascii_uppercase(),
+                size_bytes: 0,
+                size_label: if region.is_empty() {
+                    "ROM".to_string()
+                } else {
+                    region
+                },
+                playtime_label: r.emulator_id,
+                genre_meta: "Classic".to_string(),
+                synopsis: String::new(),
+                install_dir: None,
+                steam_appid: None,
+                epic_app_name: None,
+                executable_path: None,
+                flatpak_id: None,
+                exec_cmd: None,
+                cover_key: None,
+                hero_key: None,
+                screenshots: Vec::new(),
+                favorite: false,
+                eac_protected: false,
+                is_desktop_utility: false,
+                steam_achievements: None,
+            });
+        }
+    }
+    if let Ok(recomps) = db.list_recomp_installs() {
+        for rc in recomps {
+            out.push(InstalledItem {
+                id: format!("recomp:{}", rc.slug),
+                title: rc.name,
+                source: SourceKind::OpenSource,
+                runtime: "Native Recomp".to_string(),
+                size_bytes: 0,
+                size_label: rc.version.unwrap_or_else(|| "Native".to_string()),
+                playtime_label: if rc.verified {
+                    "Verified ROM".to_string()
+                } else {
+                    "Needs ROM".to_string()
+                },
+                genre_meta: "Recomp".to_string(),
+                synopsis: String::new(),
+                install_dir: None,
+                steam_appid: None,
+                epic_app_name: None,
+                executable_path: rc.binary_path.map(PathBuf::from),
+                flatpak_id: None,
+                exec_cmd: None,
+                cover_key: None,
+                hero_key: None,
+                screenshots: Vec::new(),
+                favorite: false,
+                eac_protected: false,
+                is_desktop_utility: false,
+                steam_achievements: None,
+            });
+        }
     }
     out
 }

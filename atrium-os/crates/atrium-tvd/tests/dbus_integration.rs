@@ -4,9 +4,9 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use atrium_ipc::dbus::{
-    BUS_TVD, IFACE_COMPAT, IFACE_DOWNLOADS, IFACE_GAME_LAUNCHER, IFACE_HARDWARE, IFACE_SYSTEM,
-    IFACE_USER_MANAGER, PATH_COMPAT, PATH_DOWNLOADS, PATH_GAME_LAUNCHER, PATH_HARDWARE,
-    PATH_SYSTEM, PATH_USER_MANAGER,
+    BUS_TVD, IFACE_COMPAT, IFACE_DOWNLOADS, IFACE_EMULATORS, IFACE_GAME_LAUNCHER, IFACE_HARDWARE,
+    IFACE_SYSTEM, IFACE_USER_MANAGER, PATH_COMPAT, PATH_DOWNLOADS, PATH_EMULATORS,
+    PATH_GAME_LAUNCHER, PATH_HARDWARE, PATH_SYSTEM, PATH_USER_MANAGER,
 };
 
 struct Guard(Child);
@@ -176,5 +176,25 @@ async fn atrium_tvd_serves_all_interfaces_on_session_bus() {
             .call_method(Some(BUS_TVD), PATH_COMPAT, Some(IFACE_COMPAT), method, &())
             .await;
         assert!(reply.is_ok(), "Compat method {method} failed");
+    }
+
+    for method in [
+        "ListEmulatorsJson",
+        "GetRomRoot",
+        "ListRomsJson",
+        "ListPs2MemcardsJson",
+        "ListRecompsJson",
+        "ListEmulatorJobsJson",
+    ] {
+        let reply = conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_EMULATORS,
+                Some(IFACE_EMULATORS),
+                method,
+                &(),
+            )
+            .await;
+        assert!(reply.is_ok(), "Emulators method {method} failed");
     }
 }
