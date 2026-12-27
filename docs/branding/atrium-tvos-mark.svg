@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
   <title>Atrium TVOS Mark</title>
-  <!-- Architectural equilateral triangle with inner aperture, inspired by Atrium OS -->
-  <path d="M32 7 L58 53 L6 53 Z" fill="#F4F6F9"/>
-  <path d="M32 23 L45.5 47 L18.5 47 Z" fill="#0B0E13"/>
-  <path d="M32 32.5 L39 45 L25 45 Z" fill="#F4F6F9" fill-opacity="0.48"/>
+  <!-- Precision open-portal delta mark: two razor-cut silver facets forming an atrium doorway -->
+  <path d="M32 7 L56 51 H43.2 L32 29.8 L20.8 51 H8 Z" fill="#F4F6F9"/>
+  <path d="M32 38.2 L38.6 51 H25.4 Z" fill="#F4F6F9" fill-opacity="0.42"/>
+  <rect x="20.8" y="54.2" width="22.4" height="2.4" rx="1.2" fill="#F4F6F9" fill-opacity="0.62"/>
 </svg>

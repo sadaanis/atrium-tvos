@@ -1,52 +1,80 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none">
   <title>Atrium TVOS App Icon</title>
   <defs>
-    <radialGradient id="tvosBg" cx="50%" cy="18%" r="92%">
-      <stop offset="0%" stop-color="#202836"/>
-      <stop offset="52%" stop-color="#10151D"/>
-      <stop offset="100%" stop-color="#07090D"/>
+    <!-- Smoked architectural obsidian glass base -->
+    <radialGradient id="base" cx="50%" cy="14%" r="96%">
+      <stop offset="0%" stop-color="#222B3B"/>
+      <stop offset="46%" stop-color="#10151E"/>
+      <stop offset="100%" stop-color="#06080C"/>
     </radialGradient>
-    <linearGradient id="tvosRim" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.28"/>
-      <stop offset="40%" stop-color="#FFFFFF" stop-opacity="0.08"/>
-      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.03"/>
+    <radialGradient id="aura" cx="50%" cy="62%" r="48%">
+      <stop offset="0%" stop-color="#A8BBD8" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#A8BBD8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="12%" y1="0%" x2="88%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34"/>
+      <stop offset="35%" stop-color="#FFFFFF" stop-opacity="0.10"/>
+      <stop offset="70%" stop-color="#FFFFFF" stop-opacity="0.04"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.16"/>
     </linearGradient>
-    <linearGradient id="tvosPrism" x1="50%" y1="12%" x2="50%" y2="88%">
+    <linearGradient id="leftFacet" x1="18%" y1="16%" x2="55%" y2="85%">
       <stop offset="0%" stop-color="#FFFFFF"/>
-      <stop offset="68%" stop-color="#DCE2EC"/>
-      <stop offset="100%" stop-color="#B9C4D6"/>
+      <stop offset="55%" stop-color="#E5EBF4"/>
+      <stop offset="100%" stop-color="#AEBBD0"/>
     </linearGradient>
-    <linearGradient id="tvosCore" x1="50%" y1="0%" x2="50%" y2="100%">
-      <stop offset="0%" stop-color="#F4F6F9" stop-opacity="0.46"/>
-      <stop offset="100%" stop-color="#F4F6F9" stop-opacity="0.08"/>
+    <linearGradient id="rightFacet" x1="48%" y1="14%" x2="84%" y2="86%">
+      <stop offset="0%" stop-color="#D7E0EE"/>
+      <stop offset="55%" stop-color="#A5B2C6"/>
+      <stop offset="100%" stop-color="#6F7D94"/>
     </linearGradient>
-    <filter id="tvosGlow" x="-20%" y="-20%" width="140%" height="140%">
-      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#000000" flood-opacity="0.65"/>
+    <linearGradient id="innerPrism" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#F4F6F9" stop-opacity="0.58"/>
+      <stop offset="100%" stop-color="#90A0B8" stop-opacity="0.14"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.13"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="horizon" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#F4F6F9" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="prismShadow" x="-25%" y="-25%" width="150%" height="150%">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#000000" flood-opacity="0.68"/>
     </filter>
-    <clipPath id="squircleClip">
-      <rect x="4" y="4" width="248" height="248" rx="60"/>
+    <clipPath id="sq">
+      <rect x="6" y="6" width="244" height="244" rx="58"/>
     </clipPath>
   </defs>
 
-  <!-- Smoked liquid-glass squircle base -->
-  <g clip-path="url(#squircleClip)">
-    <rect x="4" y="4" width="248" height="248" fill="url(#tvosBg)"/>
-    <!-- Subtle top-edge liquid-glass sheen -->
-    <ellipse cx="128" cy="-8" rx="136" ry="72" fill="#FFFFFF" fill-opacity="0.08"/>
-    <!-- Subtle horizon band echoing 16:9 living-room display -->
-    <rect x="0" y="182" width="256" height="74" fill="#05070A" fill-opacity="0.32"/>
-    <line x1="28" y1="182" x2="228" y2="182" stroke="#FFFFFF" stroke-opacity="0.07" stroke-width="1.5"/>
+  <g clip-path="url(#sq)">
+    <rect x="6" y="6" width="244" height="244" fill="url(#base)"/>
+    <rect x="6" y="6" width="244" height="244" fill="url(#aura)"/>
+    <!-- Subtle architectural grid echo (16:9 living room screen proportions) -->
+    <rect x="28" y="42" width="200" height="172" rx="22" fill="none" stroke="#FFFFFF" stroke-opacity="0.045" stroke-width="1"/>
+    <!-- Curved optical top glass sheen -->
+    <ellipse cx="128" cy="14" rx="140" ry="68" fill="url(#sheen)"/>
+    <!-- Ground reflection slab -->
+    <rect x="6" y="190" width="244" height="60" fill="#040609" fill-opacity="0.45"/>
+    <line x1="22" y1="190" x2="234" y2="190" stroke="url(#horizon)" stroke-width="1"/>
   </g>
 
-  <!-- Hairline perimeter border -->
-  <rect x="4.75" y="4.75" width="246.5" height="246.5" rx="59.25" stroke="url(#tvosRim)" stroke-width="1.5"/>
+  <!-- Crisp outer optical rim -->
+  <rect x="6.75" y="6.75" width="242.5" height="242.5" rx="57.25" stroke="url(#rim)" stroke-width="1.5"/>
 
-  <!-- Architectural nested triangle inspired by Atrium OS -->
-  <g filter="url(#tvosGlow)">
-    <polygon points="128,44 204,180 52,180" fill="none" stroke="url(#tvosPrism)" stroke-width="16" stroke-linejoin="round"/>
-    <polygon points="128,96 164,162 92,162" fill="url(#tvosCore)" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Precision two-facet delta monolith (open-base Atrium portal) -->
+  <g filter="url(#prismShadow)">
+    <!-- Left lit silver facet -->
+    <path d="M128 42 L128 111 L85 184 L52 184 Z" fill="url(#leftFacet)"/>
+    <!-- Right shaded titanium facet -->
+    <path d="M128 42 L204 184 L171 184 L128 111 Z" fill="url(#rightFacet)"/>
+    <!-- Knife-edge apex ridge highlight -->
+    <line x1="128" y1="43" x2="128" y2="111" stroke="#FFFFFF" stroke-opacity="0.88" stroke-width="1.4"/>
+    <!-- Inner frosted glass core prism -->
+    <path d="M128 130 L156 184 L100 184 Z" fill="url(#innerPrism)"/>
+    <path d="M128 130 L156 184 L100 184 Z" fill="none" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="1"/>
+    <!-- Living-room console power slit reflection -->
+    <rect x="92" y="198" width="72" height="3.5" rx="1.75" fill="#F4F6F9" fill-opacity="0.52"/>
   </g>
-
-  <!-- Precision base horizon dot bar (console status slit, monochrome) -->
-  <rect x="108" y="202" width="40" height="4" rx="2" fill="#F4F6F9" fill-opacity="0.36"/>
 </svg>

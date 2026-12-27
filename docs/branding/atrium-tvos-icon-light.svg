@@ -1,18 +1,23 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none">
   <title>Atrium TVOS Icon (Light)</title>
   <defs>
-    <radialGradient id="tvosBgL" cx="50%" cy="16%" r="92%">
+    <radialGradient id="baseL" cx="50%" cy="14%" r="96%">
       <stop offset="0%" stop-color="#FFFFFF"/>
-      <stop offset="62%" stop-color="#EEF1F6"/>
-      <stop offset="100%" stop-color="#DFE5EF"/>
+      <stop offset="56%" stop-color="#EFF2F7"/>
+      <stop offset="100%" stop-color="#DCE3EE"/>
     </radialGradient>
-    <linearGradient id="tvosPrismL" x1="50%" y1="12%" x2="50%" y2="88%">
-      <stop offset="0%" stop-color="#0B0E13"/>
-      <stop offset="100%" stop-color="#273142"/>
+    <linearGradient id="leftL" x1="18%" y1="16%" x2="55%" y2="85%">
+      <stop offset="0%" stop-color="#1E2633"/>
+      <stop offset="100%" stop-color="#0B0E13"/>
+    </linearGradient>
+    <linearGradient id="rightL" x1="48%" y1="14%" x2="84%" y2="86%">
+      <stop offset="0%" stop-color="#4A566B"/>
+      <stop offset="100%" stop-color="#1E2633"/>
     </linearGradient>
   </defs>
-  <rect x="4" y="4" width="248" height="248" rx="60" fill="url(#tvosBgL)" stroke="#0B0E13" stroke-opacity="0.12" stroke-width="1.5"/>
-  <polygon points="128,44 204,180 52,180" fill="none" stroke="url(#tvosPrismL)" stroke-width="16" stroke-linejoin="round"/>
-  <polygon points="128,96 164,162 92,162" fill="#0B0E13" fill-opacity="0.16" stroke="#0B0E13" stroke-opacity="0.18" stroke-width="2" stroke-linejoin="round"/>
-  <rect x="108" y="202" width="40" height="4" rx="2" fill="#0B0E13" fill-opacity="0.32"/>
+  <rect x="6" y="6" width="244" height="244" rx="58" fill="url(#baseL)" stroke="#0B0E13" stroke-opacity="0.12" stroke-width="1.5"/>
+  <path d="M128 42 L128 111 L85 184 L52 184 Z" fill="url(#leftL)"/>
+  <path d="M128 42 L204 184 L171 184 L128 111 Z" fill="url(#rightL)"/>
+  <path d="M128 130 L156 184 L100 184 Z" fill="#0B0E13" fill-opacity="0.22"/>
+  <rect x="92" y="198" width="72" height="3.5" rx="1.75" fill="#0B0E13" fill-opacity="0.45"/>
 </svg>
