@@ -46,7 +46,7 @@ pub enum MediaLaunchOutcome {
 pub enum InstallDispatch {
     /// Background transaction with a real progress stream (`libflatpak` / `flatpak install`).
     Streaming,
-    /// Handed off to an external storefront client (Steam Big Picture / Heroic) — NO fake row!
+    /// Handed off to an external storefront client (Steam Big Picture) — NO fake row!
     ExternalHandoff(String),
     /// Cannot start install because the required launcher/runtime is missing.
     Unavailable(String),
@@ -177,6 +177,30 @@ pub fn launch_installed_item(item: &InstalledItem) -> Result<String, String> {
         return Ok(format!("Launched {}", item.title));
     }
 
+    if item.source == SourceKind::Epic
+        && let Some(app_name) = item.epic_app_name.as_deref()
+    {
+        return call_tvd_compat_launch_epic(app_name, &item.title);
+    }
+
+    if let Some(exe) = item.executable_path.as_deref()
+        && exe
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+    {
+        let payload = serde_json::json!({
+            "game_key": item.id,
+            "title": item.title,
+            "executable": exe.display().to_string(),
+            "working_dir": item.install_dir.as_ref().map(|p| p.display().to_string()),
+            "store": if item.source == SourceKind::Epic { "egs" } else { "none" },
+            "external_id": item.epic_app_name.clone().unwrap_or_else(|| item.id.clone()),
+        })
+        .to_string();
+        return call_tvd_compat_launch_umu(&payload);
+    }
+
     if let Some(cmd_vec) = &item.exec_cmd
         && let Some((prog, args)) = cmd_vec.split_first()
         && is_binary_in_path(prog)
@@ -192,6 +216,32 @@ pub fn launch_installed_item(item: &InstalledItem) -> Result<String, String> {
     }
 
     Err(format!("No launcher installed for {}", item.title))
+}
+
+fn call_tvd_compat_launch_epic(app_name: &str, title: &str) -> Result<String, String> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("runtime error: {e}"))?;
+    rt.block_on(async {
+        let client = crate::tvd_client::TvdClient::connect()
+            .await
+            .ok_or_else(|| "atrium-tvd daemon is not connected".to_string())?;
+        client.launch_epic_game(app_name, title).await
+    })
+}
+
+fn call_tvd_compat_launch_umu(payload_json: &str) -> Result<String, String> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("runtime error: {e}"))?;
+    rt.block_on(async {
+        let client = crate::tvd_client::TvdClient::connect()
+            .await
+            .ok_or_else(|| "atrium-tvd daemon is not connected".to_string())?;
+        client.launch_with_umu(payload_json).await
+    })
 }
 
 /// Probes `http://127.0.0.1:8096/System/Info/Public` with a 400ms timeout to verify
@@ -306,18 +356,7 @@ pub fn launch_quick_app(id: &str) -> Result<String, String> {
             ),
         ])
         .map_err(|_| "Steam is not installed — install from Store → Apps".to_string()),
-        "epic" => try_spawn_verified(&[
-            ("heroic", &[], "Heroic Games Launcher"),
-            (
-                "flatpak",
-                &["run", "com.heroicgameslauncher.hgl"],
-                "Heroic Games Launcher",
-            ),
-            ("atrium-epic-checkout", &[], "Atrium Epic Checkout"),
-        ])
-        .map_err(|_| {
-            "Epic / Heroic is not installed — install Heroic from Store → Apps".to_string()
-        }),
+        "epic" => Ok("OPEN_EPIC_NATIVE".to_string()),
         other => Err(format!("Unknown quick app: {other}")),
     }
 }
@@ -480,44 +519,6 @@ pub fn dispatch_store_install(
             InstallDispatch::Unavailable("No Steam App ID available for this title".into())
         }
         SourceKind::Epic => {
-            // Strictly routes to Heroic / Atrium Epic Checkout — NEVER Flatpak launcher!
-            if is_binary_in_path("heroic") {
-                let mut cmd = Command::new("heroic");
-                if let Some(slug) = &entry.epic_slug {
-                    cmd.arg(format!("heroic://store/{slug}"));
-                }
-                if cmd
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()
-                    .is_ok()
-                {
-                    return InstallDispatch::ExternalHandoff(format!(
-                        "Opened {} in Heroic / Epic",
-                        entry.title
-                    ));
-                }
-            }
-            if is_flatpak_installed("com.heroicgameslauncher.hgl") {
-                let mut cmd = Command::new("flatpak");
-                cmd.args(["run", "com.heroicgameslauncher.hgl"]);
-                if let Some(slug) = &entry.epic_slug {
-                    cmd.arg(format!("heroic://store/{slug}"));
-                }
-                if cmd
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()
-                    .is_ok()
-                {
-                    return InstallDispatch::ExternalHandoff(format!(
-                        "Opened {} in Heroic / Epic",
-                        entry.title
-                    ));
-                }
-            }
             if is_binary_in_path("atrium-epic-checkout")
                 && Command::new("atrium-epic-checkout")
                     .stdin(Stdio::null())
@@ -531,8 +532,8 @@ pub fn dispatch_store_install(
                     entry.title
                 ));
             }
-            InstallDispatch::Unavailable(
-                "Heroic / Epic Checkout not installed — install Heroic from Store → Apps".into(),
+            InstallDispatch::ExternalHandoff(
+                "Sign in to Epic in Settings → Accounts to install owned games natively via Legendary".into(),
             )
         }
         SourceKind::OpenSource => {

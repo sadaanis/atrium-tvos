@@ -13,11 +13,14 @@ use std::time::Instant;
 use atrium_ipc::GpuVendor;
 use atrium_shell::launcher;
 use atrium_shell::router::{
-    AppearanceSubTab, DisplaySubTab, DownloadsSettingsSubTab, OverlayMode, SettingsCategory,
-    ShellRoute, StoreTab,
+    AppearanceSubTab, CompatibilitySubTab, DisplaySubTab, DownloadsSettingsSubTab, OverlayMode,
+    SettingsCategory, ShellRoute, StoreTab,
 };
 use atrium_shell::wallpaper::{ProceduralPreset, WallpaperBackendKind, detect_video_hwaccel_label};
-use gpui::{Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div, rgb};
+use gpui::{
+    Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, div, rgb,
+};
 
 use super::components::{self, GlassVariant};
 use super::input::{ActionPrompt, UiAction};
@@ -257,6 +260,9 @@ impl AtriumShellView {
                                 SettingsCategory::Downloads => self
                                     .render_settings_downloads(s, opaque, cx)
                                     .into_any_element(),
+                                SettingsCategory::Compatibility => self
+                                    .render_settings_compatibility(s, opaque, cx)
+                                    .into_any_element(),
                                 SettingsCategory::System => self
                                     .render_settings_system(s, opaque, cx)
                                     .into_any_element(),
@@ -277,6 +283,12 @@ impl AtriumShellView {
             ))
             .when(self.theme_import_modal_open, |d| {
                 d.child(self.render_theme_import_modal(s, opaque, cx))
+            })
+            .when(self.epic_auth_modal_open, |d| {
+                d.child(self.render_epic_auth_modal(s, opaque, cx))
+            })
+            .when(self.steam_sync_modal_open, |d| {
+                d.child(self.render_steam_sync_modal(s, opaque, cx))
             })
     }
 
@@ -1601,6 +1613,24 @@ impl AtriumShellView {
         opaque: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let steam_count = self
+            .library_items
+            .iter()
+            .filter(|i| i.source == atrium_shell::library_scanner::SourceKind::Steam)
+            .count();
+        let epic_sub = if self.epic_status.authenticated {
+            format!(
+                "Signed in as {}  •  Isolated Legendary profile",
+                self.epic_status
+                    .display_name
+                    .as_deref()
+                    .unwrap_or("Epic User")
+            )
+        } else if self.epic_status.legendary_installed {
+            "Not signed in  •  Native Legendary ready".to_string()
+        } else {
+            "Not signed in  •  Click Sign In to connect Epic via Legendary".to_string()
+        };
         div()
             .flex()
             .flex_col()
@@ -1626,27 +1656,713 @@ impl AtriumShellView {
             .child(self.setting_action_row(
                 "steam",
                 "Steam Account",
-                "Linked inside your session after sign-in".to_string(),
-                "Launch Steam",
+                format!("{steam_count} title(s) discovered locally"),
+                "Sync Owned Games",
                 s,
                 opaque,
                 cx,
                 |v, cx| {
-                    v.activate_quick_app("steam", cx);
+                    v.open_steam_sync_modal(cx);
                 },
             ))
             .child(self.setting_action_row(
                 "epic",
-                "Epic Games Account",
-                "Linked inside your session after sign-in".to_string(),
-                "Launch Epic",
+                "Epic Games Account (Native Legendary)",
+                epic_sub,
+                if self.epic_status.authenticated {
+                    "Sync Library"
+                } else {
+                    "Sign In"
+                },
                 s,
                 opaque,
                 cx,
                 |v, cx| {
-                    v.activate_quick_app("epic", cx);
+                    if v.epic_status.authenticated {
+                        v.sync_epic_library(cx);
+                    } else {
+                        v.open_epic_auth_modal(cx);
+                    }
                 },
             ))
+            .when(self.epic_status.authenticated, |d| {
+                d.child(self.setting_action_row(
+                    "epic",
+                    "Epic Session",
+                    self.epic_status.config_dir.clone(),
+                    "Sign Out",
+                    s,
+                    opaque,
+                    cx,
+                    |v, cx| v.sign_out_epic(cx),
+                ))
+            })
+    }
+
+    fn render_settings_compatibility(
+        &self,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap(s.px(18.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(s.px(10.0))
+                    .child(components::action_badge(UiAction::PrevTab, &self.input, s))
+                    .children(
+                        CompatibilitySubTab::ALL
+                            .into_iter()
+                            .enumerate()
+                            .map(|(ti, tab)| {
+                                let active = tab == self.compat_sub_tab;
+                                let fid = format!("settings:compat_tab:{ti}");
+                                let focused = self.focus.is_focused(&fid);
+                                components::apply_focus_border(
+                                    components::apply_selected_surface(
+                                        components::glass_surface(GlassVariant::Pill, s, opaque)
+                                            .px(s.px(20.0))
+                                            .py(s.px(8.0))
+                                            .cursor_pointer()
+                                            .on_mouse_down(
+                                                gpui::MouseButton::Left,
+                                                cx.listener(move |v, _, _, cx| {
+                                                    v.compat_sub_tab = tab;
+                                                    v.focus
+                                                        .set(format!("settings:compat_tab:{ti}"));
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .text_size(s.px(14.0))
+                                            .font_weight(if active {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::MEDIUM
+                                            })
+                                            .text_color(if active {
+                                                theme::text_primary()
+                                            } else {
+                                                theme::text_secondary()
+                                            })
+                                            .child(tab.label()),
+                                        active && !focused,
+                                        opaque,
+                                    ),
+                                    focused,
+                                )
+                            }),
+                    )
+                    .child(components::action_badge(UiAction::NextTab, &self.input, s)),
+            )
+            .child(match self.compat_sub_tab {
+                CompatibilitySubTab::ProtonVersions => self
+                    .render_compat_proton_tab(s, opaque, cx)
+                    .into_any_element(),
+                CompatibilitySubTab::EpicAndUmu => self
+                    .render_compat_tools_tab(s, opaque, cx)
+                    .into_any_element(),
+            })
+    }
+
+    fn render_compat_proton_tab(
+        &self,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .id("compat-proton-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .pr(s.px(6.0))
+            .flex()
+            .flex_col()
+            .gap(s.px(14.0))
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(s.micro_label(div()).child(format!(
+                        "INSTALLED PROTON VERSIONS  •  {}",
+                        self.installed_protons.len()
+                    )))
+                    .child(
+                        components::glass_pill_button(
+                            if self.proton_releases_loading {
+                                "Fetching…"
+                            } else {
+                                "Check Releases"
+                            },
+                            Some("refresh"),
+                            false,
+                            s,
+                            opaque,
+                        )
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|v, _, _, cx| {
+                                v.fetch_proton_releases_async(cx);
+                            }),
+                        ),
+                    ),
+            )
+            .children(self.installed_protons.iter().map(|p| {
+                let set_name = p.name.clone();
+                let rm_name = p.name.clone();
+                components::glass_surface(GlassVariant::Card, s, opaque)
+                    .w_full()
+                    .flex_none()
+                    .px(s.px(20.0))
+                    .py(s.px(14.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(s.px(12.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(s.px(3.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(s.px(10.0))
+                                    .child(s.title_card(div()).truncate().child(p.name.clone()))
+                                    .when(p.is_default, |d| {
+                                        d.child(components::badge_pill("Default", true, s))
+                                    }),
+                            )
+                            .child(s.caption_meta(div()).truncate().child(p.path.clone())),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .flex_row()
+                            .gap(s.px(8.0))
+                            .when(!p.is_default, |d| {
+                                d.child(
+                                    components::glass_pill_button(
+                                        "Set Default",
+                                        None,
+                                        false,
+                                        s,
+                                        opaque,
+                                    )
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(move |v, _, _, cx| {
+                                            v.set_default_proton_version(set_name.clone(), cx);
+                                        }),
+                                    ),
+                                )
+                            })
+                            .when(p.removable, |d| {
+                                d.child(
+                                    components::glass_pill_button("Remove", None, false, s, opaque)
+                                        .cursor_pointer()
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Left,
+                                            cx.listener(move |v, _, _, cx| {
+                                                v.remove_proton_version_by_name(
+                                                    rm_name.clone(),
+                                                    cx,
+                                                );
+                                            }),
+                                        ),
+                                )
+                            }),
+                    )
+            }))
+            .child(
+                s.micro_label(div())
+                    .flex_none()
+                    .pt(s.px(6.0))
+                    .child("AVAILABLE ON GITHUB (GE-PROTON & PROTON-CACHYOS)"),
+            )
+            .child(if self.proton_releases.is_empty() {
+                components::empty_state_card(
+                    "cpu",
+                    if self.proton_releases_loading {
+                        "Checking GitHub Releases…"
+                    } else {
+                        "Click Check Releases to Browse"
+                    },
+                    "Downloads verify .sha512sum checksums before extracting to compatibilitytools.d.",
+                    s,
+                    opaque,
+                )
+                .into_any_element()
+            } else {
+                div()
+                    .w_full()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .gap(s.px(10.0))
+                    .pb(s.px(16.0))
+                    .children(self.proton_releases.iter().map(|rel| {
+                        let tag = rel.tag.clone();
+                        let dl_url = rel.download_url.clone();
+                        let sha_url = rel.sha512_url.clone().unwrap_or_default();
+                        let mb = rel.size_bytes / (1024 * 1024);
+                        components::glass_surface(GlassVariant::Card, s, opaque)
+                            .w_full()
+                            .flex_none()
+                            .px(s.px(20.0))
+                            .py(s.px(14.0))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(s.px(12.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(s.px(4.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(s.px(8.0))
+                                            .child(
+                                                s.title_card(div())
+                                                    .truncate()
+                                                    .child(rel.tag.clone()),
+                                            )
+                                            .child(components::badge_pill(&rel.family, false, s))
+                                            .when(rel.sha512_url.is_some(), |d| {
+                                                d.child(components::badge_pill(
+                                                    "SHA-512 Verified",
+                                                    true,
+                                                    s,
+                                                ))
+                                            }),
+                                    )
+                                    .child(
+                                        s.caption_meta(div())
+                                            .font_features(theme::tabular_nums())
+                                            .child(format!(
+                                                "{}  •  {} MB",
+                                                rel.published_date, mb
+                                            )),
+                                    ),
+                            )
+                            .child(if rel.installed {
+                                components::badge_pill("Installed", true, s).into_any_element()
+                            } else {
+                                components::primary_pill_button(
+                                    "Install",
+                                    Some("download"),
+                                    false,
+                                    false,
+                                    s,
+                                )
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(move |v, _, _, cx| {
+                                        v.install_proton_release_async(
+                                            tag.clone(),
+                                            dl_url.clone(),
+                                            sha_url.clone(),
+                                            cx,
+                                        );
+                                    }),
+                                )
+                                .into_any_element()
+                            })
+                    }))
+                    .into_any_element()
+            })
+    }
+
+    fn render_compat_tools_tab(
+        &self,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let t = &self.compat_tools;
+        let rows = [
+            (
+                "legendary",
+                "Legendary CLI (Native Epic)",
+                t.legendary,
+                "Isolated per-user Epic Games download & launch backend",
+            ),
+            (
+                "umu-run",
+                "UMU Compatibility Runner",
+                t.umu_run,
+                "Unified Windows game runtime with automatic protonfixes",
+            ),
+            (
+                "winetricks",
+                "Winetricks",
+                t.winetricks,
+                "Per-prefix runtime DLL installer (vcrun2022, d3dcompiler)",
+            ),
+            (
+                "gamemoderun",
+                "GameMode",
+                t.gamemoderun,
+                "Automatic CPU governor & I/O priority boost during gameplay",
+            ),
+            (
+                "mangohud",
+                "MangoHud",
+                t.mangohud,
+                "Optional per-game frame-time & telemetry overlay",
+            ),
+            (
+                "gamescope",
+                "Gamescope",
+                t.gamescope,
+                "Nested micro-compositor for resolution, refresh & HDR control",
+            ),
+        ];
+        div()
+            .flex()
+            .flex_col()
+            .gap(s.px(12.0))
+            .children(rows.chunks(2).map(|pair| {
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .gap(s.gutter_sm())
+                    .children(pair.iter().map(|(_, label, present, desc)| {
+                        components::glass_surface(GlassVariant::Card, s, opaque)
+                            .flex_1()
+                            .min_w_0()
+                            .p(s.px(18.0))
+                            .flex()
+                            .flex_col()
+                            .gap(s.px(6.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(s.title_card(div()).truncate().child(*label))
+                                    .child(components::badge_pill(
+                                        if *present { "Installed" } else { "Missing" },
+                                        *present,
+                                        s,
+                                    )),
+                            )
+                            .child(s.caption_meta(div()).child(*desc))
+                    }))
+            }))
+            .when(!t.legendary, |d| {
+                d.child(self.setting_action_row(
+                    "download",
+                    "Install Legendary CLI (Isolated venv)",
+                    "Installs legendary-gl into ~/.local/share/atrium/legendary/venv".to_string(),
+                    "Install Legendary",
+                    s,
+                    opaque,
+                    cx,
+                    |v, cx| v.install_legendary_async(cx),
+                ))
+            })
+            .child(self.setting_action_row(
+                "epic",
+                "Epic Games Profile Path",
+                if self.epic_status.config_dir.is_empty() {
+                    "~/.config/atrium/legendary".to_string()
+                } else {
+                    self.epic_status.config_dir.clone()
+                },
+                "Manage Account",
+                s,
+                opaque,
+                cx,
+                |v, cx| {
+                    v.open_epic_auth_modal(cx);
+                },
+            ))
+    }
+
+    fn render_epic_auth_modal(
+        &self,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let code_disp = if self.epic_auth_code_input.is_empty() {
+            "Paste authorizationCode or full JSON from Epic redirect…".to_string()
+        } else if self.epic_auth_code_focused {
+            format!("{}|", self.epic_auth_code_input)
+        } else {
+            self.epic_auth_code_input.clone()
+        };
+        div()
+            .absolute()
+            .inset_0()
+            .bg(theme::scrim_deep())
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(s.px(32.0))
+            .child(
+                components::glass_surface(GlassVariant::Panel, s, opaque)
+                    .w(s.px(700.0))
+                    .max_w(gpui::relative(0.92))
+                    .p(s.px(26.0))
+                    .flex()
+                    .flex_col()
+                    .gap(s.px(16.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(s.px(4.0))
+                            .child(s.title_page(div()).child("Sign In to Epic Games"))
+                            .child(s.caption_meta(div()).child(
+                                "Uses isolated Legendary config under ~/.config/atrium/legendary (no Heroic required).",
+                            )),
+                    )
+                    .when(!self.epic_status.legendary_installed, |d| {
+                        d.child(self.setting_action_row(
+                            "download",
+                            "Legendary CLI Required",
+                            "Install legendary-gl into an isolated user venv first".to_string(),
+                            "Install Legendary",
+                            s,
+                            opaque,
+                            cx,
+                            |v, cx| v.install_legendary_async(cx),
+                        ))
+                    })
+                    .child(
+                        components::apply_focus_border(
+                            components::glass_surface(GlassVariant::Pill, s, opaque)
+                                .w_full()
+                                .h(s.px(42.0))
+                                .px(s.px(16.0))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(|v, _, _, cx| {
+                                        v.epic_auth_code_focused = true;
+                                        cx.notify();
+                                    }),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(s.px(13.0))
+                                        .text_color(if self.epic_auth_code_input.is_empty() {
+                                            theme::text_muted()
+                                        } else {
+                                            theme::text_primary()
+                                        })
+                                        .child(code_disp),
+                                ),
+                            self.epic_auth_code_focused,
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_end()
+                            .gap(s.px(10.0))
+                            .child(
+                                components::glass_pill_button("Close", None, false, s, opaque)
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(|v, _, _, cx| {
+                                            v.close_epic_auth_modal(cx);
+                                        }),
+                                    ),
+                            )
+                            .child(
+                                components::glass_pill_button(
+                                    "Open Epic Login",
+                                    Some("link"),
+                                    false,
+                                    s,
+                                    opaque,
+                                )
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(|v, _, _, cx| {
+                                        v.open_epic_login_browser(cx);
+                                    }),
+                                ),
+                            )
+                            .child(
+                                components::primary_pill_button(
+                                    "Sign In with Code",
+                                    Some("check-circle"),
+                                    true,
+                                    false,
+                                    s,
+                                )
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(|v, _, _, cx| {
+                                        v.submit_epic_auth_code(cx);
+                                    }),
+                                ),
+                            ),
+                    ),
+            )
+    }
+
+    fn render_steam_sync_modal(
+        &self,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let sid_disp = if self.steam_sync_id_input.is_empty() {
+            "64-bit SteamID (e.g. 76561198...)".to_string()
+        } else if self.steam_sync_id_focused {
+            format!("{}|", self.steam_sync_id_input)
+        } else {
+            self.steam_sync_id_input.clone()
+        };
+        let key_disp = if self.steam_sync_key_input.is_empty() {
+            "Steam Web API key (stored 0600 locally)".to_string()
+        } else if self.steam_sync_key_focused {
+            format!("{}|", "•".repeat(self.steam_sync_key_input.len().min(32)))
+        } else {
+            "•".repeat(self.steam_sync_key_input.len().min(32))
+        };
+        div()
+            .absolute()
+            .inset_0()
+            .bg(theme::scrim_deep())
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(s.px(32.0))
+            .child(
+                components::glass_surface(GlassVariant::Panel, s, opaque)
+                    .w(s.px(660.0))
+                    .max_w(gpui::relative(0.92))
+                    .p(s.px(26.0))
+                    .flex()
+                    .flex_col()
+                    .gap(s.px(14.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(s.px(4.0))
+                            .child(s.title_page(div()).child("Sync Owned Steam Games"))
+                            .child(s.caption_meta(div()).child(
+                                "Merges owned Steam titles with local appmanifest_*.acf libraries into atrium.db.",
+                            )),
+                    )
+                    .child(
+                        components::apply_focus_border(
+                            components::glass_surface(GlassVariant::Pill, s, opaque)
+                                .w_full()
+                                .h(s.px(40.0))
+                                .px(s.px(16.0))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(|v, _, _, cx| {
+                                        v.steam_sync_id_focused = true;
+                                        v.steam_sync_key_focused = false;
+                                        cx.notify();
+                                    }),
+                                )
+                                .child(div().truncate().text_size(s.px(13.0)).child(sid_disp)),
+                            self.steam_sync_id_focused,
+                        ),
+                    )
+                    .child(
+                        components::apply_focus_border(
+                            components::glass_surface(GlassVariant::Pill, s, opaque)
+                                .w_full()
+                                .h(s.px(40.0))
+                                .px(s.px(16.0))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(|v, _, _, cx| {
+                                        v.steam_sync_key_focused = true;
+                                        v.steam_sync_id_focused = false;
+                                        cx.notify();
+                                    }),
+                                )
+                                .child(div().truncate().text_size(s.px(13.0)).child(key_disp)),
+                            self.steam_sync_key_focused,
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_end()
+                            .gap(s.px(10.0))
+                            .child(
+                                components::glass_pill_button("Close", None, false, s, opaque)
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(|v, _, _, cx| {
+                                            v.close_steam_sync_modal(cx);
+                                        }),
+                                    ),
+                            )
+                            .child(
+                                components::primary_pill_button(
+                                    "Save & Sync",
+                                    Some("refresh"),
+                                    true,
+                                    false,
+                                    s,
+                                )
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(|v, _, _, cx| {
+                                        v.submit_steam_sync(cx);
+                                    }),
+                                ),
+                            ),
+                    ),
+            )
     }
 
     fn render_settings_media(

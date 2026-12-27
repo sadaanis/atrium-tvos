@@ -1,6 +1,7 @@
 //! `atrium-tvd` — Privileged headless Rust system daemon for Atrium TVOS.
 
 mod auth;
+mod compat;
 mod downloads;
 mod flatpak;
 mod hardware;
@@ -13,8 +14,8 @@ mod windows_mode;
 
 use anyhow::{Context, Result};
 use atrium_ipc::dbus::{
-    BUS_TVD, PATH_DOWNLOADS, PATH_GAME_LAUNCHER, PATH_HARDWARE, PATH_MEDIA, PATH_SYSTEM,
-    PATH_USER_MANAGER,
+    BUS_TVD, PATH_COMPAT, PATH_DOWNLOADS, PATH_GAME_LAUNCHER, PATH_HARDWARE, PATH_MEDIA,
+    PATH_SYSTEM, PATH_USER_MANAGER,
 };
 use clap::Parser;
 use zbus::connection;
@@ -65,6 +66,7 @@ async fn main() -> Result<()> {
             }
         });
     let downloads_svc = downloads::DownloadsService::new(db_handle.clone());
+    let compat_svc = compat::CompatService::new(db_handle.clone());
     let _db_guard = db_handle;
 
     let builder = if cli.session {
@@ -88,6 +90,8 @@ async fn main() -> Result<()> {
         .context("failed to serve org.atrium.Hardware")?
         .serve_at(PATH_DOWNLOADS, downloads_svc)
         .context("failed to serve org.atrium.Downloads")?
+        .serve_at(PATH_COMPAT, compat_svc)
+        .context("failed to serve org.atrium.Compat")?
         .build()
         .await
         .context("failed to start atrium-tvd D-Bus connection")?;

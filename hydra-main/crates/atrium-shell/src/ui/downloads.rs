@@ -166,7 +166,10 @@ impl AtriumShellView {
                                                 ShellRoute::Settings(SettingsCategory::System),
                                                 Instant::now(),
                                             );
-                                            v.focus.reset_to("settings:cat:9");
+                                            v.focus.reset_to(format!(
+                                                "settings:cat:{}",
+                                                SettingsCategory::System.index()
+                                            ));
                                             cx.notify();
                                         }),
                                     )

@@ -18,8 +18,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 pub use error::DbError;
 pub use models::{
     AchievementRecord, CollectionRecord, CustomArtworkRecord, DbOpenReport, DownloadQueueRecord,
-    DownloadSourceEntryRecord, DownloadSourceRecord, GameRecord, MetadataCacheEntry,
-    SouvenirRecord,
+    DownloadSourceEntryRecord, DownloadSourceRecord, GameRecord, GameSettingsRecord,
+    MetadataCacheEntry, SouvenirRecord,
 };
 pub use schema::LATEST_SCHEMA_VERSION;
 
@@ -191,6 +191,86 @@ impl AtriumDb {
             .query_map([], row_to_game)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+
+    /// Removes a game row by primary key.
+    pub fn delete_game(&self, id: &str) -> Result<(), DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        conn.execute("DELETE FROM games WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// Inserts or updates per-game compatibility, Gamescope, and upscaling settings.
+    pub fn upsert_game_settings(&self, rec: &GameSettingsRecord) -> Result<(), DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        conn.execute(
+            "INSERT INTO game_settings (
+                game_key, proton_version, umu_game_id, use_gamemode, use_mangohud,
+                use_gamescope, gamescope_w, gamescope_h, gamescope_hz, gamescope_hdr,
+                upscaling_mode, safe_mode, launch_args
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+            ON CONFLICT(game_key) DO UPDATE SET
+                proton_version = excluded.proton_version,
+                umu_game_id = excluded.umu_game_id,
+                use_gamemode = excluded.use_gamemode,
+                use_mangohud = excluded.use_mangohud,
+                use_gamescope = excluded.use_gamescope,
+                gamescope_w = excluded.gamescope_w,
+                gamescope_h = excluded.gamescope_h,
+                gamescope_hz = excluded.gamescope_hz,
+                gamescope_hdr = excluded.gamescope_hdr,
+                upscaling_mode = excluded.upscaling_mode,
+                safe_mode = excluded.safe_mode,
+                launch_args = excluded.launch_args",
+            params![
+                rec.game_key,
+                rec.proton_version,
+                rec.umu_game_id,
+                i64::from(rec.use_gamemode),
+                i64::from(rec.use_mangohud),
+                i64::from(rec.use_gamescope),
+                i64::from(rec.gamescope_w),
+                i64::from(rec.gamescope_h),
+                i64::from(rec.gamescope_hz),
+                i64::from(rec.gamescope_hdr),
+                rec.upscaling_mode,
+                i64::from(rec.safe_mode),
+                rec.launch_args,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Reads persisted per-game compatibility settings, if any.
+    pub fn get_game_settings(&self, game_key: &str) -> Result<Option<GameSettingsRecord>, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        let row = conn
+            .query_row(
+                "SELECT game_key, proton_version, umu_game_id, use_gamemode, use_mangohud,
+                        use_gamescope, gamescope_w, gamescope_h, gamescope_hz, gamescope_hdr,
+                        upscaling_mode, safe_mode, launch_args
+                 FROM game_settings WHERE game_key = ?1",
+                params![game_key],
+                |r| {
+                    Ok(GameSettingsRecord {
+                        game_key: r.get(0)?,
+                        proton_version: r.get(1)?,
+                        umu_game_id: r.get(2)?,
+                        use_gamemode: r.get::<_, i64>(3)? != 0,
+                        use_mangohud: r.get::<_, i64>(4)? != 0,
+                        use_gamescope: r.get::<_, i64>(5)? != 0,
+                        gamescope_w: u32::try_from(r.get::<_, i64>(6)?.max(0)).unwrap_or(1920),
+                        gamescope_h: u32::try_from(r.get::<_, i64>(7)?.max(0)).unwrap_or(1080),
+                        gamescope_hz: u32::try_from(r.get::<_, i64>(8)?.max(0)).unwrap_or(60),
+                        gamescope_hdr: r.get::<_, i64>(9)? != 0,
+                        upscaling_mode: r.get(10)?,
+                        safe_mode: r.get::<_, i64>(11)? != 0,
+                        launch_args: r.get(12)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
     }
 
     /// Inserts or replaces a metadata cache record.
@@ -797,6 +877,7 @@ mod tests {
         assert_eq!(report.journal_mode, "wal");
         assert_eq!(report.synchronous, 2); // FULL
         assert!(report.foreign_keys);
+        assert_eq!(report.schema_version, 2);
         assert_eq!(report.schema_version, LATEST_SCHEMA_VERSION);
         assert!(!report.recovered_from_corruption);
         assert!(db.integrity_check().expect("quick_check"));
@@ -1027,6 +1108,34 @@ mod tests {
                 .expect("list souvenirs")
                 .len(),
             1
+        );
+
+        let gs = GameSettingsRecord {
+            game_key: "steam:736590".into(),
+            proton_version: Some("Proton-CachyOS".into()),
+            umu_game_id: Some("umu-736590".into()),
+            use_gamemode: true,
+            use_mangohud: true,
+            use_gamescope: true,
+            gamescope_w: 2560,
+            gamescope_h: 1440,
+            gamescope_hz: 120,
+            gamescope_hdr: true,
+            upscaling_mode: "fsr4".into(),
+            safe_mode: true,
+            launch_args: "-novid".into(),
+        };
+        db.upsert_game_settings(&gs).expect("upsert game_settings");
+        assert_eq!(
+            db.get_game_settings("steam:736590")
+                .expect("get game_settings"),
+            Some(gs)
+        );
+        db.delete_game("steam:736590").expect("delete game");
+        assert!(
+            db.get_game("steam:736590")
+                .expect("get after del")
+                .is_none()
         );
 
         if let Some(parent) = path.parent() {

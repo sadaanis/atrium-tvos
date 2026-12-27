@@ -145,11 +145,12 @@ pub enum SettingsCategory {
     AntiCheat,
     CouchAi,
     Downloads,
+    Compatibility,
     System,
 }
 
 impl SettingsCategory {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::DisplayAndUpscaling,
         Self::Appearance,
         Self::AudioAndTvControl,
@@ -159,8 +160,26 @@ impl SettingsCategory {
         Self::AntiCheat,
         Self::CouchAi,
         Self::Downloads,
+        Self::Compatibility,
         Self::System,
     ];
+
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::DisplayAndUpscaling => 0,
+            Self::Appearance => 1,
+            Self::AudioAndTvControl => 2,
+            Self::Controllers => 3,
+            Self::Accounts => 4,
+            Self::MediaHub => 5,
+            Self::AntiCheat => 6,
+            Self::CouchAi => 7,
+            Self::Downloads => 8,
+            Self::Compatibility => 9,
+            Self::System => 10,
+        }
+    }
 
     #[must_use]
     pub const fn label(self) -> &'static str {
@@ -174,6 +193,7 @@ impl SettingsCategory {
             Self::AntiCheat => "Anti-Cheat",
             Self::CouchAi => "Couch AI",
             Self::Downloads => "Downloads",
+            Self::Compatibility => "Compatibility",
             Self::System => "System",
         }
     }
@@ -190,7 +210,28 @@ impl SettingsCategory {
             Self::AntiCheat => "shield",
             Self::CouchAi => "sparkle",
             Self::Downloads => "download",
+            Self::Compatibility => "cpu",
             Self::System => "settings",
+        }
+    }
+}
+
+/// Sub-tabs inside `Settings -> Compatibility`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CompatibilitySubTab {
+    #[default]
+    ProtonVersions,
+    EpicAndUmu,
+}
+
+impl CompatibilitySubTab {
+    pub const ALL: [Self; 2] = [Self::ProtonVersions, Self::EpicAndUmu];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ProtonVersions => "Proton Versions",
+            Self::EpicAndUmu => "Epic & UMU",
         }
     }
 }

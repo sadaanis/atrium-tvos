@@ -34,8 +34,8 @@ use launcher::{ActiveSteamDownload, InstallDispatch, InstallProgressEvent, Media
 use library_scanner::InstalledItem;
 use profiles::ConsoleProfile;
 use router::{
-    AppearanceSubTab, DisplaySubTab, DownloadsSettingsSubTab, LibraryFilter, MediaTab, OverlayMode,
-    SettingsCategory, ShellRoute, ShellRouter, StoreTab,
+    AppearanceSubTab, CompatibilitySubTab, DisplaySubTab, DownloadsSettingsSubTab, LibraryFilter,
+    MediaTab, OverlayMode, SettingsCategory, ShellRoute, ShellRouter, StoreTab,
 };
 use store_api::StoreEntry;
 use telemetry::SystemTelemetry;
@@ -109,9 +109,13 @@ struct Cli {
     #[arg(long)]
     detail_appid: Option<u32>,
 
-    /// Optional initial modal on `--screen detail` (`artwork`, `downloads`).
+    /// Optional initial modal on `--screen detail` (`artwork`, `downloads`, `settings`).
     #[arg(long)]
     detail_modal: Option<String>,
+
+    /// Optional initial modal on `--screen library` (`scan`).
+    #[arg(long)]
+    library_modal: Option<String>,
 
     /// Optional `hydralauncher://` or `atrium://` URI to import on startup.
     #[arg(long)]
@@ -217,6 +221,7 @@ fn parse_route(cli: &Cli) -> (ShellRoute, OverlayMode) {
             "eac" | "eacv2" => SettingsCategory::AntiCheat,
             "ai" => SettingsCategory::CouchAi,
             "downloads" | "debrid" => SettingsCategory::Downloads,
+            "compatibility" | "compat" | "proton" | "umu" => SettingsCategory::Compatibility,
             "system" => SettingsCategory::System,
             _ => SettingsCategory::DisplayAndUpscaling,
         };
@@ -327,6 +332,18 @@ enum ShellEvent {
     TorrentFilesInspected(Result<Vec<tvd_client::TorrentFileEntry>, String>),
     DebridConfigLoaded(Vec<tvd_client::DebridProviderState>),
     DebridTestCompleted(String, tvd_client::DebridTestOutcome),
+    CompatHydrated {
+        tools: tvd_client::HostCompatTools,
+        epic: tvd_client::EpicAuthStatus,
+        protons: Vec<tvd_client::InstalledProton>,
+        scan_roots: Vec<tvd_client::ScanRoot>,
+    },
+    CompatJobsPolled(Vec<tvd_client::CompatJobStatus>),
+    ProtonReleasesLoaded(Result<Vec<tvd_client::ProtonRelease>, String>),
+    InstalledProtonsLoaded(Vec<tvd_client::InstalledProton>),
+    EpicStatusLoaded(tvd_client::EpicAuthStatus),
+    GameSettingsLoaded(atrium_db::GameSettingsRecord),
+    DriveScanCompleted(Result<Vec<tvd_client::DiscoveredGame>, String>),
     Navigate(ShellRoute, &'static str),
     ShowMediaHubPrompt,
     GamepadInput(GamepadInputEvent),
@@ -375,6 +392,33 @@ pub(crate) struct AtriumShellView {
         std::collections::HashMap<String, tvd_client::DebridTestOutcome>,
     pub(crate) stop_seeding_on_complete: bool,
     pub(crate) auto_extract_archives: bool,
+    // Phase 7 — Native Epic (Legendary), Proton Manager, Per-Game Settings & Drive Scanner
+    pub(crate) compat_sub_tab: CompatibilitySubTab,
+    pub(crate) compat_tools: tvd_client::HostCompatTools,
+    pub(crate) epic_status: tvd_client::EpicAuthStatus,
+    pub(crate) epic_auth_modal_open: bool,
+    pub(crate) epic_auth_code_input: String,
+    pub(crate) epic_auth_code_focused: bool,
+    pub(crate) steam_sync_modal_open: bool,
+    pub(crate) steam_sync_id_input: String,
+    pub(crate) steam_sync_id_focused: bool,
+    pub(crate) steam_sync_key_input: String,
+    pub(crate) steam_sync_key_focused: bool,
+    pub(crate) installed_protons: Vec<tvd_client::InstalledProton>,
+    pub(crate) proton_releases: Vec<tvd_client::ProtonRelease>,
+    pub(crate) proton_releases_loading: bool,
+    pub(crate) tvd_downloads_cache: Vec<tvd_client::TvdDownloadStatus>,
+    pub(crate) compat_jobs_cache: Vec<tvd_client::CompatJobStatus>,
+    pub(crate) detail_game_settings_modal_open: bool,
+    pub(crate) detail_game_settings: atrium_db::GameSettingsRecord,
+    pub(crate) game_settings_args_focused: bool,
+    pub(crate) scan_drives_modal_open: bool,
+    pub(crate) scan_roots: Vec<tvd_client::ScanRoot>,
+    pub(crate) scan_drive_path_input: String,
+    pub(crate) scan_drive_path_focused: bool,
+    pub(crate) scan_drive_loading: bool,
+    pub(crate) scan_discovered: Vec<tvd_client::DiscoveredGame>,
+    pub(crate) scan_selected_ids: std::collections::HashSet<String>,
     pub(crate) detail_artwork_modal_open: bool,
     pub(crate) artwork_slot: detail_api::ArtworkSlot,
     pub(crate) artwork_search_query: String,
@@ -490,6 +534,7 @@ struct ShellLaunchConfig {
     initial_appearance_tab: AppearanceSubTab,
     initial_detail_appid: Option<u32>,
     initial_detail_modal: Option<String>,
+    initial_library_modal: Option<String>,
     initial_open_uri: Option<String>,
 }
 
@@ -508,6 +553,7 @@ impl AtriumShellView {
             initial_appearance_tab,
             initial_detail_appid,
             initial_detail_modal,
+            initial_library_modal,
             initial_open_uri,
         } = config;
         let active_user = std::env::var("USER").unwrap_or_else(|_| "Player".to_string());
@@ -738,13 +784,26 @@ impl AtriumShellView {
                     }
                     let debrid = client.get_debrid_config().await;
                     let _ = tx_tvd.send(ShellEvent::DebridConfigLoaded(debrid));
-                    // Poll daemon downloads cleanly off the UI thread (~every 2s).
+                    let tools = client.probe_compat_tools().await;
+                    let epic = client.get_epic_status().await;
+                    let protons = client.list_installed_protons().await;
+                    let scan_roots = client.list_scan_roots().await;
+                    let _ = tx_tvd.send(ShellEvent::CompatHydrated {
+                        tools,
+                        epic,
+                        protons,
+                        scan_roots,
+                    });
+                    // Poll daemon downloads & compat jobs cleanly off the UI thread (~every 2s).
                     let tx_dl = tx_tvd.clone();
                     let client_dl = client.clone();
                     tokio::spawn(async move {
                         loop {
                             let rows = client_dl.list_downloads().await;
-                            if tx_dl.send(ShellEvent::TvdDownloadsPolled(rows)).is_err() {
+                            let cjobs = client_dl.list_compat_jobs().await;
+                            if tx_dl.send(ShellEvent::TvdDownloadsPolled(rows)).is_err()
+                                || tx_dl.send(ShellEvent::CompatJobsPolled(cjobs)).is_err()
+                            {
                                 break;
                             }
                             tokio::time::sleep(Duration::from_secs(2)).await;
@@ -1271,7 +1330,64 @@ impl AtriumShellView {
                                 changed = true;
                             }
                             ShellEvent::TvdDownloadsPolled(rows) => {
-                                view.merge_tvd_downloads(rows);
+                                view.tvd_downloads_cache = rows;
+                                view.rebuild_daemon_downloads();
+                                changed = true;
+                            }
+                            ShellEvent::CompatJobsPolled(rows) => {
+                                view.compat_jobs_cache = rows;
+                                view.rebuild_daemon_downloads();
+                                changed = true;
+                            }
+                            ShellEvent::CompatHydrated {
+                                tools,
+                                epic,
+                                protons,
+                                scan_roots,
+                            } => {
+                                view.compat_tools = tools;
+                                view.epic_status = epic;
+                                view.installed_protons = protons;
+                                if view.scan_drive_path_input.is_empty()
+                                    && let Some(first) = scan_roots.first()
+                                {
+                                    view.scan_drive_path_input = first.path.clone();
+                                }
+                                view.scan_roots = scan_roots;
+                                changed = true;
+                            }
+                            ShellEvent::ProtonReleasesLoaded(res) => {
+                                view.proton_releases_loading = false;
+                                match res {
+                                    Ok(list) => view.proton_releases = list,
+                                    Err(err) => view.set_toast(err),
+                                }
+                                changed = true;
+                            }
+                            ShellEvent::InstalledProtonsLoaded(list) => {
+                                view.installed_protons = list;
+                                changed = true;
+                            }
+                            ShellEvent::EpicStatusLoaded(status) => {
+                                view.epic_status = status;
+                                changed = true;
+                            }
+                            ShellEvent::GameSettingsLoaded(rec) => {
+                                view.detail_game_settings = rec;
+                                changed = true;
+                            }
+                            ShellEvent::DriveScanCompleted(res) => {
+                                view.scan_drive_loading = false;
+                                match res {
+                                    Ok(list) => {
+                                        view.scan_selected_ids =
+                                            list.iter().map(|g| g.id.clone()).collect();
+                                        let n = list.len();
+                                        view.scan_discovered = list;
+                                        view.set_toast(format!("Found {n} game(s)"));
+                                    }
+                                    Err(err) => view.set_toast(err),
+                                }
                                 changed = true;
                             }
                             ShellEvent::TorrentFilesInspected(res) => {
@@ -1419,6 +1535,8 @@ impl AtriumShellView {
         let mut initial_detail_loading = false;
         let mut initial_artwork_open = false;
         let mut initial_downloads_open = false;
+        let mut initial_game_settings_open = false;
+        let initial_scan_open = initial_library_modal.as_deref() == Some("scan");
         if let Some(appid) = initial_detail_appid {
             let game_key = format!("steam:{appid}");
             let entry = StoreEntry {
@@ -1490,6 +1608,9 @@ impl AtriumShellView {
                 Some("downloads") => {
                     initial_downloads_open = true;
                 }
+                Some("settings") => {
+                    initial_game_settings_open = true;
+                }
                 _ => {}
             }
         }
@@ -1542,6 +1663,32 @@ impl AtriumShellView {
             debrid_test_results: std::collections::HashMap::new(),
             stop_seeding_on_complete: true,
             auto_extract_archives: true,
+            compat_sub_tab: CompatibilitySubTab::ProtonVersions,
+            compat_tools: tvd_client::HostCompatTools::default(),
+            epic_status: tvd_client::EpicAuthStatus::default(),
+            epic_auth_modal_open: false,
+            epic_auth_code_input: String::new(),
+            epic_auth_code_focused: false,
+            steam_sync_modal_open: false,
+            steam_sync_id_input: String::new(),
+            steam_sync_id_focused: false,
+            steam_sync_key_input: String::new(),
+            steam_sync_key_focused: false,
+            installed_protons: Vec::new(),
+            proton_releases: Vec::new(),
+            proton_releases_loading: false,
+            tvd_downloads_cache: Vec::new(),
+            compat_jobs_cache: Vec::new(),
+            detail_game_settings_modal_open: initial_game_settings_open,
+            detail_game_settings: atrium_db::GameSettingsRecord::default(),
+            game_settings_args_focused: false,
+            scan_drives_modal_open: initial_scan_open,
+            scan_roots: Vec::new(),
+            scan_drive_path_input: String::new(),
+            scan_drive_path_focused: false,
+            scan_drive_loading: false,
+            scan_discovered: Vec::new(),
+            scan_selected_ids: std::collections::HashSet::new(),
             detail_artwork_modal_open: initial_artwork_open,
             artwork_slot: detail_api::ArtworkSlot::Cover,
             artwork_search_query: String::new(),
@@ -2512,6 +2659,10 @@ impl AtriumShellView {
         self.downloads.retain(|x| x.id != id);
         if is_daemon_job {
             let tx = self.event_tx.clone();
+            let is_compat = id.starts_with("proton-")
+                || id.starts_with("legendary-")
+                || id.starts_with("epic-")
+                || id.starts_with("verify-");
             std::thread::spawn(move || {
                 if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
@@ -2519,9 +2670,15 @@ impl AtriumShellView {
                 {
                     rt.block_on(async move {
                         if let Some(client) = tvd_client::TvdClient::connect().await {
-                            client.cancel_download(&id, false).await;
-                            let rows = client.list_downloads().await;
-                            let _ = tx.send(ShellEvent::TvdDownloadsPolled(rows));
+                            if is_compat {
+                                client.cancel_compat_job(&id).await;
+                                let cj = client.list_compat_jobs().await;
+                                let _ = tx.send(ShellEvent::CompatJobsPolled(cj));
+                            } else {
+                                client.cancel_download(&id, false).await;
+                                let rows = client.list_downloads().await;
+                                let _ = tx.send(ShellEvent::TvdDownloadsPolled(rows));
+                            }
                         }
                     });
                 }
@@ -2530,9 +2687,11 @@ impl AtriumShellView {
         cx.notify();
     }
 
-    fn merge_tvd_downloads(&mut self, rows: Vec<tvd_client::TvdDownloadStatus>) {
+    fn rebuild_daemon_downloads(&mut self) {
         self.downloads.retain(|d| !d.is_daemon_job);
-        for r in rows {
+        let dl_rows = self.tvd_downloads_cache.clone();
+        let compat_rows = self.compat_jobs_cache.clone();
+        for r in dl_rows {
             let is_active = matches!(
                 r.status.as_str(),
                 "downloading" | "extracting" | "resolving"
@@ -2592,6 +2751,575 @@ impl AtriumShellView {
                 error: r.error,
             });
         }
+        for c in compat_rows {
+            let is_active = matches!(
+                c.status.as_str(),
+                "downloading" | "verifying" | "extracting"
+            );
+            let source = match c.kind.as_str() {
+                "epic_install" | "epic_verify" => atrium_shell::library_scanner::SourceKind::Epic,
+                _ => atrium_shell::library_scanner::SourceKind::OpenSource,
+            };
+            let badge = match c.kind.as_str() {
+                "proton_install" => "PROTON",
+                "legendary_install" => "LEGENDARY",
+                "epic_verify" => "VERIFY",
+                _ => "EPIC",
+            };
+            let status_label = match c.status.as_str() {
+                "verifying" => "Verifying SHA-512…",
+                "extracting" => "Extracting…",
+                "completed" => "Installed",
+                "failed" => "Failed",
+                "cancelled" => "Cancelled",
+                _ => "Downloading",
+            };
+            self.downloads.push(DownloadItem {
+                id: c.id,
+                title: c.title,
+                source,
+                cover_key: None,
+                size_label: c.detail.clone(),
+                status_label: status_label.to_string(),
+                progress: c.progress.clamp(0.0, 1.0),
+                speed_eta: format!("{:.0}%", c.progress * 100.0),
+                active: is_active,
+                paused: false,
+                is_runtime: c.kind != "epic_install",
+                protocol_badge: Some(badge.to_string()),
+                peers: 0,
+                extract_pct: (c.status == "extracting").then_some((c.progress * 100.0) as u8),
+                detected_exes: Vec::new(),
+                is_daemon_job: true,
+                error: c.error,
+            });
+        }
+    }
+
+    // ---------- Phase 7 Actions: Proton Manager, Native Epic, Per-Game Settings, Drive Scanner ----------
+
+    pub(crate) fn fetch_proton_releases_async(&mut self, cx: &mut Context<Self>) {
+        self.proton_releases_loading = true;
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    let Some(client) = tvd_client::TvdClient::connect().await else {
+                        let _ = tx.send(ShellEvent::ProtonReleasesLoaded(Err(
+                            "atrium-tvd daemon is offline".to_string(),
+                        )));
+                        return;
+                    };
+                    let res = client.fetch_proton_releases().await;
+                    let _ = tx.send(ShellEvent::ProtonReleasesLoaded(res));
+                });
+            }
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn install_proton_release_async(
+        &mut self,
+        tag: String,
+        download_url: String,
+        sha512_url: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_toast(format!("Downloading {tag} (SHA-512 verified)…"));
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    let Some(client) = tvd_client::TvdClient::connect().await else {
+                        let _ = tx.send(ShellEvent::Toast("atrium-tvd offline".to_string()));
+                        return;
+                    };
+                    match client
+                        .install_proton_release(&tag, &download_url, &sha512_url)
+                        .await
+                    {
+                        Ok(_) => {
+                            let cj = client.list_compat_jobs().await;
+                            let _ = tx.send(ShellEvent::CompatJobsPolled(cj));
+                        }
+                        Err(e) => {
+                            let _ = tx.send(ShellEvent::Toast(e));
+                        }
+                    }
+                });
+            }
+        });
+        self.router.navigate(ShellRoute::Downloads, Instant::now());
+        self.focus.reset_to("downloads:pause");
+        cx.notify();
+    }
+
+    pub(crate) fn set_default_proton_version(&mut self, name: String, cx: &mut Context<Self>) {
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    if let Some(client) = tvd_client::TvdClient::connect().await {
+                        match client.set_default_proton(&name).await {
+                            Ok(()) => {
+                                let list = client.list_installed_protons().await;
+                                let _ = tx.send(ShellEvent::InstalledProtonsLoaded(list));
+                                let _ = tx.send(ShellEvent::Toast(format!(
+                                    "Default Proton set to {name}"
+                                )));
+                            }
+                            Err(e) => {
+                                let _ = tx.send(ShellEvent::Toast(e));
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn remove_proton_version_by_name(&mut self, name: String, cx: &mut Context<Self>) {
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    if let Some(client) = tvd_client::TvdClient::connect().await {
+                        match client.remove_proton_version(&name).await {
+                            Ok(()) => {
+                                let list = client.list_installed_protons().await;
+                                let _ = tx.send(ShellEvent::InstalledProtonsLoaded(list));
+                                let _ = tx.send(ShellEvent::Toast(format!("Removed {name}")));
+                            }
+                            Err(e) => {
+                                let _ = tx.send(ShellEvent::Toast(e));
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn install_legendary_async(&mut self, cx: &mut Context<Self>) {
+        self.set_toast("Installing isolated Legendary CLI…");
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    if let Some(client) = tvd_client::TvdClient::connect().await {
+                        match client.install_legendary().await {
+                            Ok(_) => {
+                                let cj = client.list_compat_jobs().await;
+                                let _ = tx.send(ShellEvent::CompatJobsPolled(cj));
+                            }
+                            Err(e) => {
+                                let _ = tx.send(ShellEvent::Toast(e));
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn open_epic_auth_modal(&mut self, cx: &mut Context<Self>) {
+        self.epic_auth_modal_open = true;
+        self.epic_auth_code_focused = true;
+        self.play_cue(UiCue::ConfirmChime);
+        cx.notify();
+    }
+
+    pub(crate) fn close_epic_auth_modal(&mut self, cx: &mut Context<Self>) {
+        self.epic_auth_modal_open = false;
+        self.epic_auth_code_focused = false;
+        self.play_cue(UiCue::BackThud);
+        cx.notify();
+    }
+
+    pub(crate) fn open_epic_login_browser(&mut self, cx: &mut Context<Self>) {
+        let url = if self.epic_status.login_url.is_empty() {
+            "https://www.epicgames.com/id/login?redirectUrl=https%3A%2F%2Fwww.epicgames.com%2Fid%2Fapi%2Fredirect%3FclientId%3D34a02cf8f4414e29b15921876da36f9a%26responseType%3Dcode".to_string()
+        } else {
+            self.epic_status.login_url.clone()
+        };
+        std::thread::spawn(move || {
+            let _ = std::process::Command::new("xdg-open")
+                .arg(&url)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+        });
+        self.set_toast("Opened Epic login page in browser");
+        cx.notify();
+    }
+
+    pub(crate) fn submit_epic_auth_code(&mut self, cx: &mut Context<Self>) {
+        let code = self.epic_auth_code_input.trim().to_string();
+        if code.is_empty() {
+            self.set_toast("Paste the Epic authorizationCode first");
+            cx.notify();
+            return;
+        }
+        self.epic_auth_code_focused = false;
+        self.epic_auth_code_input.clear();
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    if let Some(client) = tvd_client::TvdClient::connect().await {
+                        match client.epic_auth_with_code(&code).await {
+                            Ok(status) => {
+                                let name = status
+                                    .display_name
+                                    .clone()
+                                    .unwrap_or_else(|| "Epic User".to_string());
+                                let _ = tx.send(ShellEvent::EpicStatusLoaded(status));
+                                let _ = tx.send(ShellEvent::Toast(format!(
+                                    "Signed in to Epic as {name}"
+                                )));
+                            }
+                            Err(e) => {
+                                let _ = tx.send(ShellEvent::Toast(e));
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        self.epic_auth_modal_open = false;
+        cx.notify();
+    }
+
+    pub(crate) fn sign_out_epic(&mut self, cx: &mut Context<Self>) {
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    if let Some(client) = tvd_client::TvdClient::connect().await {
+                        let _ = client.epic_sign_out().await;
+                        let st = client.get_epic_status().await;
+                        let _ = tx.send(ShellEvent::EpicStatusLoaded(st));
+                        let _ = tx.send(ShellEvent::Toast("Signed out of Epic Games".to_string()));
+                    }
+                });
+            }
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn sync_epic_library(&mut self, cx: &mut Context<Self>) {
+        self.set_toast("Syncing Epic Games library via Legendary…");
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    if let Some(client) = tvd_client::TvdClient::connect().await {
+                        match client.sync_epic_library().await {
+                            Ok(list) => {
+                                let scanned = library_scanner::scan_installed_library();
+                                let _ = tx.send(ShellEvent::LibraryScanned(scanned));
+                                let _ = tx.send(ShellEvent::Toast(format!(
+                                    "Synced {} Epic title(s)",
+                                    list.len()
+                                )));
+                            }
+                            Err(e) => {
+                                let _ = tx.send(ShellEvent::Toast(e));
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn open_steam_sync_modal(&mut self, cx: &mut Context<Self>) {
+        let cfg = library_scanner::load_steam_sync_config();
+        self.steam_sync_id_input = cfg.steam_id64;
+        self.steam_sync_key_input = cfg.api_key;
+        self.steam_sync_id_focused = true;
+        self.steam_sync_key_focused = false;
+        self.steam_sync_modal_open = true;
+        cx.notify();
+    }
+
+    pub(crate) fn close_steam_sync_modal(&mut self, cx: &mut Context<Self>) {
+        self.steam_sync_modal_open = false;
+        self.steam_sync_id_focused = false;
+        self.steam_sync_key_focused = false;
+        cx.notify();
+    }
+
+    pub(crate) fn submit_steam_sync(&mut self, cx: &mut Context<Self>) {
+        let cfg = library_scanner::SteamWebSyncConfig {
+            steam_id64: self.steam_sync_id_input.trim().to_string(),
+            api_key: self.steam_sync_key_input.trim().to_string(),
+        };
+        let _ = library_scanner::save_steam_sync_config(&cfg);
+        self.steam_sync_modal_open = false;
+        self.set_toast("Syncing owned Steam library…");
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    match library_scanner::sync_steam_owned_games(&cfg.api_key, &cfg.steam_id64)
+                        .await
+                    {
+                        Ok(n) => {
+                            let scanned = library_scanner::scan_installed_library();
+                            let _ = tx.send(ShellEvent::LibraryScanned(scanned));
+                            let _ = tx.send(ShellEvent::Toast(format!(
+                                "Synced {n} owned Steam title(s)"
+                            )));
+                        }
+                        Err(e) => {
+                            let _ = tx.send(ShellEvent::Toast(e));
+                        }
+                    }
+                });
+            }
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn open_game_settings_modal(&mut self, cx: &mut Context<Self>) {
+        let gkey = self.active_detail_game_key().unwrap_or_default();
+        self.detail_game_settings = atrium_db::GameSettingsRecord {
+            game_key: gkey.clone(),
+            ..Default::default()
+        };
+        self.detail_game_settings_modal_open = true;
+        self.game_settings_args_focused = false;
+        if !gkey.is_empty() {
+            let tx = self.event_tx.clone();
+            std::thread::spawn(move || {
+                if let Ok((db, _)) = atrium_db::AtriumDb::open_default()
+                    && let Ok(Some(rec)) = db.get_game_settings(&gkey)
+                {
+                    let _ = tx.send(ShellEvent::GameSettingsLoaded(rec));
+                }
+            });
+        }
+        self.play_cue(UiCue::ConfirmChime);
+        cx.notify();
+    }
+
+    pub(crate) fn close_game_settings_modal(&mut self, cx: &mut Context<Self>) {
+        self.detail_game_settings_modal_open = false;
+        self.game_settings_args_focused = false;
+        self.play_cue(UiCue::BackThud);
+        cx.notify();
+    }
+
+    pub(crate) fn cycle_game_proton_version(&mut self, cx: &mut Context<Self>) {
+        let mut opts: Vec<Option<String>> = vec![None];
+        for p in &self.installed_protons {
+            opts.push(Some(p.name.clone()));
+        }
+        let idx = opts
+            .iter()
+            .position(|o| *o == self.detail_game_settings.proton_version)
+            .unwrap_or(0);
+        self.detail_game_settings.proton_version = opts[(idx + 1) % opts.len()].clone();
+        self.play_cue(UiCue::FocusTick);
+        cx.notify();
+    }
+
+    pub(crate) fn cycle_game_upscaler(&mut self, cx: &mut Context<Self>) {
+        const MODES: [&str; 5] = ["auto", "fsr4", "xess", "dlss", "off"];
+        let idx = MODES
+            .iter()
+            .position(|m| *m == self.detail_game_settings.upscaling_mode)
+            .unwrap_or(0);
+        self.detail_game_settings.upscaling_mode = MODES[(idx + 1) % MODES.len()].to_string();
+        self.play_cue(UiCue::FocusTick);
+        cx.notify();
+    }
+
+    pub(crate) fn cycle_game_gamescope_mode(&mut self, cx: &mut Context<Self>) {
+        const PRESETS: [(u32, u32, u32); 4] = [
+            (1280, 800, 60),
+            (1920, 1080, 60),
+            (2560, 1440, 120),
+            (3840, 2160, 120),
+        ];
+        let cur = (
+            self.detail_game_settings.gamescope_w,
+            self.detail_game_settings.gamescope_h,
+            self.detail_game_settings.gamescope_hz,
+        );
+        let idx = PRESETS.iter().position(|p| *p == cur).unwrap_or(1);
+        let next = PRESETS[(idx + 1) % PRESETS.len()];
+        self.detail_game_settings.gamescope_w = next.0;
+        self.detail_game_settings.gamescope_h = next.1;
+        self.detail_game_settings.gamescope_hz = next.2;
+        self.play_cue(UiCue::FocusTick);
+        cx.notify();
+    }
+
+    pub(crate) fn save_game_settings_modal(&mut self, cx: &mut Context<Self>) {
+        let mut rec = self.detail_game_settings.clone();
+        if rec.game_key.is_empty()
+            && let Some(k) = self.active_detail_game_key()
+        {
+            rec.game_key = k;
+        }
+        self.detail_game_settings_modal_open = false;
+        self.game_settings_args_focused = false;
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            let msg = match atrium_db::AtriumDb::open_default() {
+                Ok((db, _)) => match db.upsert_game_settings(&rec) {
+                    Ok(()) => "Saved per-game settings".to_string(),
+                    Err(e) => format!("Failed to save settings: {e}"),
+                },
+                Err(e) => format!("Database error: {e}"),
+            };
+            let _ = tx.send(ShellEvent::Toast(msg));
+        });
+        self.play_cue(UiCue::ConfirmChime);
+        cx.notify();
+    }
+
+    pub(crate) fn run_game_winetricks(&mut self, verb: &'static str, cx: &mut Context<Self>) {
+        let gkey = self.active_detail_game_key().unwrap_or_default();
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    if let Some(client) = tvd_client::TvdClient::connect().await {
+                        match client.run_winetricks(&gkey, verb).await {
+                            Ok(msg) => {
+                                let _ = tx.send(ShellEvent::Toast(msg));
+                            }
+                            Err(e) => {
+                                let _ = tx.send(ShellEvent::Toast(e));
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn open_scan_drives_modal(&mut self, cx: &mut Context<Self>) {
+        self.scan_drives_modal_open = true;
+        self.scan_drive_path_focused = false;
+        self.play_cue(UiCue::ConfirmChime);
+        cx.notify();
+    }
+
+    pub(crate) fn close_scan_drives_modal(&mut self, cx: &mut Context<Self>) {
+        self.scan_drives_modal_open = false;
+        self.scan_drive_path_focused = false;
+        self.play_cue(UiCue::BackThud);
+        cx.notify();
+    }
+
+    pub(crate) fn run_drive_scan(&mut self, path: String, cx: &mut Context<Self>) {
+        if path.trim().is_empty() {
+            self.set_toast("Select a drive or enter a folder path first");
+            cx.notify();
+            return;
+        }
+        self.scan_drive_loading = true;
+        self.scan_drive_path_focused = false;
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    let Some(client) = tvd_client::TvdClient::connect().await else {
+                        let _ = tx.send(ShellEvent::DriveScanCompleted(Err(
+                            "atrium-tvd daemon is offline".to_string(),
+                        )));
+                        return;
+                    };
+                    let res = client.scan_drive(&path).await;
+                    let _ = tx.send(ShellEvent::DriveScanCompleted(res));
+                });
+            }
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn import_selected_discovered_games(&mut self, cx: &mut Context<Self>) {
+        let selected: Vec<tvd_client::DiscoveredGame> = self
+            .scan_discovered
+            .iter()
+            .filter(|g| self.scan_selected_ids.contains(&g.id))
+            .cloned()
+            .collect();
+        if selected.is_empty() {
+            self.set_toast("Select at least one discovered game first");
+            cx.notify();
+            return;
+        }
+        self.scan_drives_modal_open = false;
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    if let Some(client) = tvd_client::TvdClient::connect().await {
+                        match client.import_discovered_games(&selected).await {
+                            Ok(n) => {
+                                let scanned = library_scanner::scan_installed_library();
+                                let _ = tx.send(ShellEvent::LibraryScanned(scanned));
+                                let _ = tx.send(ShellEvent::Toast(format!(
+                                    "Added {n} game(s) to Library"
+                                )));
+                            }
+                            Err(e) => {
+                                let _ = tx.send(ShellEvent::Toast(e));
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        cx.notify();
     }
 
     pub(crate) fn add_store_item_to_library(&mut self, idx: usize, cx: &mut Context<Self>) {
@@ -2643,6 +3371,8 @@ impl AtriumShellView {
             synopsis: entry.description,
             install_dir: None,
             steam_appid: entry.steam_appid,
+            epic_app_name: entry.epic_slug,
+            executable_path: None,
             flatpak_id: entry.flatpak_id,
             exec_cmd: None,
             cover_key: entry.cover_key,
@@ -3022,6 +3752,14 @@ impl AtriumShellView {
                         let _ = tx.send(ShellEvent::Toast(err));
                     }
                 }
+            } else if id_owned == "epic" {
+                let _ = tx.send(ShellEvent::Navigate(
+                    ShellRoute::Store(StoreTab::Epic),
+                    "store:spotlight",
+                ));
+                let _ = tx.send(ShellEvent::Toast(
+                    "Native Epic Games via Legendary — sign in via Settings → Accounts".to_string(),
+                ));
             } else {
                 match launcher::launch_quick_app(&id_owned) {
                     Ok(msg) => {
@@ -3850,6 +4588,15 @@ impl AtriumShellView {
                 self.downloads_sub_tab = all[step(i, all.len())];
                 ShellRoute::Settings(SettingsCategory::Downloads)
             }
+            ShellRoute::Settings(SettingsCategory::Compatibility) => {
+                let all = CompatibilitySubTab::ALL;
+                let i = all
+                    .iter()
+                    .position(|t| *t == self.compat_sub_tab)
+                    .unwrap_or(0);
+                self.compat_sub_tab = all[step(i, all.len())];
+                ShellRoute::Settings(SettingsCategory::Compatibility)
+            }
             ShellRoute::Home => ShellRoute::Store(StoreTab::Catalogue),
             _ => ShellRoute::Home,
         };
@@ -4005,8 +4752,16 @@ impl AtriumShellView {
             self.close_detail_lightbox(cx);
         } else if self.detail_artwork_modal_open {
             self.close_artwork_modal(cx);
+        } else if self.detail_game_settings_modal_open {
+            self.close_game_settings_modal(cx);
         } else if self.detail_download_options_open {
             self.close_download_options_modal(cx);
+        } else if self.scan_drives_modal_open {
+            self.close_scan_drives_modal(cx);
+        } else if self.epic_auth_modal_open {
+            self.close_epic_auth_modal(cx);
+        } else if self.steam_sync_modal_open {
+            self.close_steam_sync_modal(cx);
         } else if self.media_hub_prompt_open {
             self.close_media_hub_prompt(cx);
         } else if self.trophies_modal_open {
@@ -4155,6 +4910,131 @@ impl AtriumShellView {
                         self.artwork_sgdb_key_input.push_str(ch);
                     }
                     cx.notify();
+                    return;
+                }
+                _ => {}
+            }
+        }
+        // Live keyboard typing inside Phase 7 modals (Epic auth, Steam sync, Per-Game args, Drive Scan)
+        if self.epic_auth_modal_open && self.epic_auth_code_focused {
+            match key {
+                "escape" => {
+                    self.close_epic_auth_modal(cx);
+                    return;
+                }
+                "enter" => {
+                    self.submit_epic_auth_code(cx);
+                    return;
+                }
+                "backspace" => {
+                    self.epic_auth_code_input.pop();
+                    cx.notify();
+                    return;
+                }
+                ch if ch.len() == 1 && !ev.keystroke.modifiers.control => {
+                    if self.epic_auth_code_input.len() < 1024 {
+                        self.epic_auth_code_input.push_str(ch);
+                        cx.notify();
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if self.steam_sync_modal_open && (self.steam_sync_id_focused || self.steam_sync_key_focused)
+        {
+            match key {
+                "escape" => {
+                    self.close_steam_sync_modal(cx);
+                    return;
+                }
+                "enter" => {
+                    self.submit_steam_sync(cx);
+                    return;
+                }
+                "backspace" => {
+                    if self.steam_sync_id_focused {
+                        self.steam_sync_id_input.pop();
+                    } else {
+                        self.steam_sync_key_input.pop();
+                    }
+                    cx.notify();
+                    return;
+                }
+                ch if ch.len() == 1 && !ev.keystroke.modifiers.control => {
+                    if self.steam_sync_id_focused && self.steam_sync_id_input.len() < 32 {
+                        self.steam_sync_id_input.push_str(ch);
+                    } else if self.steam_sync_key_focused && self.steam_sync_key_input.len() < 64 {
+                        self.steam_sync_key_input.push_str(ch);
+                    }
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if self.detail_game_settings_modal_open && self.game_settings_args_focused {
+            match key {
+                "escape" => {
+                    self.game_settings_args_focused = false;
+                    cx.notify();
+                    return;
+                }
+                "enter" => {
+                    self.save_game_settings_modal(cx);
+                    return;
+                }
+                "backspace" => {
+                    self.detail_game_settings.launch_args.pop();
+                    cx.notify();
+                    return;
+                }
+                "space" => {
+                    if self.detail_game_settings.launch_args.len() < 240 {
+                        self.detail_game_settings.launch_args.push(' ');
+                        cx.notify();
+                    }
+                    return;
+                }
+                ch if ch.len() == 1 && !ev.keystroke.modifiers.control => {
+                    if self.detail_game_settings.launch_args.len() < 240 {
+                        self.detail_game_settings.launch_args.push_str(ch);
+                        cx.notify();
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if self.scan_drives_modal_open && self.scan_drive_path_focused {
+            match key {
+                "escape" => {
+                    self.scan_drive_path_focused = false;
+                    cx.notify();
+                    return;
+                }
+                "enter" => {
+                    let p = self.scan_drive_path_input.clone();
+                    self.run_drive_scan(p, cx);
+                    return;
+                }
+                "backspace" => {
+                    self.scan_drive_path_input.pop();
+                    cx.notify();
+                    return;
+                }
+                "space" => {
+                    if self.scan_drive_path_input.len() < 260 {
+                        self.scan_drive_path_input.push(' ');
+                        cx.notify();
+                    }
+                    return;
+                }
+                ch if ch.len() == 1 && !ev.keystroke.modifiers.control => {
+                    if self.scan_drive_path_input.len() < 260 {
+                        self.scan_drive_path_input.push_str(ch);
+                        cx.notify();
+                    }
                     return;
                 }
                 _ => {}
@@ -4638,6 +5518,7 @@ fn main() -> anyhow::Result<()> {
     };
     let initial_detail_appid = cli.detail_appid;
     let initial_detail_modal = cli.detail_modal.clone();
+    let initial_library_modal = cli.library_modal.clone();
     let initial_open_uri = cli.open_uri.clone();
     let initial_tile = cli.tile;
     let win_w = cli.width;
@@ -4668,6 +5549,7 @@ fn main() -> anyhow::Result<()> {
                             initial_appearance_tab,
                             initial_detail_appid,
                             initial_detail_modal,
+                            initial_library_modal,
                             initial_open_uri,
                         },
                         window,

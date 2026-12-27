@@ -5,7 +5,7 @@ use rusqlite::{Connection, TransactionBehavior};
 use crate::error::DbError;
 
 /// Latest schema version bundled in this build.
-pub const LATEST_SCHEMA_VERSION: u32 = 1;
+pub const LATEST_SCHEMA_VERSION: u32 = 2;
 
 const MIGRATION_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS games (
@@ -112,6 +112,24 @@ CREATE TABLE IF NOT EXISTS souvenirs (
 CREATE INDEX IF NOT EXISTS idx_souvenirs_game ON souvenirs(game_key);
 "#;
 
+const MIGRATION_V2: &str = r#"
+CREATE TABLE IF NOT EXISTS game_settings (
+    game_key        TEXT PRIMARY KEY,
+    proton_version  TEXT,
+    umu_game_id     TEXT,
+    use_gamemode    INTEGER NOT NULL DEFAULT 1,
+    use_mangohud    INTEGER NOT NULL DEFAULT 0,
+    use_gamescope   INTEGER NOT NULL DEFAULT 0,
+    gamescope_w     INTEGER NOT NULL DEFAULT 1920,
+    gamescope_h     INTEGER NOT NULL DEFAULT 1080,
+    gamescope_hz    INTEGER NOT NULL DEFAULT 60,
+    gamescope_hdr   INTEGER NOT NULL DEFAULT 0,
+    upscaling_mode  TEXT NOT NULL DEFAULT 'auto',
+    safe_mode       INTEGER NOT NULL DEFAULT 0,
+    launch_args     TEXT NOT NULL DEFAULT ''
+);
+"#;
+
 /// Applies pending schema migrations atomically and returns the resulting schema version.
 pub fn migrate(conn: &mut Connection, now_unix: i64) -> Result<u32, DbError> {
     conn.execute_batch(
@@ -133,6 +151,16 @@ pub fn migrate(conn: &mut Connection, now_unix: i64) -> Result<u32, DbError> {
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
             rusqlite::params![1u32, now_unix],
+        )?;
+        tx.commit()?;
+    }
+
+    if current < 2 {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(MIGRATION_V2)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+            rusqlite::params![2u32, now_unix],
         )?;
         tx.commit()?;
     }

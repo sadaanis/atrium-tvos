@@ -4,9 +4,9 @@
 //! and gracefully falls back to clean offline defaults if `atrium-tvd` is not running.
 
 use atrium_ipc::dbus::{
-    BUS_TVD, IFACE_DOWNLOADS, IFACE_GAME_LAUNCHER, IFACE_HARDWARE, IFACE_MEDIA, IFACE_SYSTEM,
-    IFACE_USER_MANAGER, PATH_DOWNLOADS, PATH_GAME_LAUNCHER, PATH_HARDWARE, PATH_MEDIA, PATH_SYSTEM,
-    PATH_USER_MANAGER,
+    BUS_TVD, IFACE_COMPAT, IFACE_DOWNLOADS, IFACE_GAME_LAUNCHER, IFACE_HARDWARE, IFACE_MEDIA,
+    IFACE_SYSTEM, IFACE_USER_MANAGER, PATH_COMPAT, PATH_DOWNLOADS, PATH_GAME_LAUNCHER,
+    PATH_HARDWARE, PATH_MEDIA, PATH_SYSTEM, PATH_USER_MANAGER,
 };
 use atrium_ipc::{AiTier, EacDiagnostic, FeatureFlags, GpuInfo, LaunchPlan, UserProfile};
 use serde::{Deserialize, Serialize};
@@ -56,6 +56,99 @@ pub struct DebridTestOutcome {
     pub username: Option<String>,
     pub premium: bool,
     pub message: String,
+}
+
+/// Host Linux gaming tool availability returned by `org.atrium.Compat.ProbeCompatToolsJson`.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct HostCompatTools {
+    pub legendary: bool,
+    pub legendary_path: Option<String>,
+    pub umu_run: bool,
+    pub umu_run_path: Option<String>,
+    pub winetricks: bool,
+    pub gamemoderun: bool,
+    pub mangohud: bool,
+    pub gamescope: bool,
+}
+
+/// Isolated Legendary / Epic auth state returned by `GetEpicStatusJson`.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct EpicAuthStatus {
+    pub legendary_installed: bool,
+    pub legendary_path: Option<String>,
+    pub config_dir: String,
+    pub authenticated: bool,
+    pub display_name: Option<String>,
+    pub account_id: Option<String>,
+    pub login_url: String,
+}
+
+/// Epic owned/installed game row returned by `SyncEpicLibraryJson`.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct EpicGameInfo {
+    pub app_name: String,
+    pub title: String,
+    pub installed: bool,
+    pub install_path: Option<String>,
+    pub install_size: u64,
+    pub version: Option<String>,
+    pub update_available: bool,
+    pub executable: Option<String>,
+    pub cover_url: Option<String>,
+}
+
+/// Installed local Proton tool returned by `ListInstalledProtonsJson`.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct InstalledProton {
+    pub name: String,
+    pub path: String,
+    pub is_default: bool,
+    pub removable: bool,
+}
+
+/// GitHub Proton release entry returned by `FetchProtonReleasesJson`.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ProtonRelease {
+    pub repo: String,
+    pub family: String,
+    pub tag: String,
+    pub published_date: String,
+    pub download_url: String,
+    pub sha512_url: Option<String>,
+    pub size_bytes: u64,
+    pub installed: bool,
+}
+
+/// Candidate mount root returned by `ListScanRootsJson`.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ScanRoot {
+    pub label: String,
+    pub path: String,
+}
+
+/// Discovered game row returned by `ScanDriveJson`.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct DiscoveredGame {
+    pub id: String,
+    pub source: String,
+    pub external_id: String,
+    pub title: String,
+    pub install_path: String,
+    pub executable: Option<String>,
+}
+
+/// Live background progress row returned by `ListCompatJobsJson`.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct CompatJobStatus {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub status: String,
+    pub progress: f32,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+    pub detail: String,
+    pub error: Option<String>,
 }
 
 /// Lightweight async wrapper around `org.atrium.Tvd`.
@@ -555,6 +648,197 @@ impl TvdClient {
             .deserialize()
             .map_err(|e| format!("decode error: {e}"))?;
         serde_json::from_str(&raw).map_err(|e| format!("parse error: {e}"))
+    }
+
+    pub async fn probe_compat_tools(&self) -> HostCompatTools {
+        self.call_compat_json("ProbeCompatToolsJson")
+            .await
+            .unwrap_or_default()
+    }
+
+    pub async fn get_epic_status(&self) -> EpicAuthStatus {
+        self.call_compat_json("GetEpicStatusJson")
+            .await
+            .unwrap_or_default()
+    }
+
+    pub async fn install_legendary(&self) -> Result<String, String> {
+        self.call_compat_str("InstallLegendary", &()).await
+    }
+
+    pub async fn epic_auth_with_code(&self, code: &str) -> Result<EpicAuthStatus, String> {
+        let raw = self.call_compat_str("EpicAuthWithCode", &(code,)).await?;
+        serde_json::from_str(&raw).map_err(|e| format!("parse error: {e}"))
+    }
+
+    pub async fn epic_sign_out(&self) -> Result<(), String> {
+        self.conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_COMPAT,
+                Some(IFACE_COMPAT),
+                "EpicSignOut",
+                &(),
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| format!("EpicSignOut failed: {e}"))
+    }
+
+    pub async fn sync_epic_library(&self) -> Result<Vec<EpicGameInfo>, String> {
+        let raw = self.call_compat_str("SyncEpicLibraryJson", &()).await?;
+        serde_json::from_str(&raw).map_err(|e| format!("parse error: {e}"))
+    }
+
+    pub async fn install_epic_game(
+        &self,
+        app_name: &str,
+        title: &str,
+        install_dir: &str,
+    ) -> Result<String, String> {
+        self.call_compat_str("InstallEpicGame", &(app_name, title, install_dir))
+            .await
+    }
+
+    pub async fn verify_epic_game(&self, app_name: &str, title: &str) -> Result<String, String> {
+        self.call_compat_str("VerifyEpicGame", &(app_name, title))
+            .await
+    }
+
+    pub async fn launch_epic_game(&self, app_name: &str, title: &str) -> Result<String, String> {
+        self.call_compat_str("LaunchEpicGame", &(app_name, title))
+            .await
+    }
+
+    pub async fn launch_with_umu(&self, payload_json: &str) -> Result<String, String> {
+        self.call_compat_str("LaunchWithUmu", &(payload_json,))
+            .await
+    }
+
+    pub async fn run_winetricks(&self, game_key: &str, verb: &str) -> Result<String, String> {
+        self.call_compat_str("RunWinetricks", &(game_key, verb))
+            .await
+    }
+
+    pub async fn list_installed_protons(&self) -> Vec<InstalledProton> {
+        self.call_compat_json("ListInstalledProtonsJson")
+            .await
+            .unwrap_or_default()
+    }
+
+    pub async fn set_default_proton(&self, name: &str) -> Result<(), String> {
+        self.conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_COMPAT,
+                Some(IFACE_COMPAT),
+                "SetDefaultProton",
+                &(name,),
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| format!("SetDefaultProton failed: {e}"))
+    }
+
+    pub async fn fetch_proton_releases(&self) -> Result<Vec<ProtonRelease>, String> {
+        let raw = self.call_compat_str("FetchProtonReleasesJson", &()).await?;
+        serde_json::from_str(&raw).map_err(|e| format!("parse error: {e}"))
+    }
+
+    pub async fn install_proton_release(
+        &self,
+        tag: &str,
+        download_url: &str,
+        sha512_url: &str,
+    ) -> Result<String, String> {
+        self.call_compat_str("InstallProtonRelease", &(tag, download_url, sha512_url))
+            .await
+    }
+
+    pub async fn remove_proton_version(&self, name: &str) -> Result<(), String> {
+        self.conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_COMPAT,
+                Some(IFACE_COMPAT),
+                "RemoveProtonVersion",
+                &(name,),
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| format!("RemoveProtonVersion failed: {e}"))
+    }
+
+    pub async fn list_scan_roots(&self) -> Vec<ScanRoot> {
+        self.call_compat_json("ListScanRootsJson")
+            .await
+            .unwrap_or_default()
+    }
+
+    pub async fn scan_drive(&self, path: &str) -> Result<Vec<DiscoveredGame>, String> {
+        let raw = self.call_compat_str("ScanDriveJson", &(path,)).await?;
+        serde_json::from_str(&raw).map_err(|e| format!("parse error: {e}"))
+    }
+
+    pub async fn import_discovered_games(&self, games: &[DiscoveredGame]) -> Result<u32, String> {
+        let payload = serde_json::to_string(games).map_err(|e| e.to_string())?;
+        let reply = self
+            .conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_COMPAT,
+                Some(IFACE_COMPAT),
+                "ImportDiscoveredGamesJson",
+                &(payload,),
+            )
+            .await
+            .map_err(|e| format!("ImportDiscoveredGamesJson failed: {e}"))?;
+        reply
+            .body()
+            .deserialize::<u32>()
+            .map_err(|e| format!("decode error: {e}"))
+    }
+
+    pub async fn list_compat_jobs(&self) -> Vec<CompatJobStatus> {
+        self.call_compat_json("ListCompatJobsJson")
+            .await
+            .unwrap_or_default()
+    }
+
+    pub async fn cancel_compat_job(&self, id: &str) -> bool {
+        self.conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_COMPAT,
+                Some(IFACE_COMPAT),
+                "CancelCompatJob",
+                &(id,),
+            )
+            .await
+            .ok()
+            .and_then(|r| r.body().deserialize::<bool>().ok())
+            .unwrap_or(false)
+    }
+
+    async fn call_compat_str<B: serde::Serialize + zbus::zvariant::DynamicType>(
+        &self,
+        method: &str,
+        body: &B,
+    ) -> Result<String, String> {
+        let reply = self
+            .conn
+            .call_method(Some(BUS_TVD), PATH_COMPAT, Some(IFACE_COMPAT), method, body)
+            .await
+            .map_err(|e| format!("{method} failed: {e}"))?;
+        reply
+            .body()
+            .deserialize::<String>()
+            .map_err(|e| format!("decode error: {e}"))
+    }
+
+    async fn call_compat_json<T: serde::de::DeserializeOwned>(&self, method: &str) -> Option<T> {
+        let raw = self.call_compat_str(method, &()).await.ok()?;
+        serde_json::from_str(&raw).ok()
     }
 }
 

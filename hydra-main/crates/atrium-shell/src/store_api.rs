@@ -301,7 +301,6 @@ const FLATHUB_TV_IDS: &[&str] = &[
     "com.spotify.Client",
     "dev.vencord.Vesktop",
     "com.github.iwalton3.jellyfin-media-player",
-    "com.heroicgameslauncher.hgl",
     "org.videolan.VLC",
 ];
 

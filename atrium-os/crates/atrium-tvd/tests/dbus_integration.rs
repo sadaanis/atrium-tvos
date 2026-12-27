@@ -4,9 +4,9 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use atrium_ipc::dbus::{
-    BUS_TVD, IFACE_DOWNLOADS, IFACE_GAME_LAUNCHER, IFACE_HARDWARE, IFACE_SYSTEM,
-    IFACE_USER_MANAGER, PATH_DOWNLOADS, PATH_GAME_LAUNCHER, PATH_HARDWARE, PATH_SYSTEM,
-    PATH_USER_MANAGER,
+    BUS_TVD, IFACE_COMPAT, IFACE_DOWNLOADS, IFACE_GAME_LAUNCHER, IFACE_HARDWARE, IFACE_SYSTEM,
+    IFACE_USER_MANAGER, PATH_COMPAT, PATH_DOWNLOADS, PATH_GAME_LAUNCHER, PATH_HARDWARE,
+    PATH_SYSTEM, PATH_USER_MANAGER,
 };
 
 struct Guard(Child);
@@ -164,4 +164,17 @@ async fn atrium_tvd_serves_all_interfaces_on_session_bus() {
         )
         .await;
     assert!(policy.is_ok());
+
+    for method in [
+        "ProbeCompatToolsJson",
+        "GetEpicStatusJson",
+        "ListInstalledProtonsJson",
+        "ListScanRootsJson",
+        "ListCompatJobsJson",
+    ] {
+        let reply = conn
+            .call_method(Some(BUS_TVD), PATH_COMPAT, Some(IFACE_COMPAT), method, &())
+            .await;
+        assert!(reply.is_ok(), "Compat method {method} failed");
+    }
 }

@@ -9,6 +9,7 @@ pub const PATH_GAME_LAUNCHER: &str = "/org/atrium/GameLauncher";
 pub const PATH_MEDIA: &str = "/org/atrium/Media";
 pub const PATH_HARDWARE: &str = "/org/atrium/Hardware";
 pub const PATH_DOWNLOADS: &str = "/org/atrium/Downloads";
+pub const PATH_COMPAT: &str = "/org/atrium/Compat";
 pub const PATH_COMPOSITOR: &str = "/org/atrium/Compositor";
 
 pub const IFACE_SYSTEM: &str = "org.atrium.System";
@@ -17,6 +18,7 @@ pub const IFACE_GAME_LAUNCHER: &str = "org.atrium.GameLauncher";
 pub const IFACE_MEDIA: &str = "org.atrium.Media";
 pub const IFACE_HARDWARE: &str = "org.atrium.Hardware";
 pub const IFACE_DOWNLOADS: &str = "org.atrium.Downloads";
+pub const IFACE_COMPAT: &str = "org.atrium.Compat";
 pub const IFACE_COMPOSITOR: &str = "org.atrium.Compositor";
 
 pub const INPUTPLUMBER_BUS: &str = "org.shadowblip.InputPlumber";

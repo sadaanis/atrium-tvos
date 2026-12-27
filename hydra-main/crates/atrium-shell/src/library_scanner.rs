@@ -2,7 +2,8 @@
 //!
 //! Scans:
 //! - Steam library manifests (`libraryfolders.vdf` + `appmanifest_*.acf`) with local + CDN art
-//! - Heroic / Legendary Epic installs (`installed.json`)
+//! - Native Legendary Epic installs (`~/.config/atrium/legendary/installed.json`)
+//! - Imported Drive Scanner & Steam Web API owned entries from `atrium.db`
 //! - Atrium / Hydra local manifests (`~/.local/share/atrium/games.json`)
 //! - System and user Flatpak apps (`flatpak list --app`), resolving PNG + SVG icons cleanly and
 //!   classifying desktop utilities/IDEs so they never pollute the Home gaming hero.
@@ -61,6 +62,8 @@ pub struct InstalledItem {
     pub synopsis: String,
     pub install_dir: Option<PathBuf>,
     pub steam_appid: Option<u32>,
+    pub epic_app_name: Option<String>,
+    pub executable_path: Option<PathBuf>,
     pub flatpak_id: Option<String>,
     pub exec_cmd: Option<Vec<String>>,
     pub cover_key: Option<String>,
@@ -92,7 +95,6 @@ const TV_MEDIA_GAMING_ALLOWLIST: &[&str] = &[
     "vesktop",
     "discord",
     "steam",
-    "heroic",
     "lutris",
     "bottles",
     "prismlauncher",
@@ -114,11 +116,12 @@ pub fn scan_installed_library() -> Vec<InstalledItem> {
 
     if let Some(h) = &home {
         items.extend(scan_steam_games(h));
-        items.extend(scan_heroic_epic(h));
+        items.extend(scan_legendary_epic(h));
         items.extend(scan_atrium_manifest(
             &h.join(".local/share/atrium/games.json"),
         ));
     }
+    items.extend(scan_db_imported_games());
     items.extend(scan_atrium_manifest(Path::new(
         "/var/lib/atrium/games/manifest.json",
     )));
@@ -396,6 +399,8 @@ fn scan_steam_games(home: &Path) -> Vec<InstalledItem> {
                 synopsis: String::new(),
                 install_dir,
                 steam_appid: Some(appid),
+                epic_app_name: None,
+                executable_path: None,
                 flatpak_id: None,
                 exec_cmd: Some(vec![
                     "steam".into(),
@@ -416,11 +421,17 @@ fn scan_steam_games(home: &Path) -> Vec<InstalledItem> {
     out
 }
 
-fn scan_heroic_epic(home: &Path) -> Vec<InstalledItem> {
-    let paths = [
-        home.join(".config/heroic/legendaryConfig/legendary/installed.json"),
-        home.join(".config/legendary/installed.json"),
-    ];
+fn scan_legendary_epic(home: &Path) -> Vec<InstalledItem> {
+    let mut paths = vec![home.join(".config/atrium/legendary/installed.json")];
+    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME")
+        && !xdg.is_empty()
+    {
+        paths.insert(
+            0,
+            PathBuf::from(xdg).join("atrium/legendary/installed.json"),
+        );
+    }
+    paths.push(home.join(".config/legendary/installed.json"));
     let mut out = Vec::new();
     for path in paths {
         let Ok(raw) = fs::read_to_string(&path) else {
@@ -436,11 +447,15 @@ fn scan_heroic_epic(home: &Path) -> Vec<InstalledItem> {
             let title = entry["title"].as_str().unwrap_or(app_name).to_string();
             let size_bytes = entry["install_size"].as_u64().unwrap_or(0);
             let install_dir = entry["install_path"].as_str().map(PathBuf::from);
+            let executable_path = match (&install_dir, entry["executable"].as_str()) {
+                (Some(d), Some(e)) => Some(d.join(e.replace('\\', "/"))),
+                _ => None,
+            };
             out.push(InstalledItem {
                 id: format!("epic:{app_name}"),
                 title,
                 source: SourceKind::Epic,
-                runtime: "Legendary".to_string(),
+                runtime: "UMU / Legendary".to_string(),
                 size_bytes,
                 size_label: format_bytes(size_bytes),
                 playtime_label: "Installed".to_string(),
@@ -448,8 +463,10 @@ fn scan_heroic_epic(home: &Path) -> Vec<InstalledItem> {
                 synopsis: format!("Installed from Epic Games ({app_name})."),
                 install_dir,
                 steam_appid: None,
+                epic_app_name: Some(app_name.clone()),
+                executable_path,
                 flatpak_id: None,
-                exec_cmd: Some(vec!["heroic".into(), format!("heroic://launch/{app_name}")]),
+                exec_cmd: None,
                 cover_key: None,
                 hero_key: None,
                 screenshots: Vec::new(),
@@ -461,6 +478,172 @@ fn scan_heroic_epic(home: &Path) -> Vec<InstalledItem> {
         }
     }
     out
+}
+
+fn scan_db_imported_games() -> Vec<InstalledItem> {
+    let Ok((db, _)) = atrium_db::AtriumDb::open_default() else {
+        return Vec::new();
+    };
+    let Ok(rows) = db.list_games() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for g in rows {
+        let source = match g.source.to_ascii_lowercase().as_str() {
+            "steam" => SourceKind::Steam,
+            "epic" => SourceKind::Epic,
+            "flathub" => SourceKind::Flathub,
+            "open source" => SourceKind::OpenSource,
+            _ => SourceKind::Hydra,
+        };
+        if source == SourceKind::Flathub {
+            continue;
+        }
+        let steam_appid = (source == SourceKind::Steam)
+            .then(|| g.external_id.parse::<u32>().ok())
+            .flatten();
+        let epic_app_name = (source == SourceKind::Epic).then(|| g.external_id.clone());
+        let executable_path = g.executable.as_deref().map(PathBuf::from);
+        let install_dir = g.install_path.as_deref().map(PathBuf::from);
+        let runtime = match source {
+            SourceKind::Steam => "Proton",
+            SourceKind::Epic => "UMU / Legendary",
+            _ => "UMU / Proton",
+        };
+        out.push(InstalledItem {
+            id: g.id,
+            title: g.title,
+            source,
+            runtime: runtime.to_string(),
+            size_bytes: 0,
+            size_label: if install_dir.is_some() {
+                "Installed".to_string()
+            } else {
+                "Owned".to_string()
+            },
+            playtime_label: if g.playtime_secs > 0 {
+                format!("{:.1} hrs", g.playtime_secs as f64 / 3600.0)
+            } else {
+                "Library".to_string()
+            },
+            genre_meta: "Game".to_string(),
+            synopsis: String::new(),
+            install_dir,
+            steam_appid,
+            epic_app_name,
+            executable_path,
+            flatpak_id: None,
+            exec_cmd: None,
+            cover_key: None,
+            hero_key: None,
+            screenshots: Vec::new(),
+            favorite: g.is_favorite,
+            eac_protected: false,
+            is_desktop_utility: false,
+            steam_achievements: None,
+        });
+    }
+    out
+}
+
+/// Optional Steam Web API config stored locally (`0600`) for owned-game syncing.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct SteamWebSyncConfig {
+    pub api_key: String,
+    pub steam_id64: String,
+}
+
+#[must_use]
+pub fn steam_sync_config_path() -> PathBuf {
+    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME")
+        && !xdg.is_empty()
+    {
+        return PathBuf::from(xdg).join("atrium/steam_sync.json");
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    PathBuf::from(home).join(".config/atrium/steam_sync.json")
+}
+
+#[must_use]
+pub fn load_steam_sync_config() -> SteamWebSyncConfig {
+    fs::read_to_string(steam_sync_config_path())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_steam_sync_config(cfg: &SteamWebSyncConfig) -> Result<(), String> {
+    let path = steam_sync_config_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("mkdir steam config: {e}"))?;
+    }
+    let body = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
+    fs::write(&path, body).map_err(|e| format!("write steam config: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+/// Fetches owned Steam titles via `IPlayerService/GetOwnedGames/v1` and merges into `atrium.db`.
+pub async fn sync_steam_owned_games(api_key: &str, steam_id64: &str) -> Result<usize, String> {
+    let key = api_key.trim();
+    let sid = steam_id64.trim();
+    if key.is_empty() || sid.is_empty() {
+        return Err("Enter both Steam Web API key and 64-bit Steam ID".to_string());
+    }
+    let client = reqwest::Client::builder()
+        .user_agent("AtriumTVOS/1.0")
+        .timeout(std::time::Duration::from_secs(12))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let url = format!(
+        "https://api.steampowered.com/IPlayerService/GetOwnedGames/v1/?key={key}&steamid={sid}&include_appinfo=true&include_played_free_games=true"
+    );
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("Steam Web API failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Steam Web API returned HTTP {}", resp.status()));
+    }
+    let val: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Parse Steam response failed: {e}"))?;
+    let games = val["response"]["games"]
+        .as_array()
+        .ok_or_else(|| "Steam profile game list is private or empty".to_string())?;
+    let (db, _) = atrium_db::AtriumDb::open_default().map_err(|e| e.to_string())?;
+    let mut synced = 0usize;
+    for g in games {
+        let Some(appid) = g["appid"].as_u64() else {
+            continue;
+        };
+        let Some(title) = g["name"].as_str() else {
+            continue;
+        };
+        let playtime_mins = g["playtime_forever"].as_i64().unwrap_or(0);
+        let _ = db.upsert_game(&atrium_db::GameRecord {
+            id: format!("steam:{appid}"),
+            source: "steam".to_string(),
+            external_id: appid.to_string(),
+            title: title.to_string(),
+            install_path: None,
+            executable: None,
+            prefix_path: None,
+            playtime_secs: playtime_mins.saturating_mul(60),
+            last_played: None,
+            is_favorite: false,
+            proton_version: None,
+            umu_game_id: None,
+        });
+        synced += 1;
+    }
+    Ok(synced)
 }
 
 fn scan_atrium_manifest(path: &Path) -> Vec<InstalledItem> {
@@ -501,6 +684,8 @@ fn scan_atrium_manifest(path: &Path) -> Vec<InstalledItem> {
                     .to_string(),
                 install_dir: v["install_dir"].as_str().map(PathBuf::from),
                 steam_appid: None,
+                epic_app_name: None,
+                executable_path: exec_cmd.as_ref().and_then(|c| c.first()).map(PathBuf::from),
                 flatpak_id: None,
                 exec_cmd,
                 cover_key: None,
@@ -589,6 +774,8 @@ fn scan_flatpaks(home: Option<&Path>) -> Vec<InstalledItem> {
             synopsis: format!("Installed application ({app_id})."),
             install_dir: None,
             steam_appid: None,
+            epic_app_name: None,
+            executable_path: None,
             flatpak_id: Some(app_id.to_string()),
             exec_cmd: Some(vec!["flatpak".into(), "run".into(), app_id.to_string()]),
             cover_key: cover_key.clone(),

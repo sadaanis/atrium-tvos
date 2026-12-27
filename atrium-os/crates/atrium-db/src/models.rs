@@ -33,6 +33,44 @@ pub struct GameRecord {
     pub umu_game_id: Option<String>,
 }
 
+/// Per-game compatibility, runner, Gamescope, and upscaling settings (`game_settings`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameSettingsRecord {
+    pub game_key: String,
+    pub proton_version: Option<String>,
+    pub umu_game_id: Option<String>,
+    pub use_gamemode: bool,
+    pub use_mangohud: bool,
+    pub use_gamescope: bool,
+    pub gamescope_w: u32,
+    pub gamescope_h: u32,
+    pub gamescope_hz: u32,
+    pub gamescope_hdr: bool,
+    pub upscaling_mode: String,
+    pub safe_mode: bool,
+    pub launch_args: String,
+}
+
+impl Default for GameSettingsRecord {
+    fn default() -> Self {
+        Self {
+            game_key: String::new(),
+            proton_version: None,
+            umu_game_id: None,
+            use_gamemode: true,
+            use_mangohud: false,
+            use_gamescope: false,
+            gamescope_w: 1920,
+            gamescope_h: 1080,
+            gamescope_hz: 60,
+            gamescope_hdr: false,
+            upscaling_mode: "auto".to_string(),
+            safe_mode: false,
+            launch_args: String::new(),
+        }
+    }
+}
+
 /// Cached API/Store metadata row with explicit TTL in `metadata_cache`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MetadataCacheEntry {

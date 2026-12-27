@@ -143,7 +143,23 @@ impl AtriumShellView {
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(s.px(22.0))
+                            .gap(s.px(16.0))
+                            .child(
+                                components::glass_pill_button(
+                                    "Scan Drives",
+                                    Some("hard-drive"),
+                                    false,
+                                    s,
+                                    opaque,
+                                )
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(|v, _, _, cx| {
+                                        v.open_scan_drives_modal(cx);
+                                    }),
+                                ),
+                            )
                             .child(
                                 div()
                                     .cursor_pointer()
@@ -259,6 +275,303 @@ impl AtriumShellView {
                 s,
                 opaque,
             ))
+            .when(self.scan_drives_modal_open, |d| {
+                d.child(self.render_scan_drives_modal(s, opaque, cx))
+            })
+    }
+
+    fn render_scan_drives_modal(
+        &self,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let path_display = if self.scan_drive_path_input.is_empty() {
+            "/path/to/games/folder".to_string()
+        } else if self.scan_drive_path_focused {
+            format!("{}|", self.scan_drive_path_input)
+        } else {
+            self.scan_drive_path_input.clone()
+        };
+
+        div()
+            .absolute()
+            .inset_0()
+            .bg(theme::scrim_deep())
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(s.px(32.0))
+            .child(
+                components::glass_surface(GlassVariant::Panel, s, opaque)
+                    .w(s.px(920.0))
+                    .max_w(gpui::relative(0.92))
+                    .max_h(s.px(780.0))
+                    .p(s.px(26.0))
+                    .flex()
+                    .flex_col()
+                    .gap(s.px(16.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(s.px(4.0))
+                                    .child(s.title_page(div()).child("Scan Drives for Games"))
+                                    .child(s.caption_meta(div()).child(
+                                        "Auto-discover Steam libraries, Epic (.egstore), and standalone PC games into your library.",
+                                    )),
+                            )
+                            .child(
+                                components::glass_pill_button("Close", None, false, s, opaque)
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(|v, _, _, cx| {
+                                            v.close_scan_drives_modal(cx);
+                                        }),
+                                    ),
+                            ),
+                    )
+                    // Detected Mount Points
+                    .when(!self.scan_roots.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .gap(s.px(8.0))
+                                .children(self.scan_roots.iter().map(|root| {
+                                    let rpath = root.path.clone();
+                                    let active = self.scan_drive_path_input == root.path;
+                                    components::glass_pill_button(
+                                        &root.label,
+                                        Some("hard-drive"),
+                                        active,
+                                        s,
+                                        opaque,
+                                    )
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(move |v, _, _, cx| {
+                                            v.scan_drive_path_input = rpath.clone();
+                                            v.run_drive_scan(rpath.clone(), cx);
+                                        }),
+                                    )
+                                })),
+                        )
+                    })
+                    // Custom Path Input + Scan Button
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(s.px(12.0))
+                            .child(
+                                components::apply_focus_border(
+                                    components::glass_surface(GlassVariant::Pill, s, opaque)
+                                        .flex_1()
+                                        .min_w_0()
+                                        .h(s.px(40.0))
+                                        .px(s.px(16.0))
+                                        .flex()
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Left,
+                                            cx.listener(|v, _, _, cx| {
+                                                v.scan_drive_path_focused = true;
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(s.px(13.0))
+                                                .text_color(if self.scan_drive_path_input.is_empty()
+                                                {
+                                                    theme::text_muted()
+                                                } else {
+                                                    theme::text_primary()
+                                                })
+                                                .child(path_display),
+                                        ),
+                                    self.scan_drive_path_focused,
+                                ),
+                            )
+                            .child(
+                                components::primary_pill_button(
+                                    if self.scan_drive_loading {
+                                        "Scanning…"
+                                    } else {
+                                        "Scan"
+                                    },
+                                    Some("search"),
+                                    false,
+                                    false,
+                                    s,
+                                )
+                                .flex_none()
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(|v, _, _, cx| {
+                                        let p = v.scan_drive_path_input.clone();
+                                        v.run_drive_scan(p, cx);
+                                    }),
+                                ),
+                            ),
+                    )
+                    // Results List
+                    .child(if self.scan_drive_loading {
+                        components::empty_state_card(
+                            "hard-drive",
+                            "Scanning Directory…",
+                            "Checking for Steam manifests, Epic .egstore folders, and PC executables.",
+                            s,
+                            opaque,
+                        )
+                        .into_any_element()
+                    } else if self.scan_discovered.is_empty() {
+                        components::empty_state_card(
+                            "hard-drive",
+                            "No Games Scanned Yet",
+                            "Pick a detected drive chip above or enter any folder path and click Scan.",
+                            s,
+                            opaque,
+                        )
+                        .into_any_element()
+                    } else {
+                        div()
+                            .id("scan-discovered-scroll")
+                            .flex_1()
+                            .min_h(s.px(180.0))
+                            .max_h(s.px(420.0))
+                            .overflow_y_scroll()
+                            .pr(s.px(6.0))
+                            .flex()
+                            .flex_col()
+                            .gap(s.px(8.0))
+                            .children(self.scan_discovered.iter().map(|g| {
+                                let gid = g.id.clone();
+                                let selected = self.scan_selected_ids.contains(&gid);
+                                let sub = g
+                                    .executable
+                                    .clone()
+                                    .unwrap_or_else(|| g.install_path.clone());
+                                components::glass_surface(GlassVariant::Card, s, opaque)
+                                    .w_full()
+                                    .flex_none()
+                                    .px(s.px(16.0))
+                                    .py(s.px(12.0))
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(s.px(12.0))
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(move |v, _, _, cx| {
+                                            if !v.scan_selected_ids.remove(&gid) {
+                                                v.scan_selected_ids.insert(gid.clone());
+                                            }
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(s.px(12.0))
+                                            .child(if selected {
+                                                theme::icon_svg("check-circle", s.px(18.0), true)
+                                                    .into_any_element()
+                                            } else {
+                                                div()
+                                                    .size(s.px(18.0))
+                                                    .rounded(s.r_pill())
+                                                    .border_1()
+                                                    .border_color(theme::border_sheen())
+                                                    .into_any_element()
+                                            })
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap(s.px(2.0))
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_row()
+                                                            .items_center()
+                                                            .gap(s.px(8.0))
+                                                            .child(
+                                                                s.title_card(div())
+                                                                    .truncate()
+                                                                    .child(g.title.clone()),
+                                                            )
+                                                            .child(components::badge_pill(
+                                                                &g.source.to_ascii_uppercase(),
+                                                                false,
+                                                                s,
+                                                            )),
+                                                    )
+                                                    .child(
+                                                        s.caption_meta(div())
+                                                            .truncate()
+                                                            .child(sub),
+                                                    ),
+                                            ),
+                                    )
+                            }))
+                            .into_any_element()
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                s.caption_meta(div())
+                                    .font_features(theme::tabular_nums())
+                                    .child(format!(
+                                        "{} selected of {} discovered",
+                                        self.scan_selected_ids.len(),
+                                        self.scan_discovered.len()
+                                    )),
+                            )
+                            .child(
+                                components::primary_pill_button(
+                                    "Add Selected to Library",
+                                    Some("plus"),
+                                    false,
+                                    false,
+                                    s,
+                                )
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(|v, _, _, cx| {
+                                        v.import_selected_discovered_games(cx);
+                                    }),
+                                ),
+                            ),
+                    ),
+            )
     }
 
     fn render_library_row(

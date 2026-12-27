@@ -502,11 +502,7 @@ impl AtriumShellView {
                                             .on_mouse_down(
                                                 gpui::MouseButton::Left,
                                                 cx.listener(|v, _, _, cx| {
-                                                    v.open_overlay(
-                                                        OverlayMode::ExpandedSidebar,
-                                                        "sidebar:nav:2",
-                                                        cx,
-                                                    );
+                                                    v.open_game_settings_modal(cx);
                                                 }),
                                             ),
                                         )
@@ -655,6 +651,8 @@ impl AtriumShellView {
             root = root.child(self.render_screenshot_lightbox(lb_idx, &screenshots, s, opaque, cx));
         } else if self.detail_artwork_modal_open {
             root = root.child(self.render_artwork_picker_modal(s, opaque, pointer_mode, cx));
+        } else if self.detail_game_settings_modal_open {
+            root = root.child(self.render_game_settings_modal(&title, s, opaque, cx));
         } else if self.detail_download_options_open {
             root = root.child(self.render_download_options_modal(
                 &title,
@@ -2042,6 +2040,445 @@ impl AtriumShellView {
                     )
             }))
             .into_any_element()
+    }
+
+    fn render_game_settings_modal(
+        &self,
+        title: &str,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let gs = &self.detail_game_settings;
+        let proton_label = gs
+            .proton_version
+            .clone()
+            .unwrap_or_else(|| "Auto (Global Default)".to_string());
+        let umu_label = gs
+            .umu_game_id
+            .clone()
+            .unwrap_or_else(|| "umu-default (auto lookup)".to_string());
+        let upscaler_label = match gs.upscaling_mode.as_str() {
+            "fsr4" => "FSR 4",
+            "xess" => "XeSS",
+            "dlss" => "DLSS",
+            "off" => "Off",
+            _ => "Auto",
+        };
+        let res_label = format!(
+            "{}x{} @ {} Hz",
+            gs.gamescope_w, gs.gamescope_h, gs.gamescope_hz
+        );
+        let args_display = if gs.launch_args.is_empty() {
+            "-novid -high  (optional custom arguments)".to_string()
+        } else if self.game_settings_args_focused {
+            format!("{}|", gs.launch_args)
+        } else {
+            gs.launch_args.clone()
+        };
+
+        div()
+            .absolute()
+            .inset_0()
+            .bg(theme::scrim_deep())
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(s.px(32.0))
+            .child(
+                components::glass_surface(GlassVariant::Panel, s, opaque)
+                    .w(s.px(880.0))
+                    .max_w(gpui::relative(0.92))
+                    .max_h(s.px(820.0))
+                    .p(s.px(26.0))
+                    .flex()
+                    .flex_col()
+                    .gap(s.px(14.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(s.px(4.0))
+                                    .child(s.title_page(div()).child("Per-Game Settings"))
+                                    .child(
+                                        s.caption_meta(div())
+                                            .child(format!("{title}  •  UMU ID: {umu_label}")),
+                                    ),
+                            )
+                            .child(
+                                components::glass_pill_button("Close", None, false, s, opaque)
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(|v, _, _, cx| {
+                                            v.close_game_settings_modal(cx);
+                                        }),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("per-game-settings-scroll")
+                            .flex_1()
+                            .min_h(s.px(240.0))
+                            .max_h(s.px(540.0))
+                            .overflow_y_scroll()
+                            .pr(s.px(6.0))
+                            .flex()
+                            .flex_col()
+                            .gap(s.px(10.0))
+                            // Proton Version selector
+                            .child(
+                                components::glass_surface(GlassVariant::Card, s, opaque)
+                                    .w_full()
+                                    .flex_none()
+                                    .px(s.px(18.0))
+                                    .py(s.px(14.0))
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(|v, _, _, cx| {
+                                            v.cycle_game_proton_version(cx);
+                                        }),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(s.px(12.0))
+                                            .child(theme::icon_svg("cpu", s.px(18.0), true))
+                                            .child(s.body(div()).child("Proton Version")),
+                                    )
+                                    .child(components::badge_pill(&proton_label, true, s)),
+                            )
+                            // Upscaler selector
+                            .child(
+                                components::glass_surface(GlassVariant::Card, s, opaque)
+                                    .w_full()
+                                    .flex_none()
+                                    .px(s.px(18.0))
+                                    .py(s.px(14.0))
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(|v, _, _, cx| {
+                                            v.cycle_game_upscaler(cx);
+                                        }),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(s.px(12.0))
+                                            .child(theme::icon_svg("monitor", s.px(18.0), false))
+                                            .child(s.body(div()).child("Upscaling Mode")),
+                                    )
+                                    .child(components::badge_pill(upscaler_label, false, s)),
+                            )
+                            // Toggles Grid (GameMode / MangoHud / Gamescope / HDR / Safe Mode)
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex_none()
+                                    .flex()
+                                    .flex_row()
+                                    .gap(s.px(10.0))
+                                    .child(
+                                        components::glass_surface(GlassVariant::Card, s, opaque)
+                                            .flex_1()
+                                            .px(s.px(18.0))
+                                            .py(s.px(12.0))
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_between()
+                                            .cursor_pointer()
+                                            .on_mouse_down(
+                                                gpui::MouseButton::Left,
+                                                cx.listener(|v, _, _, cx| {
+                                                    v.detail_game_settings.use_gamemode =
+                                                        !v.detail_game_settings.use_gamemode;
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .child(s.body(div()).child("GameMode"))
+                                            .child(components::monochrome_toggle(
+                                                gs.use_gamemode,
+                                                false,
+                                                s,
+                                            )),
+                                    )
+                                    .child(
+                                        components::glass_surface(GlassVariant::Card, s, opaque)
+                                            .flex_1()
+                                            .px(s.px(18.0))
+                                            .py(s.px(12.0))
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_between()
+                                            .cursor_pointer()
+                                            .on_mouse_down(
+                                                gpui::MouseButton::Left,
+                                                cx.listener(|v, _, _, cx| {
+                                                    v.detail_game_settings.use_mangohud =
+                                                        !v.detail_game_settings.use_mangohud;
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .child(s.body(div()).child("MangoHud"))
+                                            .child(components::monochrome_toggle(
+                                                gs.use_mangohud,
+                                                false,
+                                                s,
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex_none()
+                                    .flex()
+                                    .flex_row()
+                                    .gap(s.px(10.0))
+                                    .child(
+                                        components::glass_surface(GlassVariant::Card, s, opaque)
+                                            .flex_1()
+                                            .px(s.px(18.0))
+                                            .py(s.px(12.0))
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_between()
+                                            .cursor_pointer()
+                                            .on_mouse_down(
+                                                gpui::MouseButton::Left,
+                                                cx.listener(|v, _, _, cx| {
+                                                    v.detail_game_settings.use_gamescope =
+                                                        !v.detail_game_settings.use_gamescope;
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .child(s.body(div()).child("Gamescope"))
+                                            .child(components::monochrome_toggle(
+                                                gs.use_gamescope,
+                                                false,
+                                                s,
+                                            )),
+                                    )
+                                    .child(
+                                        components::glass_surface(GlassVariant::Card, s, opaque)
+                                            .flex_1()
+                                            .px(s.px(18.0))
+                                            .py(s.px(12.0))
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_between()
+                                            .cursor_pointer()
+                                            .on_mouse_down(
+                                                gpui::MouseButton::Left,
+                                                cx.listener(|v, _, _, cx| {
+                                                    v.detail_game_settings.safe_mode =
+                                                        !v.detail_game_settings.safe_mode;
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .child(s.body(div()).child("Anti-Cheat Safe Mode"))
+                                            .child(components::monochrome_toggle(
+                                                gs.safe_mode,
+                                                false,
+                                                s,
+                                            )),
+                                    ),
+                            )
+                            // Gamescope Output / HDR row
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex_none()
+                                    .flex()
+                                    .flex_row()
+                                    .gap(s.px(10.0))
+                                    .child(
+                                        components::glass_surface(GlassVariant::Card, s, opaque)
+                                            .flex_1()
+                                            .px(s.px(18.0))
+                                            .py(s.px(12.0))
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_between()
+                                            .cursor_pointer()
+                                            .on_mouse_down(
+                                                gpui::MouseButton::Left,
+                                                cx.listener(|v, _, _, cx| {
+                                                    v.cycle_game_gamescope_mode(cx);
+                                                }),
+                                            )
+                                            .child(s.body(div()).child("Gamescope Output"))
+                                            .child(
+                                                div().font_features(theme::tabular_nums()).child(
+                                                    components::badge_pill(&res_label, false, s),
+                                                ),
+                                            ),
+                                    )
+                                    .child(
+                                        components::glass_surface(GlassVariant::Card, s, opaque)
+                                            .flex_1()
+                                            .px(s.px(18.0))
+                                            .py(s.px(12.0))
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_between()
+                                            .cursor_pointer()
+                                            .on_mouse_down(
+                                                gpui::MouseButton::Left,
+                                                cx.listener(|v, _, _, cx| {
+                                                    v.detail_game_settings.gamescope_hdr =
+                                                        !v.detail_game_settings.gamescope_hdr;
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .child(s.body(div()).child("Gamescope HDR"))
+                                            .child(components::monochrome_toggle(
+                                                gs.gamescope_hdr,
+                                                false,
+                                                s,
+                                            )),
+                                    ),
+                            )
+                            // Custom Launch Arguments input
+                            .child(
+                                components::glass_surface(GlassVariant::Card, s, opaque)
+                                    .w_full()
+                                    .flex_none()
+                                    .px(s.px(18.0))
+                                    .py(s.px(12.0))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(s.px(8.0))
+                                    .child(s.micro_label(div()).child("CUSTOM LAUNCH ARGUMENTS"))
+                                    .child(components::apply_focus_border(
+                                        components::glass_surface(GlassVariant::Pill, s, opaque)
+                                            .w_full()
+                                            .h(s.px(38.0))
+                                            .px(s.px(16.0))
+                                            .flex()
+                                            .items_center()
+                                            .cursor_pointer()
+                                            .on_mouse_down(
+                                                gpui::MouseButton::Left,
+                                                cx.listener(|v, _, _, cx| {
+                                                    v.game_settings_args_focused = true;
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .text_size(s.px(13.0))
+                                                    .text_color(if gs.launch_args.is_empty() {
+                                                        theme::text_muted()
+                                                    } else {
+                                                        theme::text_primary()
+                                                    })
+                                                    .child(args_display),
+                                            ),
+                                        self.game_settings_args_focused,
+                                    )),
+                            )
+                            // Quick Winetricks row
+                            .child(
+                                components::glass_surface(GlassVariant::Card, s, opaque)
+                                    .w_full()
+                                    .flex_none()
+                                    .px(s.px(18.0))
+                                    .py(s.px(12.0))
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(s.px(12.0))
+                                    .child(s.body(div()).child("Prefix Winetricks"))
+                                    .child(
+                                        div().flex().flex_row().gap(s.px(8.0)).children(
+                                            [
+                                                ("vcrun2022", "vcrun2022"),
+                                                ("d3dcompiler_47", "d3dcompiler_47"),
+                                                ("gui", "Open GUI"),
+                                            ]
+                                            .into_iter()
+                                            .map(
+                                                |(verb, label)| {
+                                                    components::glass_pill_button(
+                                                        label, None, false, s, opaque,
+                                                    )
+                                                    .cursor_pointer()
+                                                    .on_mouse_down(
+                                                        gpui::MouseButton::Left,
+                                                        cx.listener(move |v, _, _, cx| {
+                                                            v.run_game_winetricks(verb, cx);
+                                                        }),
+                                                    )
+                                                },
+                                            ),
+                                        ),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_end()
+                            .gap(s.px(12.0))
+                            .child(
+                                components::glass_pill_button("Cancel", None, false, s, opaque)
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(|v, _, _, cx| {
+                                            v.close_game_settings_modal(cx);
+                                        }),
+                                    ),
+                            )
+                            .child(
+                                components::primary_pill_button(
+                                    "Save Settings",
+                                    Some("check-circle"),
+                                    true,
+                                    false,
+                                    s,
+                                )
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(|v, _, _, cx| {
+                                        v.save_game_settings_modal(cx);
+                                    }),
+                                ),
+                            ),
+                    ),
+            )
     }
 
     fn render_detail_empty(
