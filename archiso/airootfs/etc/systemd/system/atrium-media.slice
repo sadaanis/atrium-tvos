@@ -1,7 +1,8 @@
 [Unit]
-Description=Atrium TVOS Media Hub & Background Download Slice (throttled during gameplay)
-Before=slices.target
+Description=Atrium TVOS Background Media Automation Slice (auto-throttled during gameplay)
 
 [Slice]
-CPUWeight=100
+CPUQuota=100%
 IOWeight=100
+MemoryHigh=192M
+MemoryMax=384M

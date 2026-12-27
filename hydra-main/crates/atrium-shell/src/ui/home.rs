@@ -4,7 +4,7 @@
 //! - Central stage fills `72%–76%` of viewport height (`max_h(800px)` at 1080p = `74.1%`) inside
 //!   `48px` horizontal safe margins — zero wasted giant black slabs top/bottom.
 //! - Hero strictly prioritizes installed games (`Steam`/`Epic`/`Hydra`), falling back to TV/media
-//!   Flatpaks (`Jellyfin`/`Moonfin`/`Delfin`/`Spotify`). Desktop utilities (`VS Code`, `VLC`) are
+//!   Flatpaks (`Moonfin`/`Delfin`/`Spotify`). Desktop utilities (`VS Code`, `VLC`) are
 //!   excluded from Home Hero and live strictly under `Library -> Apps`.
 //! - Smooth `320ms` Gaussian-blurred ambient backdrop crossfade + `140ms` focus lift motion.
 //! - `Party` opens the Party Voice drawer; `Trophies` opens the real Achievements/Trophies panel.
@@ -19,7 +19,6 @@ use gpui::{
     linear_color_stop, linear_gradient,
 };
 
-use super::catalog::QUICK_APP_TILES;
 use super::components::{self, GlassVariant};
 use super::input::{ActionPrompt, UiAction};
 use super::theme::{self, Scale, WhenExt};
@@ -276,10 +275,13 @@ impl AtriumShellView {
                             ))
                             // Center-left tall Hero Card (Card Type A for games / Type B for media)
                             .child(if let Some((orig_idx, hero)) = hero_opt {
+                                // Tall portrait Hero Card prefers vertical 2:3 box art (`cover_key`)
+                                // instead of panoramic background smoke (`hero_key`), while keeping
+                                // `hero_key` for the blurred full-bleed ambient backdrop!
                                 let cover_key = hero
-                                    .hero_key
+                                    .cover_key
                                     .as_deref()
-                                    .or(hero.cover_key.as_deref())
+                                    .or(hero.hero_key.as_deref())
                                     .map(ToString::to_string);
                                 let fallback_icon = hero.source.icon_name();
                                 let badges = components::dedup_badges(&[
@@ -327,11 +329,13 @@ impl AtriumShellView {
                                             }),
                                         )
                                         .child(hero_media)
-                                        .child(div().absolute().inset_0().bg(linear_gradient(
-                                            180.0,
-                                            linear_color_stop(theme::transparent(), 0.42),
-                                            linear_color_stop(theme::scrim_bottom(), 1.0),
-                                        )))
+                                        .child(div().absolute().inset_0().rounded(s.r_panel()).bg(
+                                            linear_gradient(
+                                                180.0,
+                                                linear_color_stop(theme::transparent(), 0.42),
+                                                linear_color_stop(theme::scrim_bottom(), 1.0),
+                                            ),
+                                        ))
                                         .when(hero_count > 1, |d| {
                                             d.child(
                                                 div()
@@ -535,10 +539,6 @@ impl AtriumShellView {
                             )),
                     ),
             )
-            // Zero-config Media Hub prompt when local Jellyfin isn't enabled yet
-            .when(self.media_hub_prompt_open, |d| {
-                d.child(self.render_media_hub_prompt_modal(s, opaque, cx))
-            })
             // Bottom telemetry bar (`56px` at 1080p)
             .child(components::bottom_telemetry_bar(
                 &self.telemetry,
@@ -553,126 +553,77 @@ impl AtriumShellView {
             ))
     }
 
-    fn render_media_hub_prompt_modal(
-        &self,
-        s: Scale,
-        opaque: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        div()
-            .absolute()
-            .inset_0()
-            .bg(theme::scrim_deep())
-            .flex()
-            .items_center()
-            .justify_center()
-            .p(s.margin_x())
-            .child(
-                components::glass_surface(GlassVariant::Panel, s, opaque)
-                    .w(s.px(660.0))
-                    .p(s.px(32.0))
-                    .flex()
-                    .flex_col()
-                    .gap(s.px(18.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(s.px(12.0))
-                            .child(theme::icon_svg("jellyfin", s.px(28.0), true))
-                            .child(s.title_page(div()).child("Media Hub Not Running")),
-                    )
-                    .child(s.body(div()).child(
-                        "Local Jellyfin (127.0.0.1:8096) is not running yet. Start & enable Media Hub to auto-seed your server before opening Delfin.",
-                    ))
-                    .child(
-                        div()
-                            .pt(s.px(8.0))
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .flex_wrap()
-                            .gap(s.px(12.0))
-                            .child(
-                                components::primary_pill_button(
-                                    "Start & Enable Jellyfin",
-                                    Some("play"),
-                                    self.focus.is_focused("modal:media:start"),
-                                    false,
-                                    s,
-                                )
-                                .cursor_pointer()
-                                .on_mouse_down(
-                                    gpui::MouseButton::Left,
-                                    cx.listener(|v, _, _, cx| {
-                                        v.close_media_hub_prompt(cx);
-                                        v.start_and_enable_jellyfin(cx);
-                                    }),
-                                ),
-                            )
-                            .child(
-                                components::glass_pill_button(
-                                    "Media Settings",
-                                    Some("settings"),
-                                    self.focus.is_focused("modal:media:settings"),
-                                    s,
-                                    opaque,
-                                )
-                                .cursor_pointer()
-                                .on_mouse_down(
-                                    gpui::MouseButton::Left,
-                                    cx.listener(|v, _, _, cx| {
-                                        v.close_media_hub_prompt(cx);
-                                        v.router.navigate(
-                                            ShellRoute::Settings(
-                                                atrium_shell::router::SettingsCategory::MediaHub,
-                                            ),
-                                            Instant::now(),
-                                        );
-                                        v.focus.reset_to("settings:cat:5");
-                                        v.play_cue(
-                                            atrium_shell::audio_haptics::UiCue::ConfirmChime,
-                                        );
-                                        cx.notify();
-                                    }),
-                                ),
-                            )
-                            .child(
-                                components::glass_pill_button(
-                                    "Launch Delfin Anyway",
-                                    None,
-                                    self.focus.is_focused("modal:media:force"),
-                                    s,
-                                    opaque,
-                                )
-                                .cursor_pointer()
-                                .on_mouse_down(
-                                    gpui::MouseButton::Left,
-                                    cx.listener(|v, _, _, cx| {
-                                        v.close_media_hub_prompt(cx);
-                                        v.launch_delfin_force(cx);
-                                    }),
-                                ),
-                            )
-                            .child(
-                                components::glass_pill_button(
-                                    "Dismiss",
-                                    None,
-                                    self.focus.is_focused("modal:media:dismiss"),
-                                    s,
-                                    opaque,
-                                )
-                                .cursor_pointer()
-                                .on_mouse_down(
-                                    gpui::MouseButton::Left,
-                                    cx.listener(|v, _, _, cx| {
-                                        v.close_media_hub_prompt(cx);
-                                    }),
-                                ),
-                            ),
-                    ),
-            )
+    /// Builds up to 4 dynamic Home quick-launch tiles strictly from real built-in hubs
+    /// and actually installed apps/launchers (never dead uninstalled tiles).
+    pub(crate) fn dynamic_quick_tiles(&self) -> Vec<(String, String, &'static str)> {
+        let mut tiles: Vec<(String, String, &'static str)> = Vec::with_capacity(4);
+        let push_unique = |list: &mut Vec<(String, String, &'static str)>,
+                           id: String,
+                           label: String,
+                           icon: &'static str| {
+            if list.len() < 4 && !list.iter().any(|(existing, _, _)| existing == &id) {
+                list.push((id, label, icon));
+            }
+        };
+
+        // Always pin fused Moonfin × HolyArrs Media Hub
+        push_unique(&mut tiles, "moonfin".into(), "Moonfin".into(), "moonfin");
+
+        // Steam only when installed games or Steam runtime detected
+        let has_steam = self
+            .library_items
+            .iter()
+            .any(|i| i.source == atrium_shell::library_scanner::SourceKind::Steam);
+        if has_steam {
+            push_unique(&mut tiles, "steam".into(), "Steam".into(), "steam");
+        }
+
+        // Epic Games only when Legendary is authenticated or Epic titles exist
+        let has_epic = self.epic_status.authenticated
+            || self
+                .library_items
+                .iter()
+                .any(|i| i.source == atrium_shell::library_scanner::SourceKind::Epic);
+        if has_epic {
+            push_unique(&mut tiles, "epic".into(), "Epic Games".into(), "epic");
+        }
+
+        // Real installed non-utility Flatpak/media apps
+        for item in &self.library_items {
+            if tiles.len() >= 4 {
+                break;
+            }
+            if item.source == atrium_shell::library_scanner::SourceKind::Flathub
+                && !item.is_desktop_utility
+            {
+                let lower = item.title.to_lowercase();
+                if lower.contains("moonfin") {
+                    continue;
+                }
+                let short_label = item
+                    .title
+                    .split_whitespace()
+                    .take(2)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let icon = if lower.contains("spotify") {
+                    "headphones"
+                } else if lower.contains("retroarch") {
+                    "gamepad"
+                } else if lower.contains("kodi") || lower.contains("delfin") {
+                    "tv"
+                } else {
+                    "flathub"
+                };
+                push_unique(&mut tiles, format!("lib:{}", item.id), short_label, icon);
+            }
+        }
+
+        // Built-in working destinations to fill remaining slots cleanly
+        push_unique(&mut tiles, "classics".into(), "Classics".into(), "gamepad");
+        push_unique(&mut tiles, "store_apps".into(), "Apps".into(), "store");
+        push_unique(&mut tiles, "settings".into(), "Settings".into(), "settings");
+        tiles
     }
 
     fn render_quick_row(
@@ -683,18 +634,18 @@ impl AtriumShellView {
         focus_gen: u64,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let dynamic = self.dynamic_quick_tiles();
         div()
             .flex_1()
             .w_full()
             .flex()
             .flex_row()
             .gap(s.gutter_sm())
-            .children(range.map(|idx| {
-                let tile = &QUICK_APP_TILES[idx];
+            .children(range.filter_map(|idx| {
+                let (id_str, label, icon_name) = dynamic.get(idx)?.clone();
                 let fid = format!("home:quick:{idx}");
                 let focused = self.focus.is_focused(&fid);
-                let id_str = tile.id;
-                components::apply_focus_motion(
+                Some(components::apply_focus_motion(
                     components::glass_surface(GlassVariant::Panel, s, opaque)
                         .flex_1()
                         .h_full()
@@ -707,15 +658,15 @@ impl AtriumShellView {
                         .on_mouse_down(
                             gpui::MouseButton::Left,
                             cx.listener(move |v, _, _, cx| {
-                                v.activate_quick_app(id_str, cx);
+                                v.activate_quick_app(&id_str, cx);
                             }),
                         )
-                        .child(theme::icon_svg(tile.icon_name, s.px(48.0), focused))
-                        .child(s.title_card(div()).child(tile.label)),
+                        .child(theme::icon_svg(icon_name, s.px(48.0), focused))
+                        .child(s.title_card(div()).child(label)),
                     focused,
                     focus_gen,
                     s,
-                )
+                ))
             }))
     }
 

@@ -1,9 +1,8 @@
-//! Screen 18b — All-in-One Media Hub & Live TV EPG (matched to Reference `4800a296`).
+//! Fused **Moonfin × HolyArrs** AIO Media Hub & Live TV EPG.
 //!
-//! Header `▲ ATRIUM` + `Home`/`TV` left, centered tab pill, search & gear right.
-//! Upper stage pairs a featured Live TV preview card (`• LIVE` top-left, specs bottom-left,
-//! solid white `Watch Live` CTA bottom-right) beside a compact `MEDIA STATUS` card with
-//! icon-prefixed rows. Lower stage renders a crisp monochrome EPG grid (or calm empty state).
+//! - Lightweight background **HolyArrs** AIO *arr daemon (`127.0.0.1:6262`, `atrium-media.slice`,
+//!   `MemoryHigh=128M`, `Nice=10`, auto-starts on boot and auto-throttles during gameplay).
+//! - Built-in **Moonfin** 10-foot frontend fused directly with the HolyArrs backend and Legal IPTV.
 
 use std::time::Instant;
 
@@ -28,6 +27,19 @@ impl AtriumShellView {
         let opaque = self.opaque_glass;
         let hwaccel = self.hwaccel_label.as_deref().unwrap_or("VA-API / QSV Auto");
         let channel_count = self.epg_programs.len();
+        let backend_live = self.holyarrs_status.reachable;
+        let backend_label = if backend_live {
+            "HolyArrs Online (127.0.0.1:6262)"
+        } else if self.holyarrs_status.autostart_enabled {
+            "Auto-Start Enabled (127.0.0.1:6262)"
+        } else {
+            "Ready to Enable (127.0.0.1:6262)"
+        };
+        let slice_note = if self.holyarrs_status.slice_throttled {
+            "Throttled (20% CPU • gameplay active)"
+        } else {
+            "Idle (100% available • 128M soft cap)"
+        };
 
         div()
             .relative()
@@ -36,7 +48,6 @@ impl AtriumShellView {
             .flex_col()
             .justify_between()
             .overflow_hidden()
-            // Lets root WallpaperLayer refract cleanly behind Liquid Glass.
             // Header
             .child(
                 div()
@@ -67,7 +78,7 @@ impl AtriumShellView {
                                             .font_weight(FontWeight::BOLD)
                                             .letter_spacing(s.px(1.2))
                                             .text_color(theme::text_primary())
-                                            .child("ATRIUM"),
+                                            .child("MOONFIN"),
                                     ),
                             )
                             .child(
@@ -84,7 +95,7 @@ impl AtriumShellView {
                                     )
                                     .child(theme::icon_svg("home", s.px(20.0), false)),
                             )
-                            .child(theme::icon_svg("tv", s.px(20.0), true)),
+                            .child(theme::icon_svg("moonfin", s.px(20.0), true)),
                     )
                     .child(
                         components::glass_surface(GlassVariant::Pill, s, opaque)
@@ -173,7 +184,7 @@ impl AtriumShellView {
                     .flex()
                     .flex_col()
                     .gap(s.px(22.0))
-                    // Upper Stage: Featured Preview + Compact MEDIA STATUS
+                    // Upper Stage: Featured Moonfin Preview + HolyArrs AIO Backend Card
                     .child(
                         div()
                             .w_full()
@@ -199,13 +210,14 @@ impl AtriumShellView {
                                         div()
                                             .absolute()
                                             .inset_0()
+                                            .rounded(s.r_panel())
                                             .bg(linear_gradient(
                                                 180.0,
                                                 linear_color_stop(theme::transparent(), 0.2),
                                                 linear_color_stop(theme::scrim_bottom(), 1.0),
                                             )),
                                     )
-                                    // Top-left • LIVE badge
+                                    // Top-left status badge
                                     .child(
                                         components::glass_surface(GlassVariant::Pill, s, opaque)
                                             .absolute()
@@ -229,10 +241,14 @@ impl AtriumShellView {
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .letter_spacing(s.px(0.9))
                                                     .text_color(theme::text_primary())
-                                                    .child("LIVE"),
+                                                    .child(if backend_live {
+                                                        "CONNECTED"
+                                                    } else {
+                                                        "FUSED HUB"
+                                                    }),
                                             ),
                                     )
-                                    // Bottom row: title + specs left, solid white Watch Live right
+                                    // Bottom row: title + specs left, action right
                                     .child(
                                         div()
                                             .absolute()
@@ -252,28 +268,41 @@ impl AtriumShellView {
                                                     .gap(s.px(4.0))
                                                     .child(s.title_page(div()).child(
                                                         if tab == MediaTab::LiveTv {
-                                                            "Atrium Live TV Hub"
+                                                            "Moonfin Live TV & EPG"
                                                         } else {
-                                                            "Jellyfin & Moonfin"
+                                                            "Moonfin × HolyArrs"
                                                         },
                                                     ))
                                                     .child(s.caption_meta(div()).child(
-                                                        "Public Free-TV  •  Hardware Decoded  •  IPTV",
+                                                        "Open-Source AIO *arr Backend  •  Hardware Decoded  •  Free IPTV",
                                                     )),
                                             )
-                                            .child(components::primary_pill_button(
-                                                "Watch Live",
-                                                None,
-                                                self.focus.is_focused("media:0"),
-                                                channel_count == 0,
-                                                s,
-                                            )),
+                                            .child(
+                                                components::primary_pill_button(
+                                                    if backend_live {
+                                                        "Refresh Hub"
+                                                    } else {
+                                                        "Start Background Service"
+                                                    },
+                                                    Some(if backend_live { "refresh" } else { "play" }),
+                                                    self.focus.is_focused("media:0"),
+                                                    false,
+                                                    s,
+                                                )
+                                                .cursor_pointer()
+                                                .on_mouse_down(
+                                                    gpui::MouseButton::Left,
+                                                    cx.listener(|v, _, _, cx| {
+                                                        v.start_holyarrs_async(cx);
+                                                    }),
+                                                ),
+                                            ),
                                     ),
                             )
-                            // Compact MEDIA STATUS card
+                            // Compact HOLYARRS AIO BACKEND status card
                             .child(
                                 components::glass_surface(GlassVariant::Panel, s, opaque)
-                                    .w(s.px(350.0))
+                                    .w(s.px(390.0))
                                     .h_full()
                                     .p(s.px(24.0))
                                     .flex_none()
@@ -284,18 +313,26 @@ impl AtriumShellView {
                                         div()
                                             .flex()
                                             .flex_col()
-                                            .gap(s.px(18.0))
-                                            .child(s.micro_label(div()).child("MEDIA STATUS"))
+                                            .gap(s.px(16.0))
+                                            .child(
+                                                s.micro_label(div()).child("HOLYARRS AIO BACKEND"),
+                                            )
                                             .child(status_icon_row(
                                                 "automation",
-                                                "Server",
-                                                "Jellyfin Local",
+                                                "Daemon",
+                                                backend_label,
                                                 s,
                                             ))
                                             .child(status_icon_row(
                                                 "cpu",
-                                                "Hardware Decode",
+                                                "HW Decode",
                                                 hwaccel,
+                                                s,
+                                            ))
+                                            .child(status_icon_row(
+                                                "gauge",
+                                                "Slice",
+                                                slice_note,
                                                 s,
                                             ))
                                             .child(status_icon_row(
@@ -312,16 +349,16 @@ impl AtriumShellView {
                                     .child(
                                         s.caption_meta(div())
                                             .text_color(theme::text_muted())
-                                            .child("Throttles automatically when a game launches."),
+                                            .child("Lightweight systemd daemon • auto-starts on boot • throttles in-game."),
                                     ),
                             ),
                     )
                     // Lower Stage: Monochrome EPG table (or calm empty state)
                     .child(if self.epg_programs.is_empty() {
                         components::empty_state_card(
-                            "tv",
-                            "No Live TV Guide Synced Yet",
-                            "Connect a Jellyfin server or enable Free-TV playlist sync in Media Settings to populate the guide.",
+                            "moonfin",
+                            "Moonfin × HolyArrs Ready",
+                            "Configure your BYO indexers or Free-TV/IPTV playlist inside HolyArrs (127.0.0.1:6262) or Media Settings to populate your library and Live TV guide.",
                             s,
                             opaque,
                         )
@@ -420,7 +457,7 @@ impl AtriumShellView {
                 &self.telemetry,
                 &[
                     ActionPrompt::new(UiAction::SwitchTabs, "Tabs"),
-                    ActionPrompt::new(UiAction::Confirm, "Watch Live"),
+                    ActionPrompt::new(UiAction::Confirm, "Start / Open"),
                     ActionPrompt::new(UiAction::Options, "Record DVR"),
                     ActionPrompt::new(UiAction::Back, "Back"),
                 ],
@@ -440,7 +477,10 @@ fn status_icon_row(icon: &str, k: &str, v: &str, s: Scale) -> impl IntoElement {
         .child(theme::icon_svg(icon, s.px(18.0), false))
         .child(
             div()
-                .text_size(s.px(14.0))
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(s.px(13.5))
                 .font_weight(FontWeight::MEDIUM)
                 .font_features(theme::tabular_nums())
                 .text_color(theme::text_primary())

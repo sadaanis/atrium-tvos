@@ -10,13 +10,11 @@
 //!   `BytesToDownload` so `Downloads & Storage` only shows genuine active transfers.
 
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::Sender;
-use std::time::Duration;
 
 use crate::library_scanner::{self, InstalledItem, SourceKind};
 use crate::store_api::StoreEntry;
@@ -31,14 +29,6 @@ pub struct ActiveSteamDownload {
     pub total_bytes: u64,
     pub progress: f32,
     pub is_runtime: bool,
-}
-
-/// Outcome of attempting to launch Jellyfin / Delfin media client.
-#[derive(Debug, Clone)]
-pub enum MediaLaunchOutcome {
-    Launched(String),
-    NeedsMediaHubSetup,
-    NotInstalled(String),
 }
 
 /// Outcome of requesting an install from the Storefront.
@@ -244,107 +234,9 @@ fn call_tvd_compat_launch_umu(payload_json: &str) -> Result<String, String> {
     })
 }
 
-/// Probes `http://127.0.0.1:8096/System/Info/Public` with a 400ms timeout to verify
-/// a real Jellyfin server is responding (not just a closed/stale TCP listener).
-#[must_use]
-pub fn probe_local_jellyfin() -> bool {
-    let addr = SocketAddr::from(([127, 0, 0, 1], 8096));
-    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(400)) else {
-        return false;
-    };
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(400)));
-    if stream
-        .write_all(b"GET /System/Info/Public HTTP/1.1\r\nHost: 127.0.0.1:8096\r\nConnection: close\r\n\r\n")
-        .is_err()
-    {
-        return false;
-    }
-    let mut buf = [0u8; 512];
-    let Ok(n) = stream.read(&mut buf) else {
-        return false;
-    };
-    if n == 0 {
-        return false;
-    }
-    let resp = String::from_utf8_lossy(&buf[..n]);
-    let status_line = resp.lines().next().unwrap_or_default();
-    status_line.starts_with("HTTP/1.") && status_line.contains(" 200")
-}
-
-/// Seeds the local Atrium Jellyfin server (`http://127.0.0.1:8096`) into Delfin's Flatpak v2
-/// config so users land straight in their Media Hub instead of `"No Servers Available"`.
-/// Returns `Ok(true)` if the config was updated, `Ok(false)` if already seeded.
-pub fn seed_delfin_local_server() -> Result<bool, String> {
-    let home = std::env::var("HOME").map_err(|e| format!("HOME unset: {e}"))?;
-    let cfg_path = PathBuf::from(home).join(".var/app/cafe.avery.Delfin/config/delfin/config.toml");
-    let server_block = "[[servers]]\nid = \"atrium-local-jellyfin\"\nname = \"Atrium Media Hub\"\nurl = \"http://127.0.0.1:8096\"\naccounts = []\n";
-
-    if cfg_path.is_file() {
-        let existing =
-            fs::read_to_string(&cfg_path).map_err(|e| format!("read delfin config: {e}"))?;
-        if existing.contains("127.0.0.1:8096") || existing.contains("localhost:8096") {
-            return Ok(false);
-        }
-        let updated = if existing.contains("servers = []") {
-            existing.replacen("servers = []", server_block.trim_end(), 1)
-        } else {
-            format!("{}\n\n{server_block}", existing.trim_end())
-        };
-        fs::write(&cfg_path, updated).map_err(|e| format!("write delfin config: {e}"))?;
-        return Ok(true);
-    }
-
-    if let Some(parent) = cfg_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("create delfin config dir: {e}"))?;
-    }
-    let initial = format!("version = 2\n\n{server_block}\n[window]\nmaximized = true\n");
-    fs::write(&cfg_path, initial).map_err(|e| format!("write delfin config: {e}"))?;
-    Ok(true)
-}
-
-/// Background-thread helper to seed Delfin config when `http://127.0.0.1:8096/System/Info/Public`
-/// is reachable, and launch the media client cleanly detached (`Stdio::null()`).
-pub fn launch_jellyfin_or_delfin(local_reachable: bool, force_launch: bool) -> MediaLaunchOutcome {
-    if local_reachable {
-        let _ = seed_delfin_local_server();
-    } else if !force_launch {
-        return MediaLaunchOutcome::NeedsMediaHubSetup;
-    }
-
-    match try_spawn_verified(&[
-        ("jellyfinmediaplayer", &[], "Jellyfin Media Player"),
-        (
-            "flatpak",
-            &["run", "com.github.iwalton3.jellyfin-media-player"],
-            "Jellyfin Media Player",
-        ),
-        ("flatpak", &["run", "cafe.avery.Delfin"], "Delfin"),
-    ]) {
-        Ok(msg) => MediaLaunchOutcome::Launched(if local_reachable {
-            format!("{msg} (Atrium Media Hub)")
-        } else {
-            msg
-        }),
-        Err(_) => MediaLaunchOutcome::NotInstalled(
-            "Jellyfin is not installed — install from Store → Apps".to_string(),
-        ),
-    }
-}
-
-/// Launches a Home Quick App tile directly (`jellyfin`, `moonfin`, `steam`, `epic`).
+/// Launches a Home Quick App tile directly (`moonfin`, `steam`, `epic`).
 pub fn launch_quick_app(id: &str) -> Result<String, String> {
     match id {
-        "jellyfin" => try_spawn_verified(&[
-            ("jellyfinmediaplayer", &[], "Jellyfin Media Player"),
-            (
-                "flatpak",
-                &["run", "com.github.iwalton3.jellyfin-media-player"],
-                "Jellyfin Media Player",
-            ),
-            ("flatpak", &["run", "cafe.avery.Delfin"], "Delfin"),
-        ])
-        .map_err(|_| "Jellyfin is not installed — install from Store → Apps".to_string()),
         "moonfin" => try_spawn_verified(&[("flatpak", &["run", "io.moonfin.Moonfin"], "Moonfin")])
             .map_err(|_| "Moonfin is not installed — install from Store → Apps".to_string()),
         "steam" => try_spawn_verified(&[

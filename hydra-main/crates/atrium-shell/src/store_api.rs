@@ -300,7 +300,6 @@ const FLATHUB_TV_IDS: &[&str] = &[
     "org.libretro.RetroArch",
     "com.spotify.Client",
     "dev.vencord.Vesktop",
-    "com.github.iwalton3.jellyfin-media-player",
     "org.videolan.VLC",
 ];
 

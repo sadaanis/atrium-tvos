@@ -173,22 +173,40 @@ fn store_image_and_meta(key: &str, bytes: &[u8], force_svg: bool) -> bool {
     let tint = sample_raster_tint(&img);
     let should_blur = img.width() > 128;
 
-    let resized = if img.width() > 1280 || img.height() > 1280 {
-        img.resize(1280, 1280, FilterType::Triangle)
+    // Preserve 100% original CDN sharpness (no lossy WebP double-compression!) for <= 1920px assets.
+    // Downscale oversized images cleanly with sharp CatmullRom (matching Hydra Launcher).
+    let detected_fmt = image::guess_format(bytes).ok();
+    let (cached_img, blur_src) = if img.width() <= 1920 && img.height() <= 1920 {
+        let gpui_fmt = match detected_fmt {
+            Some(image::ImageFormat::Png) => Some(ImageFormat::Png),
+            Some(image::ImageFormat::Jpeg) => Some(ImageFormat::Jpeg),
+            Some(image::ImageFormat::WebP) => Some(ImageFormat::Webp),
+            Some(image::ImageFormat::Gif) => Some(ImageFormat::Gif),
+            _ => None,
+        };
+        if let Some(fmt) = gpui_fmt {
+            (Arc::new(Image::from_bytes(fmt, bytes.to_vec())), img)
+        } else {
+            let Some(webp) = encode_webp(&img) else {
+                return false;
+            };
+            (webp, img)
+        }
     } else {
-        img
-    };
-    let Some(webp) = encode_webp(&resized) else {
-        return false;
+        let resized = img.resize(1920, 1920, FilterType::CatmullRom);
+        let Some(webp) = encode_webp(&resized) else {
+            return false;
+        };
+        (webp, resized)
     };
     let blur = if should_blur {
-        make_blurred_backdrop(&resized)
+        make_blurred_backdrop(&blur_src)
     } else {
         None
     };
 
     if let Ok(mut map) = cache().lock() {
-        map.insert(key.to_string(), webp);
+        map.insert(key.to_string(), cached_img);
     }
     if let Ok(mut tmap) = tint_cache().lock() {
         tmap.insert(key.to_string(), tint);

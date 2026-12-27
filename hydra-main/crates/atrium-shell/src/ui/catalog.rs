@@ -5,37 +5,6 @@
 
 pub use atrium_shell::library_scanner::SourceKind;
 
-/// Quick-launch 2x2 tile entries on Home Screen (wired to real launchers in `launcher.rs`).
-#[derive(Debug, Clone, Copy)]
-pub struct QuickAppTile {
-    pub id: &'static str,
-    pub label: &'static str,
-    pub icon_name: &'static str,
-}
-
-pub const QUICK_APP_TILES: &[QuickAppTile] = &[
-    QuickAppTile {
-        id: "jellyfin",
-        label: "Jellyfin",
-        icon_name: "jellyfin",
-    },
-    QuickAppTile {
-        id: "moonfin",
-        label: "Moonfin",
-        icon_name: "moonfin",
-    },
-    QuickAppTile {
-        id: "steam",
-        label: "Steam",
-        icon_name: "steam",
-    },
-    QuickAppTile {
-        id: "epic",
-        label: "Epic Games",
-        icon_name: "epic",
-    },
-];
-
 /// Active download / queue item model for Screen 17 (populated by real install tasks).
 #[derive(Debug, Clone)]
 pub struct DownloadItem {

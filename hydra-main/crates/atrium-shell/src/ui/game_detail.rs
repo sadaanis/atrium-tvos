@@ -1783,6 +1783,7 @@ impl AtriumShellView {
                                                                     im,
                                                                 ))
                                                                 .size_full()
+                                                                .rounded(s.r_tag())
                                                                 .object_fit(ObjectFit::Contain)
                                                                 .into_any_element(),
                                                                 None => theme::icon_svg(

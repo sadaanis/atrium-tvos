@@ -1,10 +1,13 @@
-//! AIO Media Hub & Couch AI management (`org.atrium.Media`):
+//! Fused Moonfin × HolyArrs AIO Media Hub & Couch AI (`org.atrium.Media`):
 //! - `atrium-media.slice` CPU/IO throttling during gameplay.
-//! - Jellyfin hardware transcoding selection (`vaapi` / `qsv` / `nvenc`).
+//! - Lightweight auto-starting **HolyArrs** AIO *arr backend (`127.0.0.1:6262`, `MemoryHigh=128M`,
+//!   `Nice=10`) fused directly with the built-in **Moonfin** 10-foot frontend (replaces Jellyfin).
+//! - Hardware decode backend selection (`vaapi` / `qsv` / `nvenc`).
 //! - Legal IPTV M3U/XMLTV playlist source builder (`Free-TV/IPTV` + filtered `iptv-org`).
-//! - Opt-in rootless localhost (`127.0.0.1:6262`) HolyArrs Podman Quadlet generator.
 //! - Couch AI (PrismML `llama.cpp` + Ternary Bonsai 2) tier selection & VRAM offload rules.
 
+use std::fs;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -17,6 +20,8 @@ use zbus::interface;
 pub const FREE_TV_M3U_URL: &str =
     "https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8";
 pub const IPTV_ORG_COUNTRY_BASE: &str = "https://iptv-org.github.io/iptv/countries";
+pub const HOLYARRS_PORT: u16 = 6262;
+pub const HOLYARRS_BASE_URL: &str = "http://127.0.0.1:6262";
 
 /// Computes `atrium-media.slice` resource limits based on whether a game is active.
 #[must_use]
@@ -41,19 +46,54 @@ pub const fn media_slice_state_for_gameplay(game_active: bool) -> MediaSliceStat
 pub fn render_holyarrs_quadlet(data_dir: &str) -> String {
     format!(
         "[Unit]
-Description=Atrium HolyArrs (opt-in rootless localhost media automation)
+Description=Atrium HolyArrs (lightweight localhost AIO *arr backend fused with Moonfin)
 After=network-online.target
 
 [Container]
 Image=ghcr.io/holyarrs/holyarrs:latest
 ContainerName=atrium-holyarrs
-PublishPort=127.0.0.1:6262:6262
+PublishPort=127.0.0.1:{HOLYARRS_PORT}:{HOLYARRS_PORT}
 Volume={data_dir}:/config:Z
 Environment=HOLYARRS_METADATA_MODE=full
 
 [Service]
 Slice=atrium-media.slice
+Nice=10
+MemoryHigh=128M
+MemoryMax=256M
 Restart=on-failure
+
+[Install]
+WantedBy=default.target
+"
+    )
+}
+
+/// Generates a lightweight systemd unit that starts HolyArrs automatically on boot/login
+/// inside `atrium-media.slice` (native binary first, rootless Podman fallback).
+#[must_use]
+pub fn render_holyarrs_systemd_unit(data_dir: &str) -> String {
+    format!(
+        "[Unit]
+Description=Atrium HolyArrs AIO *arr Backend (fused with Moonfin)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Slice=atrium-media.slice
+Nice=10
+IOSchedulingClass=idle
+MemoryHigh=128M
+MemoryMax=256M
+Environment=HOLYARRS_HOST=127.0.0.1
+Environment=HOLYARRS_PORT={HOLYARRS_PORT}
+Environment=HOLYARRS_METADATA_MODE=full
+Environment=HOLYARRS_CONFIG_DIR={data_dir}
+ExecStartPre=/usr/bin/mkdir -p {data_dir}
+ExecStart=/bin/sh -c 'if [ -x /usr/bin/holyarrs ]; then exec /usr/bin/holyarrs --host 127.0.0.1 --port {HOLYARRS_PORT} --config {data_dir}; elif command -v podman >/dev/null 2>&1; then exec /usr/bin/podman run --rm --name atrium-holyarrs -p 127.0.0.1:{HOLYARRS_PORT}:{HOLYARRS_PORT} -v {data_dir}:/config:Z -e HOLYARRS_METADATA_MODE=full ghcr.io/holyarrs/holyarrs:latest; else echo \"HolyArrs binary/podman not installed yet\" >&2; exit 0; fi'
+Restart=on-failure
+RestartSec=10
 
 [Install]
 WantedBy=default.target
@@ -101,9 +141,9 @@ pub fn build_bonsai_server_args(
     ]
 }
 
-/// Maps probed GPU capabilities to Jellyfin hardware acceleration backend name.
+/// Maps probed GPU capabilities to the hardware video decode backend (`vaapi`/`qsv`/`nvenc`/`none`).
 #[must_use]
-pub fn jellyfin_hwaccel_for_gpu(gpu: &GpuInfo) -> &'static str {
+pub fn media_hwaccel_for_gpu(gpu: &GpuInfo) -> &'static str {
     match gpu.recommended_jellyfin_hwaccel.as_str() {
         "nvenc" => "nvenc",
         "qsv" => "qsv",
@@ -157,58 +197,66 @@ pub fn filter_m3u_playlist(raw_m3u: &str, group_filter: Option<&str>) -> String 
     out
 }
 
-/// Generates a Jellyfin `encoding.xml` fragment enabling hardware transcoding for `gpu`.
-#[must_use]
-pub fn render_jellyfin_encoding_xml(gpu: &GpuInfo) -> String {
-    let hw = jellyfin_hwaccel_for_gpu(gpu);
-    format!(
-        "<EncodingOptions>\n  <HardwareAccelerationType>{hw}</HardwareAccelerationType>\n  <EnableHardwareEncoding>{}</EnableHardwareEncoding>\n</EncodingOptions>\n",
-        hw != "none"
-    )
-}
-
 /// Returns mandatory runtime environment variables for Couch AI (`BONSAI_THINKING=0`).
 #[must_use]
 pub fn bonsai_runtime_env() -> Vec<(&'static str, &'static str)> {
     vec![("BONSAI_THINKING", "0")]
 }
 
-/// Probes `http://127.0.0.1:8096/System/Info/Public` with a 600ms timeout and extracts
-/// `ServerName` when Jellyfin responds with HTTP `200`.
-pub async fn probe_local_jellyfin_public() -> (bool, Option<String>) {
-    let connect = tokio::time::timeout(
-        Duration::from_millis(600),
-        TcpStream::connect("127.0.0.1:8096"),
-    )
-    .await;
-    let Ok(Ok(mut stream)) = connect else {
-        return (false, None);
-    };
-    let req =
-        b"GET /System/Info/Public HTTP/1.1\r\nHost: 127.0.0.1:8096\r\nConnection: close\r\n\r\n";
-    if tokio::time::timeout(Duration::from_millis(400), stream.write_all(req))
-        .await
-        .is_err()
-    {
-        return (false, None);
+/// Probes `http://127.0.0.1:6262/api/v1/health` (fallback `/`) with a 500ms timeout.
+pub async fn probe_local_holyarrs() -> (bool, Option<String>) {
+    for path in ["/api/v1/health", "/"] {
+        let connect = tokio::time::timeout(
+            Duration::from_millis(450),
+            TcpStream::connect(("127.0.0.1", HOLYARRS_PORT)),
+        )
+        .await;
+        let Ok(Ok(mut stream)) = connect else {
+            return (false, None);
+        };
+        let req = format!(
+            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{HOLYARRS_PORT}\r\nConnection: close\r\n\r\n"
+        );
+        if tokio::time::timeout(Duration::from_millis(300), stream.write_all(req.as_bytes()))
+            .await
+            .is_err()
+        {
+            continue;
+        }
+        let mut buf = Vec::with_capacity(1024);
+        if tokio::time::timeout(Duration::from_millis(400), stream.read_to_end(&mut buf))
+            .await
+            .is_err()
+        {
+            continue;
+        }
+        let raw = String::from_utf8_lossy(&buf);
+        let status_line = raw.lines().next().unwrap_or_default();
+        if status_line.starts_with("HTTP/1.")
+            && (status_line.contains(" 200")
+                || status_line.contains(" 301")
+                || status_line.contains(" 302"))
+        {
+            let version = raw
+                .split_once("\r\n\r\n")
+                .and_then(|(_, body)| serde_json::from_str::<serde_json::Value>(body).ok())
+                .and_then(|v| v["version"].as_str().map(ToString::to_string));
+            return (true, version);
+        }
     }
-    let mut buf = Vec::with_capacity(1024);
-    if tokio::time::timeout(Duration::from_millis(500), stream.read_to_end(&mut buf))
-        .await
-        .is_err()
-    {
-        return (false, None);
-    }
-    let raw = String::from_utf8_lossy(&buf);
-    let status_line = raw.lines().next().unwrap_or_default();
-    if !status_line.starts_with("HTTP/1.") || !status_line.contains(" 200") {
-        return (false, None);
-    }
-    let server_name = raw
-        .split_once("\r\n\r\n")
-        .and_then(|(_, body)| serde_json::from_str::<serde_json::Value>(body).ok())
-        .and_then(|v| v["ServerName"].as_str().map(ToString::to_string));
-    (true, server_name)
+    (false, None)
+}
+
+fn home_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+}
+
+fn holyarrs_autostart_enabled() -> bool {
+    let user_unit = home_dir().join(".config/systemd/user/atrium-holyarrs.service");
+    let sys_unit = PathBuf::from("/etc/systemd/system/atrium-holyarrs.service");
+    user_unit.is_file() || sys_unit.is_file()
 }
 
 /// D-Bus service implementing `org.atrium.Media`.
@@ -271,6 +319,121 @@ impl MediaService {
         render_holyarrs_quadlet(data_dir)
     }
 
+    /// Returns the generated lightweight boot/login systemd service unit for HolyArrs.
+    fn holyarrs_systemd_unit(&self, data_dir: &str) -> String {
+        render_holyarrs_systemd_unit(data_dir)
+    }
+
+    /// Returns live HolyArrs AIO *arr backend status fused with Moonfin as JSON.
+    async fn get_holyarrs_status_json(&self) -> String {
+        let (reachable, version) = probe_local_holyarrs().await;
+        let gpu = crate::hardware::probe_gpu_from_sysfs(std::path::Path::new("/sys/class/drm"));
+        let slice = self
+            .slice
+            .lock()
+            .map(|s| *s)
+            .unwrap_or_else(|_| media_slice_state_for_gameplay(false));
+        serde_json::json!({
+            "reachable": reachable,
+            "url": HOLYARRS_BASE_URL,
+            "version": version,
+            "autostart_enabled": holyarrs_autostart_enabled(),
+            "slice": "atrium-media.slice",
+            "slice_throttled": slice.throttled,
+            "cpu_quota_pct": slice.cpu_quota_percent,
+            "memory_high_mb": 128,
+            "hwaccel": media_hwaccel_for_gpu(&gpu),
+            "moonfin_fused": true,
+        })
+        .to_string()
+    }
+
+    /// Installs the lightweight user systemd unit (`atrium-holyarrs.service`) and starts
+    /// HolyArrs on `127.0.0.1:6262` inside `atrium-media.slice`.
+    fn ensure_holyarrs_running(&self) -> zbus::fdo::Result<String> {
+        let home = home_dir();
+        let data_dir = home.join(".local/share/atrium/holyarrs");
+        let _ = fs::create_dir_all(&data_dir);
+        let unit_dir = home.join(".config/systemd/user");
+        let unit_path = unit_dir.join("atrium-holyarrs.service");
+        if !unit_path.is_file() {
+            let _ = fs::create_dir_all(&unit_dir);
+            let unit = render_holyarrs_systemd_unit(&data_dir.display().to_string());
+            fs::write(&unit_path, unit)
+                .map_err(|e| zbus::fdo::Error::Failed(format!("failed to write unit: {e}")))?;
+        }
+        let _ = Command::new("systemctl")
+            .args(["--user", "daemon-reload"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+
+        let attempts: &[(&str, &[&str], &str)] = &[
+            (
+                "systemctl",
+                &["--user", "enable", "--now", "atrium-holyarrs.service"],
+                "Enabled & started HolyArrs user service (127.0.0.1:6262)",
+            ),
+            (
+                "systemctl",
+                &["enable", "--now", "atrium-holyarrs.service"],
+                "Enabled & started HolyArrs system service (127.0.0.1:6262)",
+            ),
+            (
+                "podman",
+                &["start", "atrium-holyarrs"],
+                "Started HolyArrs container on 127.0.0.1:6262",
+            ),
+        ];
+        for (bin, args, ok_msg) in attempts {
+            if let Ok(st) = Command::new(bin)
+                .args(*args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                && st.success()
+            {
+                return Ok((*ok_msg).to_string());
+            }
+        }
+        // If native `holyarrs` binary exists in PATH, spawn it directly in background.
+        if Command::new("holyarrs")
+            .args(["--host", "127.0.0.1", "--port", "6262", "--config"])
+            .arg(&data_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok()
+        {
+            return Ok("Started HolyArrs background daemon on 127.0.0.1:6262".to_string());
+        }
+        Ok(
+            "Registered atrium-holyarrs.service (auto-starts on boot once holyarrs or podman is installed)"
+                .to_string(),
+        )
+    }
+
+    /// Queries the live HolyArrs AIO library endpoint (`127.0.0.1:6262/api/v1/library`),
+    /// returning `[]` cleanly when offline or empty.
+    async fn query_holyarrs_library_json(&self) -> String {
+        let Ok(client) = reqwest::Client::builder()
+            .timeout(Duration::from_millis(800))
+            .build()
+        else {
+            return "[]".to_string();
+        };
+        let url = format!("{HOLYARRS_BASE_URL}/api/v1/library");
+        match client.get(&url).send().await {
+            Ok(resp) if resp.status().is_success() => {
+                resp.text().await.unwrap_or_else(|_| "[]".to_string())
+            }
+            _ => "[]".to_string(),
+        }
+    }
+
     /// Returns the selected legal IPTV M3U URL (`""` selects `Free-TV/IPTV`).
     fn iptv_source_url(&self, country_iso2: &str) -> String {
         let opt = if country_iso2.is_empty() {
@@ -281,16 +444,10 @@ impl MediaService {
         iptv_playlist_url(opt)
     }
 
-    /// Returns the recommended Jellyfin hardware transcode backend (`vaapi`/`qsv`/`nvenc`/`none`).
-    fn recommended_jellyfin_hwaccel(&self) -> String {
+    /// Returns the recommended hardware video decode backend (`vaapi`/`qsv`/`nvenc`/`none`).
+    fn recommended_media_hwaccel(&self) -> String {
         let gpu = crate::hardware::probe_gpu_from_sysfs(std::path::Path::new("/sys/class/drm"));
-        jellyfin_hwaccel_for_gpu(&gpu).to_string()
-    }
-
-    /// Returns a Jellyfin `encoding.xml` hardware acceleration snippet for the detected GPU.
-    fn jellyfin_encoding_xml(&self) -> String {
-        let gpu = crate::hardware::probe_gpu_from_sysfs(std::path::Path::new("/sys/class/drm"));
-        render_jellyfin_encoding_xml(&gpu)
+        media_hwaccel_for_gpu(&gpu).to_string()
     }
 
     /// Filters a raw M3U playlist by optional genre/group substring.
@@ -309,55 +466,6 @@ impl MediaService {
             .into_iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect()
-    }
-
-    /// Checks `http://127.0.0.1:8096/System/Info/Public` and returns JSON status.
-    async fn jellyfin_status_json(&self) -> String {
-        let (reachable, server_name) = probe_local_jellyfin_public().await;
-        serde_json::json!({
-            "reachable": reachable,
-            "url": "http://127.0.0.1:8096",
-            "server_name": server_name,
-        })
-        .to_string()
-    }
-
-    /// Attempts to start/enable local Jellyfin via systemd user unit, system unit, or podman.
-    fn start_jellyfin_service(&self) -> zbus::fdo::Result<String> {
-        let attempts: &[(&str, &[&str], &str)] = &[
-            (
-                "systemctl",
-                &["--user", "enable", "--now", "jellyfin.service"],
-                "Started user Jellyfin service",
-            ),
-            (
-                "systemctl",
-                &["start", "jellyfin.service"],
-                "Started system Jellyfin service",
-            ),
-            (
-                "podman",
-                &["start", "jellyfin"],
-                "Started Jellyfin container",
-            ),
-        ];
-        for (bin, args, ok_msg) in attempts {
-            if let Ok(st) = Command::new(bin)
-                .args(*args)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                && st.success()
-            {
-                tracing::info!(bin, ?args, "started local Jellyfin");
-                return Ok((*ok_msg).to_string());
-            }
-        }
-        Err(zbus::fdo::Error::Failed(
-            "Jellyfin service is not installed yet — install Jellyfin or configure a remote server"
-                .to_string(),
-        ))
     }
 }
 
@@ -378,11 +486,17 @@ mod tests {
     }
 
     #[test]
-    fn holyarrs_binds_strictly_to_localhost() {
-        let unit = render_holyarrs_quadlet("/home/player/.local/share/holyarrs");
-        assert!(unit.contains("PublishPort=127.0.0.1:6262:6262"));
-        assert!(unit.contains("Slice=atrium-media.slice"));
-        assert!(unit.contains("HOLYARRS_METADATA_MODE=full"));
+    fn holyarrs_binds_strictly_to_localhost_and_is_lightweight() {
+        let quad = render_holyarrs_quadlet("/home/player/.local/share/holyarrs");
+        assert!(quad.contains("PublishPort=127.0.0.1:6262:6262"));
+        assert!(quad.contains("Slice=atrium-media.slice"));
+        assert!(quad.contains("MemoryHigh=128M"));
+
+        let unit = render_holyarrs_systemd_unit("/var/lib/atrium/holyarrs");
+        assert!(unit.contains("HOLYARRS_HOST=127.0.0.1"));
+        assert!(unit.contains("Nice=10"));
+        assert!(unit.contains("IOSchedulingClass=idle"));
+        assert!(unit.contains("MemoryMax=256M"));
     }
 
     #[test]
@@ -407,15 +521,14 @@ mod tests {
     }
 
     #[test]
-    fn filters_m3u_and_generates_jellyfin_xml_and_bonsai_env() {
+    fn filters_m3u_and_selects_hwaccel_and_bonsai_env() {
         let m3u = "#EXTM3U\n#EXTINF:-1 group-title=\"News\",Channel A\nhttps://a.example/live.m3u8\n#EXTINF:-1 group-title=\"Sports\",Channel B\nhttps://b.example/live.m3u8\n";
         let filtered = filter_m3u_playlist(m3u, Some("news"));
         assert!(filtered.contains("Channel A"));
         assert!(!filtered.contains("Channel B"));
 
         let intel = crate::hardware::classify_gpu("0x8086", "0x64a0", "xe");
-        let xml = render_jellyfin_encoding_xml(&intel);
-        assert!(xml.contains("<HardwareAccelerationType>qsv</HardwareAccelerationType>"));
+        assert_eq!(media_hwaccel_for_gpu(&intel), "qsv");
         assert!(bonsai_runtime_env().contains(&("BONSAI_THINKING", "0")));
     }
 }

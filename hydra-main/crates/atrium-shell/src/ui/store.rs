@@ -1093,6 +1093,7 @@ impl AtriumShellView {
             div()
                 .absolute()
                 .inset_0()
+                .rounded(s.r_panel())
                 .bg(linear_gradient(
                     135.0,
                     linear_color_stop(rgba(tint_rgba), 0.0),
@@ -1103,6 +1104,7 @@ impl AtriumShellView {
                         .absolute()
                         .inset_0()
                         .size_full()
+                        .rounded(s.r_panel())
                         .object_fit(ObjectFit::Cover)
                         .opacity(0.45)
                 }))
@@ -1113,6 +1115,7 @@ impl AtriumShellView {
                     .absolute()
                     .inset_0()
                     .size_full()
+                    .rounded(s.r_panel())
                     .object_fit(ObjectFit::Cover)
                     .into_any_element(),
                 None => div()
@@ -1211,16 +1214,28 @@ impl AtriumShellView {
                     }),
                 )
                 .child(art_layer)
-                .child(div().absolute().inset_0().bg(linear_gradient(
-                    180.0,
-                    linear_color_stop(theme::transparent(), 0.08),
-                    linear_color_stop(theme::scrim_bottom(), 1.0),
-                )))
-                .child(div().absolute().inset_0().bg(linear_gradient(
-                    90.0,
-                    linear_color_stop(theme::scrim_bottom(), 0.0),
-                    linear_color_stop(theme::transparent(), 0.72),
-                )))
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(s.r_panel())
+                        .bg(linear_gradient(
+                            180.0,
+                            linear_color_stop(theme::transparent(), 0.08),
+                            linear_color_stop(theme::scrim_bottom(), 1.0),
+                        )),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(s.r_panel())
+                        .bg(linear_gradient(
+                            90.0,
+                            linear_color_stop(theme::scrim_bottom(), 0.0),
+                            linear_color_stop(theme::transparent(), 0.72),
+                        )),
+                )
                 .children(classic_cover_card)
                 .child(
                     div()
@@ -1398,6 +1413,7 @@ impl AtriumShellView {
         let art_node = match card.cover_key.as_deref().and_then(artwork::get_cached) {
             Some(image) => img(ImageSource::Image(image))
                 .size_full()
+                .rounded(s.r_tag())
                 .object_fit(if is_classic {
                     ObjectFit::Contain
                 } else {

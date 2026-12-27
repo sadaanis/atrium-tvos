@@ -94,7 +94,7 @@ impl OnboardingWizard {
             OnboardingCard {
                 id: "aio_media_hub".into(),
                 title: "Media Hub".into(),
-                description: "Jellyfin, Moonfin, and legal free Live TV built in.".into(),
+                description: "Moonfin frontend fused with lightweight HolyArrs AIO *arr backend & legal Live TV.".into(),
                 icon_name: "tv".into(),
                 default_label: "ON".into(),
                 enabled: self.flags.aio_media_hub,

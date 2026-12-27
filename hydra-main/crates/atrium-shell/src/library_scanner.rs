@@ -134,8 +134,9 @@ pub fn scan_installed_library() -> Vec<InstalledItem> {
     items
 }
 
-/// Fetches Steam CDN vertical `library_600x900_2x.jpg` and 16:9 `library_hero.jpg` / `header.jpg`
-/// for any installed Steam game missing local artwork.
+/// Fetches Hydra Launcher assets (`coverImageUrl`, `libraryHeroImageUrl`) with Steam CDN
+/// `library_600x900_2x.jpg` / `library_hero_2x.jpg` / `library_hero.jpg` / `capsule_616x353.jpg`
+/// fallbacks for any installed Steam game missing local artwork.
 pub async fn prefetch_missing_steam_art(
     items: &[InstalledItem],
 ) -> Vec<(String, Option<String>, Option<String>)> {
@@ -155,9 +156,28 @@ pub async fn prefetch_missing_steam_art(
         let mut new_cover = None;
         let mut new_hero = None;
 
+        // Query Hydra's curated asset API first for matching Hydra Launcher quality.
+        let mut hydra_cover: Option<String> = None;
+        let mut hydra_hero: Option<String> = None;
+        if item.cover_key.is_none() || item.hero_key.is_none() {
+            let api_url =
+                format!("https://hydra-api-us-east-1.losbroxas.org/games/steam/{appid}/assets");
+            if let Ok(resp) = client.get(&api_url).send().await
+                && resp.status().is_success()
+                && let Ok(val) = resp.json::<serde_json::Value>().await
+            {
+                hydra_cover = val["coverImageUrl"].as_str().map(ToString::to_string);
+                hydra_hero = val["libraryHeroImageUrl"].as_str().map(ToString::to_string);
+            }
+        }
+
         if item.cover_key.is_none() {
             let key = format!("steam:cover:{appid}");
-            let urls = [
+            let mut urls = Vec::new();
+            if let Some(hc) = hydra_cover {
+                urls.push(hc);
+            }
+            urls.extend([
                 format!(
                     "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}/library_600x900_2x.jpg"
                 ),
@@ -165,9 +185,12 @@ pub async fn prefetch_missing_steam_art(
                     "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}/library_600x900.jpg"
                 ),
                 format!(
+                    "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}/capsule_616x353.jpg"
+                ),
+                format!(
                     "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}/header.jpg"
                 ),
-            ];
+            ]);
             for url in &urls {
                 if let Some(k) = artwork::fetch_remote_image(&client, &key, url).await {
                     new_cover = Some(k);
@@ -177,14 +200,24 @@ pub async fn prefetch_missing_steam_art(
         }
         if item.hero_key.is_none() {
             let key = format!("steam:hero:{appid}");
-            let urls = [
+            let mut urls = Vec::new();
+            if let Some(hh) = hydra_hero {
+                urls.push(hh);
+            }
+            urls.extend([
+                format!(
+                    "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}/library_hero_2x.jpg"
+                ),
                 format!(
                     "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}/library_hero.jpg"
                 ),
                 format!(
+                    "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}/capsule_616x353.jpg"
+                ),
+                format!(
                     "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}/header.jpg"
                 ),
-            ];
+            ]);
             for url in &urls {
                 if let Some(k) = artwork::fetch_remote_image(&client, &key, url).await {
                     new_hero = Some(k);

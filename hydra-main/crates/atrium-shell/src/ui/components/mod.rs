@@ -66,14 +66,15 @@ pub fn glass_surface(variant: GlassVariant, s: Scale, opaque_fallback: bool) -> 
                     .left_0()
                     .right_0()
                     .h(s.px(44.0))
+                    .rounded_t(s.r_panel())
                     .bg(theme::specular_top_gradient()),
             )
             .child(
                 div()
                     .absolute()
                     .top_0()
-                    .left(s.px(18.0))
-                    .right(s.px(18.0))
+                    .left(s.px(20.0))
+                    .right(s.px(20.0))
                     .h(px(1.0))
                     .bg(theme::top_sheen()),
             ),
@@ -92,14 +93,15 @@ pub fn glass_surface(variant: GlassVariant, s: Scale, opaque_fallback: bool) -> 
                     .left_0()
                     .right_0()
                     .h(s.px(36.0))
+                    .rounded_t(s.r_card())
                     .bg(theme::specular_top_gradient()),
             )
             .child(
                 div()
                     .absolute()
                     .top_0()
-                    .left(s.px(14.0))
-                    .right(s.px(14.0))
+                    .left(s.px(16.0))
+                    .right(s.px(16.0))
                     .h(px(1.0))
                     .bg(theme::top_sheen()),
             ),
@@ -621,6 +623,7 @@ pub fn app_icon_tile(
                 .left_0()
                 .right_0()
                 .h(gpui::relative(0.42))
+                .rounded_t(radius)
                 .bg(theme::specular_top_gradient()),
         )
         .flex()
@@ -674,6 +677,7 @@ pub fn async_cover_image(
                 .absolute()
                 .inset_0()
                 .size_full()
+                .rounded(radius)
                 .object_fit(ObjectFit::Cover),
         ),
         None => frame.child(div().opacity(0.65).child(theme::icon_svg(
@@ -699,6 +703,7 @@ pub fn cover_image(path: &str, radius: Pixels) -> impl IntoElement {
                 .absolute()
                 .inset_0()
                 .size_full()
+                .rounded(radius)
                 .object_fit(ObjectFit::Cover),
         ),
         None => frame,

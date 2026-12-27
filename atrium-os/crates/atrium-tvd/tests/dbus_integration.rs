@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use atrium_ipc::dbus::{
     BUS_TVD, IFACE_ACHIEVEMENTS, IFACE_COMPAT, IFACE_DOWNLOADS, IFACE_EMULATORS,
-    IFACE_GAME_LAUNCHER, IFACE_HARDWARE, IFACE_SYSTEM, IFACE_USER_MANAGER, PATH_ACHIEVEMENTS,
-    PATH_COMPAT, PATH_DOWNLOADS, PATH_EMULATORS, PATH_GAME_LAUNCHER, PATH_HARDWARE, PATH_SYSTEM,
-    PATH_USER_MANAGER,
+    IFACE_GAME_LAUNCHER, IFACE_HARDWARE, IFACE_MEDIA, IFACE_SYSTEM, IFACE_USER_MANAGER,
+    PATH_ACHIEVEMENTS, PATH_COMPAT, PATH_DOWNLOADS, PATH_EMULATORS, PATH_GAME_LAUNCHER,
+    PATH_HARDWARE, PATH_MEDIA, PATH_SYSTEM, PATH_USER_MANAGER,
 };
 
 struct Guard(Child);
@@ -241,4 +241,18 @@ async fn atrium_tvd_serves_all_interfaces_on_session_bus() {
         )
         .await;
     assert!(ipb.is_ok(), "GetInputplumberBindingsJson failed");
+    let ha = conn
+        .call_method(
+            Some(BUS_TVD),
+            PATH_MEDIA,
+            Some(IFACE_MEDIA),
+            "GetHolyarrsStatusJson",
+            &(),
+        )
+        .await;
+    assert!(ha.is_ok(), "GetHolyarrsStatusJson failed");
+    if let Ok(reply) = ha {
+        let body: Result<String, _> = reply.body().deserialize();
+        assert!(body.is_ok_and(|s| s.contains("moonfin_fused") && s.contains("6262")));
+    }
 }

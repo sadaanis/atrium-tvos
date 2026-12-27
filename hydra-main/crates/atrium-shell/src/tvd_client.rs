@@ -313,6 +313,21 @@ pub struct InputProfileBindings {
     pub bindings: Vec<InputBindingItem>,
 }
 
+/// Live HolyArrs AIO *arr backend status fused with Moonfin (`org.atrium.Media`).
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct HolyarrsStatus {
+    pub reachable: bool,
+    pub url: String,
+    pub version: Option<String>,
+    pub autostart_enabled: bool,
+    pub slice: String,
+    pub slice_throttled: bool,
+    pub cpu_quota_pct: u32,
+    pub memory_high_mb: u32,
+    pub hwaccel: String,
+    pub moonfin_fused: bool,
+}
+
 /// Lightweight async wrapper around `org.atrium.Tvd`.
 #[derive(Clone)]
 pub struct TvdClient {
@@ -425,14 +440,14 @@ impl TvdClient {
             .map_err(|e| format!("decode error: {e}"))
     }
 
-    pub async fn recommended_jellyfin_hwaccel(&self) -> Option<String> {
+    pub async fn recommended_media_hwaccel(&self) -> Option<String> {
         let reply = self
             .conn
             .call_method(
                 Some(BUS_TVD),
                 PATH_MEDIA,
                 Some(IFACE_MEDIA),
-                "RecommendedJellyfinHwaccel",
+                "RecommendedMediaHwaccel",
                 &(),
             )
             .await
@@ -440,39 +455,47 @@ impl TvdClient {
         reply.body().deserialize::<String>().ok()
     }
 
-    /// Queries `atrium-tvd` for live `http://127.0.0.1:8096/System/Info/Public` status.
-    pub async fn jellyfin_status(&self) -> Option<(bool, Option<String>)> {
-        let reply = self
+    /// Queries `atrium-tvd` for live HolyArrs AIO *arr backend status (`127.0.0.1:6262`).
+    pub async fn get_holyarrs_status(&self) -> HolyarrsStatus {
+        let Ok(reply) = self
             .conn
             .call_method(
                 Some(BUS_TVD),
                 PATH_MEDIA,
                 Some(IFACE_MEDIA),
-                "JellyfinStatusJson",
+                "GetHolyarrsStatusJson",
                 &(),
             )
             .await
-            .ok()?;
-        let raw: String = reply.body().deserialize().ok()?;
-        let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
-        let reachable = val["reachable"].as_bool().unwrap_or(false);
-        let name = val["server_name"].as_str().map(ToString::to_string);
-        Some((reachable, name))
+        else {
+            return HolyarrsStatus {
+                url: "http://127.0.0.1:6262".to_string(),
+                slice: "atrium-media.slice".to_string(),
+                cpu_quota_pct: 100,
+                memory_high_mb: 128,
+                moonfin_fused: true,
+                ..Default::default()
+            };
+        };
+        let Ok(raw) = reply.body().deserialize::<String>() else {
+            return HolyarrsStatus::default();
+        };
+        serde_json::from_str(&raw).unwrap_or_default()
     }
 
-    /// Requests `atrium-tvd` to start/enable the local Jellyfin service.
-    pub async fn start_jellyfin_service(&self) -> Result<String, String> {
+    /// Installs/enables the lightweight `atrium-holyarrs.service` unit and starts HolyArrs.
+    pub async fn ensure_holyarrs_running(&self) -> Result<String, String> {
         let reply = self
             .conn
             .call_method(
                 Some(BUS_TVD),
                 PATH_MEDIA,
                 Some(IFACE_MEDIA),
-                "StartJellyfinService",
+                "EnsureHolyarrsRunning",
                 &(),
             )
             .await
-            .map_err(|e| format!("StartJellyfinService failed: {e}"))?;
+            .map_err(|e| format!("EnsureHolyarrsRunning failed: {e}"))?;
         reply
             .body()
             .deserialize::<String>()

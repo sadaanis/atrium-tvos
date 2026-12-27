@@ -30,12 +30,13 @@ use audio_haptics::{UiAudioPlayer, UiCue};
 use flathub::FlathubApp;
 use focus::FocusCoordinator;
 use input::{ActiveInputDevice, GamepadAction, GamepadInputEvent, InputState};
-use launcher::{ActiveSteamDownload, InstallDispatch, InstallProgressEvent, MediaLaunchOutcome};
+use launcher::{ActiveSteamDownload, InstallDispatch, InstallProgressEvent};
 use library_scanner::InstalledItem;
 use profiles::ConsoleProfile;
 use router::{
     AppearanceSubTab, ClassicsSubTab, CompatibilitySubTab, DisplaySubTab, DownloadsSettingsSubTab,
-    LibraryFilter, MediaTab, OverlayMode, SettingsCategory, ShellRoute, ShellRouter, StoreTab,
+    LibraryFilter, LibrarySort, MediaTab, OverlayMode, SettingsCategory, ShellRoute, ShellRouter,
+    StoreTab,
 };
 use store_api::StoreEntry;
 use telemetry::SystemTelemetry;
@@ -391,7 +392,11 @@ enum ShellEvent {
     ScxStatusUpdated(tvd_client::ScxStatus),
     InputBindingsUpdated(tvd_client::InputProfileBindings),
     Navigate(ShellRoute, &'static str),
-    ShowMediaHubPrompt,
+    HolyarrsStatusUpdated(tvd_client::HolyarrsStatus),
+    CollectionsLoaded(
+        Vec<atrium_db::CollectionRecord>,
+        std::collections::HashMap<String, std::collections::HashSet<String>>,
+    ),
     GamepadInput(GamepadInputEvent),
     ActiveClientChanged(bool, Option<String>),
     ThemesLoaded(Vec<DiscoveredTheme>),
@@ -533,7 +538,15 @@ pub(crate) struct AtriumShellView {
     pub(crate) inputplumber_bindings: tvd_client::InputProfileBindings,
     pub(crate) cpu_history: Vec<u8>,
     pub(crate) gpu_history: Vec<u8>,
-    pub(crate) media_hub_prompt_open: bool,
+    pub(crate) holyarrs_status: tvd_client::HolyarrsStatus,
+    pub(crate) library_sort: LibrarySort,
+    pub(crate) collections: Vec<atrium_db::CollectionRecord>,
+    pub(crate) active_collection_id: Option<String>,
+    pub(crate) collection_memberships:
+        std::collections::HashMap<String, std::collections::HashSet<String>>,
+    pub(crate) new_collection_input: String,
+    pub(crate) new_collection_focused: bool,
+    pub(crate) library_context_item: Option<usize>,
     pub(crate) detail_target: DetailTarget,
     pub(crate) library_items: Vec<InstalledItem>,
     pub(crate) store_catalog: Vec<StoreEntry>,
@@ -720,6 +733,17 @@ impl AtriumShellView {
                     }
                     let _ = tx_db.send(ShellEvent::CustomArtworkLoaded(hydrated));
                 }
+                let cols = db.list_collections().unwrap_or_default();
+                let mut memberships: std::collections::HashMap<
+                    String,
+                    std::collections::HashSet<String>,
+                > = std::collections::HashMap::new();
+                if let Ok(pairs) = db.list_collection_memberships() {
+                    for (cid, gid) in pairs {
+                        memberships.entry(cid).or_default().insert(gid);
+                    }
+                }
+                let _ = tx_db.send(ShellEvent::CollectionsLoaded(cols, memberships));
             }
             let loaded = profiles::load_profiles(&user_for_profiles);
             let _ = tx_db.send(ShellEvent::ProfilesLoaded(loaded));
@@ -886,7 +910,7 @@ impl AtriumShellView {
                     let gpu = client.probe_gpu().await;
                     let eac = client.eac_status().await;
                     let features = client.get_features().await;
-                    let hwaccel = client.recommended_jellyfin_hwaccel().await;
+                    let hwaccel = client.recommended_media_hwaccel().await;
                     let has_dgpu = gpu
                         .as_ref()
                         .is_some_and(|g| !format!("{:?}", g.vendor).contains("Unknown"));
@@ -901,6 +925,8 @@ impl AtriumShellView {
                         hwaccel,
                         ai_tier,
                     })));
+                    let holyarrs = client.get_holyarrs_status().await;
+                    let _ = tx_tvd.send(ShellEvent::HolyarrsStatusUpdated(holyarrs));
                     if let Some((active, cname)) = active_client {
                         let _ = tx_tvd.send(ShellEvent::ActiveClientChanged(active, cname));
                     }
@@ -1613,8 +1639,13 @@ impl AtriumShellView {
                                 view.focus.reset_to(focus_id);
                                 changed = true;
                             }
-                            ShellEvent::ShowMediaHubPrompt => {
-                                view.open_media_hub_prompt(cx);
+                            ShellEvent::HolyarrsStatusUpdated(status) => {
+                                view.holyarrs_status = status;
+                                changed = true;
+                            }
+                            ShellEvent::CollectionsLoaded(cols, memberships) => {
+                                view.collections = cols;
+                                view.collection_memberships = memberships;
                                 changed = true;
                             }
                             ShellEvent::GamepadInput(gp_ev) => {
@@ -2025,7 +2056,14 @@ impl AtriumShellView {
             inputplumber_bindings: tvd_client::InputProfileBindings::default(),
             cpu_history: Vec::new(),
             gpu_history: Vec::new(),
-            media_hub_prompt_open: false,
+            holyarrs_status: tvd_client::HolyarrsStatus::default(),
+            library_sort: LibrarySort::Alphabetical,
+            collections: Vec::new(),
+            active_collection_id: None,
+            collection_memberships: std::collections::HashMap::new(),
+            new_collection_input: String::new(),
+            new_collection_focused: false,
+            library_context_item: None,
             detail_target: initial_detail_target,
             library_items: Vec::new(),
             store_catalog: initial_store_catalog,
@@ -5007,24 +5045,6 @@ impl AtriumShellView {
         cx.notify();
     }
 
-    pub(crate) fn open_media_hub_prompt(&mut self, cx: &mut Context<Self>) {
-        if !self.media_hub_prompt_open {
-            self.media_hub_prompt_open = true;
-            self.focus.push_modal("modal:media:start");
-        }
-        self.play_cue(UiCue::FocusTick);
-        cx.notify();
-    }
-
-    pub(crate) fn close_media_hub_prompt(&mut self, cx: &mut Context<Self>) {
-        if self.media_hub_prompt_open {
-            self.media_hub_prompt_open = false;
-            let _ = self.focus.pop_modal();
-        }
-        self.play_cue(UiCue::BackThud);
-        cx.notify();
-    }
-
     pub(crate) fn apply_theme_by_id(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(found) = self.discovered_themes.iter().find(|t| t.id == id).cloned() {
             let compiled =
@@ -5152,139 +5172,272 @@ impl AtriumShellView {
     }
 
     pub(crate) fn activate_quick_app(&mut self, id: &str, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        match id {
+            "moonfin" => {
+                self.router
+                    .navigate(ShellRoute::MediaHub(MediaTab::ContinueWatching), now);
+                self.focus.reset_to("media:0");
+                self.play_cue(UiCue::ConfirmChime);
+                cx.notify();
+                return;
+            }
+            "classics" => {
+                self.router
+                    .navigate(ShellRoute::Store(StoreTab::Classics), now);
+                self.focus.reset_to("store:spotlight");
+                self.play_cue(UiCue::ConfirmChime);
+                cx.notify();
+                return;
+            }
+            "store_apps" => {
+                self.router.navigate(ShellRoute::Store(StoreTab::Apps), now);
+                self.focus.reset_to("store:spotlight");
+                self.fetch_store_tab_page(StoreTab::Apps, 0, true, cx);
+                self.play_cue(UiCue::ConfirmChime);
+                cx.notify();
+                return;
+            }
+            "settings" => {
+                self.router.navigate(
+                    ShellRoute::Settings(SettingsCategory::DisplayAndUpscaling),
+                    now,
+                );
+                self.focus.reset_to("settings:cat:0");
+                self.play_cue(UiCue::ConfirmChime);
+                cx.notify();
+                return;
+            }
+            "epic" => {
+                self.router.navigate(ShellRoute::Store(StoreTab::Epic), now);
+                self.focus.reset_to("store:spotlight");
+                self.fetch_store_tab_page(StoreTab::Epic, 0, true, cx);
+                self.set_toast("Native Epic Games via Legendary — sign in via Settings → Accounts");
+                self.play_cue(UiCue::ConfirmChime);
+                cx.notify();
+                return;
+            }
+            _ => {}
+        }
+
+        if let Some(lib_id) = id.strip_prefix("lib:") {
+            if let Some(idx) = self.library_items.iter().position(|it| it.id == lib_id) {
+                self.launch_library_item(idx, cx);
+            } else {
+                self.set_toast("App is no longer installed");
+                cx.notify();
+            }
+            return;
+        }
+
         let id_owned = id.to_string();
         let tx = self.event_tx.clone();
-        std::thread::spawn(move || {
-            if id_owned == "jellyfin" {
-                let reachable = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .ok()
-                    .and_then(|rt| {
-                        rt.block_on(async {
-                            let client = tvd_client::TvdClient::connect().await?;
-                            client.jellyfin_status().await.map(|(ok, _)| ok)
-                        })
-                    })
-                    .unwrap_or_else(launcher::probe_local_jellyfin);
-
-                match launcher::launch_jellyfin_or_delfin(reachable, false) {
-                    MediaLaunchOutcome::Launched(msg) => {
-                        let _ = tx.send(ShellEvent::Toast(msg));
-                    }
-                    MediaLaunchOutcome::NeedsMediaHubSetup => {
-                        let _ = tx.send(ShellEvent::ShowMediaHubPrompt);
-                    }
-                    MediaLaunchOutcome::NotInstalled(err) => {
-                        let _ = tx.send(ShellEvent::Navigate(
-                            ShellRoute::Store(StoreTab::Apps),
-                            "store:spotlight",
-                        ));
-                        let _ = tx.send(ShellEvent::Toast(err));
-                    }
+        std::thread::spawn(move || match launcher::launch_quick_app(&id_owned) {
+            Ok(msg) => {
+                let _ = tx.send(ShellEvent::Toast(msg));
+            }
+            Err(err) => {
+                if id_owned == "steam" {
+                    let _ = tx.send(ShellEvent::Navigate(
+                        ShellRoute::Store(StoreTab::Apps),
+                        "store:spotlight",
+                    ));
                 }
-            } else if id_owned == "epic" {
-                let _ = tx.send(ShellEvent::Navigate(
-                    ShellRoute::Store(StoreTab::Epic),
-                    "store:spotlight",
-                ));
-                let _ = tx.send(ShellEvent::Toast(
-                    "Native Epic Games via Legendary — sign in via Settings → Accounts".to_string(),
-                ));
-            } else {
-                match launcher::launch_quick_app(&id_owned) {
-                    Ok(msg) => {
-                        let _ = tx.send(ShellEvent::Toast(msg));
-                    }
-                    Err(err) => {
-                        if matches!(id_owned.as_str(), "moonfin" | "epic" | "steam") {
-                            let _ = tx.send(ShellEvent::Navigate(
-                                ShellRoute::Store(StoreTab::Apps),
-                                "store:spotlight",
-                            ));
-                        }
-                        let _ = tx.send(ShellEvent::Toast(err));
-                    }
-                }
+                let _ = tx.send(ShellEvent::Toast(err));
             }
         });
         self.play_cue(UiCue::ConfirmChime);
         cx.notify();
     }
 
-    pub(crate) fn start_and_enable_jellyfin(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn start_holyarrs_async(&mut self, cx: &mut Context<Self>) {
         self.wizard.flags.aio_media_hub = true;
-        let flags = self.wizard.flags.clone();
         let tx = self.event_tx.clone();
-        self.set_toast("Starting local Jellyfin Media Hub…");
+        self.set_toast("Starting HolyArrs background service (127.0.0.1:6262)…");
         std::thread::spawn(move || {
-            let mut reachable = false;
             if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
             {
                 rt.block_on(async {
                     if let Some(client) = tvd_client::TvdClient::connect().await {
-                        let _ = client.set_features(&flags).await;
-                        match client.start_jellyfin_service().await {
+                        match client.ensure_holyarrs_running().await {
                             Ok(msg) => {
                                 let _ = tx.send(ShellEvent::Toast(msg));
-                                tokio::time::sleep(Duration::from_millis(800)).await;
-                                reachable = client
-                                    .jellyfin_status()
-                                    .await
-                                    .map(|(ok, _)| ok)
-                                    .unwrap_or(false);
                             }
                             Err(err) => {
                                 let _ = tx.send(ShellEvent::Toast(err));
                             }
                         }
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        let status = client.get_holyarrs_status().await;
+                        let _ = tx.send(ShellEvent::HolyarrsStatusUpdated(status));
+                    } else {
+                        let _ = tx.send(ShellEvent::Toast(
+                            "Background daemon unavailable — start atrium-tvd first".to_string(),
+                        ));
                     }
                 });
-            }
-            if !reachable {
-                reachable = launcher::probe_local_jellyfin();
-            }
-            if reachable {
-                match launcher::launch_jellyfin_or_delfin(true, false) {
-                    MediaLaunchOutcome::Launched(msg) => {
-                        let _ = tx.send(ShellEvent::Toast(msg));
-                    }
-                    MediaLaunchOutcome::NotInstalled(err) => {
-                        let _ = tx.send(ShellEvent::Navigate(
-                            ShellRoute::Store(StoreTab::Apps),
-                            "store:spotlight",
-                        ));
-                        let _ = tx.send(ShellEvent::Toast(err));
-                    }
-                    MediaLaunchOutcome::NeedsMediaHubSetup => {}
-                }
             }
         });
         self.play_cue(UiCue::ConfirmChime);
         cx.notify();
     }
 
-    pub(crate) fn launch_delfin_force(&mut self, cx: &mut Context<Self>) {
-        let tx = self.event_tx.clone();
-        std::thread::spawn(
-            move || match launcher::launch_jellyfin_or_delfin(true, true) {
-                MediaLaunchOutcome::Launched(msg) => {
-                    let _ = tx.send(ShellEvent::Toast(msg));
-                }
-                MediaLaunchOutcome::NeedsMediaHubSetup => {}
-                MediaLaunchOutcome::NotInstalled(err) => {
-                    let _ = tx.send(ShellEvent::Navigate(
-                        ShellRoute::Store(StoreTab::Apps),
-                        "store:spotlight",
-                    ));
-                    let _ = tx.send(ShellEvent::Toast(err));
-                }
-            },
-        );
+    pub(crate) fn create_collection_async(&mut self, cx: &mut Context<Self>) {
+        let name = self.new_collection_input.trim().to_string();
+        if name.is_empty() {
+            self.new_collection_focused = false;
+            cx.notify();
+            return;
+        }
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let slug: String = name
+            .to_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let rec = atrium_db::CollectionRecord {
+            id: format!("col-{}-{}", slug.trim_matches('-'), now_secs),
+            name: name.clone(),
+            created_at: now_secs,
+        };
+        let rec_bg = rec.clone();
+        self.collections.push(rec);
+        self.collections.sort_by_key(|a| a.name.to_lowercase());
+        self.active_collection_id = Some(rec_bg.id.clone());
+        self.new_collection_input.clear();
+        self.new_collection_focused = false;
+        self.set_toast(format!("Created collection \"{name}\""));
+        std::thread::spawn(move || {
+            if let Ok((db, _)) = atrium_db::AtriumDb::open_default() {
+                let _ = db.create_collection(&rec_bg);
+            }
+        });
         self.play_cue(UiCue::ConfirmChime);
         cx.notify();
+    }
+
+    pub(crate) fn toggle_game_collection_async(
+        &mut self,
+        collection_id: String,
+        game_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let entry = self
+            .collection_memberships
+            .entry(collection_id.clone())
+            .or_default();
+        let adding = if entry.contains(&game_id) {
+            entry.remove(&game_id);
+            false
+        } else {
+            entry.insert(game_id.clone());
+            true
+        };
+        let col_name = self
+            .collections
+            .iter()
+            .find(|c| c.id == collection_id)
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| "collection".to_string());
+        let item_meta = self
+            .library_items
+            .iter()
+            .find(|it| it.id == game_id)
+            .cloned();
+        self.set_toast(if adding {
+            format!("Added to {col_name}")
+        } else {
+            format!("Removed from {col_name}")
+        });
+        std::thread::spawn(move || {
+            if let Ok((db, _)) = atrium_db::AtriumDb::open_default() {
+                if adding {
+                    if let Some(item) = item_meta {
+                        let external_id = item
+                            .steam_appid
+                            .map(|a| a.to_string())
+                            .or_else(|| item.flatpak_id.clone())
+                            .unwrap_or_else(|| item.id.clone());
+                        let _ = db.upsert_game(&atrium_db::GameRecord {
+                            id: item.id,
+                            source: item.source.label().to_ascii_lowercase(),
+                            external_id,
+                            title: item.title,
+                            install_path: item
+                                .install_dir
+                                .as_ref()
+                                .map(|p| p.display().to_string()),
+                            executable: item.exec_cmd.as_ref().and_then(|c| c.first().cloned()),
+                            prefix_path: None,
+                            playtime_secs: 0,
+                            last_played: None,
+                            is_favorite: item.favorite,
+                            proton_version: None,
+                            umu_game_id: None,
+                        });
+                    }
+                    let _ = db.add_to_collection(&collection_id, &game_id, now_secs);
+                } else {
+                    let _ = db.remove_from_collection(&collection_id, &game_id);
+                }
+            }
+        });
+        self.play_cue(UiCue::FocusTick);
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_library_favorite(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if let Some(item) = self.library_items.get_mut(idx) {
+            item.favorite = !item.favorite;
+            let fav = item.favorite;
+            let title = item.title.clone();
+            let item_clone = item.clone();
+            self.set_toast(if fav {
+                format!("Added {title} to Favorites")
+            } else {
+                format!("Removed {title} from Favorites")
+            });
+            std::thread::spawn(move || {
+                if let Ok((db, _)) = atrium_db::AtriumDb::open_default() {
+                    let external_id = item_clone
+                        .steam_appid
+                        .map(|a| a.to_string())
+                        .or_else(|| item_clone.flatpak_id.clone())
+                        .unwrap_or_else(|| item_clone.id.clone());
+                    let _ = db.upsert_game(&atrium_db::GameRecord {
+                        id: item_clone.id,
+                        source: item_clone.source.label().to_ascii_lowercase(),
+                        external_id,
+                        title: item_clone.title,
+                        install_path: item_clone
+                            .install_dir
+                            .as_ref()
+                            .map(|p| p.display().to_string()),
+                        executable: item_clone
+                            .exec_cmd
+                            .as_ref()
+                            .and_then(|c| c.first().cloned()),
+                        prefix_path: None,
+                        playtime_secs: 0,
+                        last_played: None,
+                        is_favorite: fav,
+                        proton_version: None,
+                        umu_game_id: None,
+                    });
+                }
+            });
+            self.play_cue(UiCue::ConfirmChime);
+            cx.notify();
+        }
     }
 
     pub(crate) fn launch_library_item(&mut self, idx: usize, cx: &mut Context<Self>) {
@@ -5618,28 +5771,6 @@ impl AtriumShellView {
                 "modal:trophies:close"
             };
             self.focus.set(next);
-            self.play_cue(UiCue::FocusTick);
-            cx.notify();
-            return;
-        }
-        if self.media_hub_prompt_open {
-            let order = [
-                "modal:media:start",
-                "modal:media:settings",
-                "modal:media:force",
-                "modal:media:dismiss",
-            ];
-            let cur = order
-                .iter()
-                .position(|id| self.focus.is_focused(id))
-                .unwrap_or(0);
-            let next = match dir {
-                FocusDirection::Right | FocusDirection::Down => (cur + 1) % order.len(),
-                FocusDirection::Left | FocusDirection::Up => {
-                    cur.checked_sub(1).unwrap_or(order.len() - 1)
-                }
-            };
-            self.focus.set(order[next]);
             self.play_cue(UiCue::FocusTick);
             cx.notify();
             return;
@@ -6054,32 +6185,6 @@ impl AtriumShellView {
             }
             return;
         }
-        if self.media_hub_prompt_open {
-            let action = if self.focus.is_focused("modal:media:settings") {
-                1
-            } else if self.focus.is_focused("modal:media:force") {
-                2
-            } else if self.focus.is_focused("modal:media:dismiss") {
-                3
-            } else {
-                0
-            };
-            self.close_media_hub_prompt(cx);
-            match action {
-                1 => {
-                    self.router.navigate(
-                        ShellRoute::Settings(SettingsCategory::MediaHub),
-                        Instant::now(),
-                    );
-                    self.focus.reset_to("settings:cat:5");
-                    cx.notify();
-                }
-                2 => self.launch_delfin_force(cx),
-                3 => {}
-                _ => self.start_and_enable_jellyfin(cx),
-            }
-            return;
-        }
         if self.router.overlay != OverlayMode::None {
             self.close_overlay(cx);
             return;
@@ -6099,14 +6204,12 @@ impl AtriumShellView {
                     self.focus.reset_to("library:item:0");
                     self.play_cue(UiCue::ConfirmChime);
                     cx.notify();
-                } else if self.focus.is_focused("home:quick:0") {
-                    self.activate_quick_app("jellyfin", cx);
-                } else if self.focus.is_focused("home:quick:1") {
-                    self.activate_quick_app("moonfin", cx);
-                } else if self.focus.is_focused("home:quick:2") {
-                    self.activate_quick_app("steam", cx);
-                } else if self.focus.is_focused("home:quick:3") {
-                    self.activate_quick_app("epic", cx);
+                } else if let Some(idx_str) =
+                    self.focus.active().as_str().strip_prefix("home:quick:")
+                    && let Ok(qidx) = idx_str.parse::<usize>()
+                    && let Some((id_str, _, _)) = self.dynamic_quick_tiles().get(qidx).cloned()
+                {
+                    self.activate_quick_app(&id_str, cx);
                 } else if self.focus.is_focused("home:util:downloads") {
                     self.router.navigate(ShellRoute::Downloads, now);
                     self.focus.reset_to("downloads:pause");
@@ -6222,8 +6325,13 @@ impl AtriumShellView {
             self.close_epic_auth_modal(cx);
         } else if self.steam_sync_modal_open {
             self.close_steam_sync_modal(cx);
-        } else if self.media_hub_prompt_open {
-            self.close_media_hub_prompt(cx);
+        } else if self.library_context_item.is_some() {
+            self.library_context_item = None;
+            self.play_cue(UiCue::BackThud);
+            cx.notify();
+        } else if self.new_collection_focused {
+            self.new_collection_focused = false;
+            cx.notify();
         } else if self.retro_auth_modal_open {
             self.close_retro_auth_modal(cx);
         } else if self.trophies_modal_open {
@@ -6302,6 +6410,36 @@ impl AtriumShellView {
         if key.eq_ignore_ascii_case("f12") {
             self.capture_souvenir_async(cx);
             return;
+        }
+        if matches!(
+            self.router.current(),
+            ShellRoute::Library(LibraryFilter::Collections)
+        ) && self.new_collection_focused
+        {
+            match key {
+                "escape" => {
+                    self.new_collection_focused = false;
+                    cx.notify();
+                    return;
+                }
+                "enter" => {
+                    self.create_collection_async(cx);
+                    return;
+                }
+                "backspace" => {
+                    self.new_collection_input.pop();
+                    cx.notify();
+                    return;
+                }
+                ch if ch.len() == 1 && !ev.keystroke.modifiers.control => {
+                    if self.new_collection_input.len() < 40 {
+                        self.new_collection_input.push_str(ch);
+                        cx.notify();
+                    }
+                    return;
+                }
+                _ => {}
+            }
         }
         if self.retro_auth_modal_open && (self.retro_user_focused || self.retro_key_focused) {
             match key {

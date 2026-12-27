@@ -153,7 +153,7 @@ pub fn builtin_tv_shelf_seed() -> Vec<FlathubApp> {
         FlathubApp {
             app_id: "io.moonfin.Moonfin".into(),
             name: "Moonfin".into(),
-            summary: "Jellyfin VOD, Watch Parties & Live TV".into(),
+            summary: "Fused HolyArrs AIO Media Hub, Watch Parties & Live TV".into(),
             icon_url: String::new(),
             verified: true,
             brand_color_hex: "#F4F6F9".into(),

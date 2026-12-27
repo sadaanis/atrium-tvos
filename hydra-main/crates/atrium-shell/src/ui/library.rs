@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use atrium_shell::artwork;
 use atrium_shell::library_scanner::{InstalledItem, SourceKind};
-use atrium_shell::router::{LibraryFilter, OverlayMode, ShellRoute, StoreTab};
+use atrium_shell::router::{LibraryFilter, LibrarySort, OverlayMode, ShellRoute, StoreTab};
 use gpui::{
     Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, div,
@@ -28,6 +28,7 @@ fn matches_library_filter(item: &InstalledItem, filter: LibraryFilter) -> bool {
         LibraryFilter::Recomps => item.id.starts_with("recomp:"),
         LibraryFilter::Apps => item.source == SourceKind::Flathub,
         LibraryFilter::Favorites => item.favorite,
+        LibraryFilter::Collections => !item.is_desktop_utility,
     }
 }
 
@@ -40,14 +41,41 @@ impl AtriumShellView {
         let s = Scale::from_viewport_height(self.viewport_h);
         let opaque = self.opaque_glass;
 
-        let items: Vec<(usize, InstalledItem)> = self
+        let mut items: Vec<(usize, InstalledItem)> = self
             .library_items
             .iter()
             .enumerate()
             .filter(|(_, item)| matches_library_filter(item, filter))
-            .take(10)
+            .filter(|(_, item)| {
+                if filter == LibraryFilter::Collections
+                    && let Some(ref active_col) = self.active_collection_id
+                {
+                    return self
+                        .collection_memberships
+                        .get(active_col)
+                        .is_some_and(|set| set.contains(&item.id));
+                }
+                true
+            })
             .map(|(i, it)| (i, it.clone()))
             .collect();
+
+        match self.library_sort {
+            LibrarySort::Alphabetical => {
+                items.sort_by_key(|a| a.1.title.to_lowercase());
+            }
+            LibrarySort::Size => {
+                items.sort_by_key(|a| std::cmp::Reverse(a.1.size_bytes));
+            }
+            LibrarySort::Source => {
+                items.sort_by(|a, b| {
+                    a.1.source
+                        .label()
+                        .cmp(b.1.source.label())
+                        .then_with(|| a.1.title.to_lowercase().cmp(&b.1.title.to_lowercase()))
+                });
+            }
+        }
 
         let backdrop_img = items.first().and_then(|(_, item)| {
             item.hero_key
@@ -177,7 +205,23 @@ impl AtriumShellView {
                                     )
                                     .child(theme::icon_svg("search", s.px(24.0), false)),
                             )
-                            .child(theme::icon_svg("sort", s.px(24.0), false))
+                            .child(
+                                components::glass_pill_button(
+                                    &format!("Sort: {}", self.library_sort.label()),
+                                    Some("sort"),
+                                    false,
+                                    s,
+                                    opaque,
+                                )
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(|v, _, _, cx| {
+                                        v.library_sort = v.library_sort.next();
+                                        cx.notify();
+                                    }),
+                                ),
+                            )
                             .child(
                                 div()
                                     .cursor_pointer()
@@ -248,21 +292,132 @@ impl AtriumShellView {
                                 ),
                         )
                     })
+                    .when(filter == LibraryFilter::Collections, |d| {
+                        let name_disp = if self.new_collection_input.is_empty() {
+                            "New collection name…".to_string()
+                        } else if self.new_collection_focused {
+                            format!("{}|", self.new_collection_input)
+                        } else {
+                            self.new_collection_input.clone()
+                        };
+                        d.child(
+                            div()
+                                .flex_none()
+                                .w_full()
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(s.px(8.0))
+                                .children(self.collections.iter().map(|col| {
+                                    let active =
+                                        self.active_collection_id.as_deref() == Some(&col.id);
+                                    let cid = col.id.clone();
+                                    components::apply_selected_surface(
+                                        components::glass_surface(GlassVariant::Pill, s, opaque)
+                                            .px(s.px(16.0))
+                                            .py(s.px(6.0))
+                                            .cursor_pointer()
+                                            .on_mouse_down(
+                                                gpui::MouseButton::Left,
+                                                cx.listener(move |v, _, _, cx| {
+                                                    v.active_collection_id =
+                                                        if v.active_collection_id.as_deref()
+                                                            == Some(cid.as_str())
+                                                        {
+                                                            None
+                                                        } else {
+                                                            Some(cid.clone())
+                                                        };
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .text_size(s.px(13.0))
+                                            .font_weight(if active {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::MEDIUM
+                                            })
+                                            .text_color(theme::text_primary())
+                                            .child(col.name.clone()),
+                                        active,
+                                        opaque,
+                                    )
+                                }))
+                                .child(components::apply_focus_border(
+                                    components::glass_surface(GlassVariant::Pill, s, opaque)
+                                        .w(s.px(210.0))
+                                        .h(s.px(34.0))
+                                        .px(s.px(14.0))
+                                        .flex()
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Left,
+                                            cx.listener(|v, _, _, cx| {
+                                                v.new_collection_focused = true;
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(s.px(12.5))
+                                                .text_color(
+                                                    if self.new_collection_input.is_empty() {
+                                                        theme::text_muted()
+                                                    } else {
+                                                        theme::text_primary()
+                                                    },
+                                                )
+                                                .child(name_disp),
+                                        ),
+                                    self.new_collection_focused,
+                                ))
+                                .child(
+                                    components::primary_pill_button(
+                                        "Add",
+                                        Some("plus"),
+                                        false,
+                                        false,
+                                        s,
+                                    )
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(|v, _, _, cx| {
+                                            v.create_collection_async(cx);
+                                        }),
+                                    ),
+                                ),
+                        )
+                    })
                     .when(!items.is_empty(), |d| {
-                        d.child(Self::render_library_row(
-                            &items,
-                            0..5,
-                            self.focus.active().as_str(),
-                            s,
-                            cx,
-                        ))
-                        .child(Self::render_library_row(
-                            &items,
-                            5..10,
-                            self.focus.active().as_str(),
-                            s,
-                            cx,
-                        ))
+                        let row_count = items.len().div_ceil(5);
+                        d.child(
+                            div()
+                                .id("library-grid-scroll")
+                                .flex_1()
+                                .min_h_0()
+                                .w_full()
+                                .overflow_y_scroll()
+                                .pr(s.px(6.0))
+                                .flex()
+                                .flex_col()
+                                .gap(s.px(22.0))
+                                .children((0..row_count).map(|row_idx| {
+                                    let start = row_idx * 5;
+                                    div().w_full().h(s.px(310.0)).flex_none().flex().child(
+                                        Self::render_library_row(
+                                            &items,
+                                            start..(start + 5),
+                                            self.focus.active().as_str(),
+                                            s,
+                                            cx,
+                                        ),
+                                    )
+                                })),
+                        )
                     }),
             )
             .child(components::bottom_telemetry_bar(
@@ -280,6 +435,154 @@ impl AtriumShellView {
             .when(self.scan_drives_modal_open, |d| {
                 d.child(self.render_scan_drives_modal(s, opaque, cx))
             })
+            .when(self.library_context_item.is_some(), |d| {
+                d.child(self.render_library_context_modal(s, opaque, cx))
+            })
+    }
+
+    fn render_library_context_modal(
+        &self,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let Some(orig_idx) = self.library_context_item else {
+            return div().into_any_element();
+        };
+        let Some(item) = self.library_items.get(orig_idx).cloned() else {
+            return div().into_any_element();
+        };
+        let fav_label = if item.favorite {
+            "Remove Favorite"
+        } else {
+            "Add to Favorites"
+        };
+        div()
+            .absolute()
+            .inset_0()
+            .bg(theme::scrim_deep())
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(s.px(32.0))
+            .child(
+                components::glass_surface(GlassVariant::Panel, s, opaque)
+                    .w(s.px(520.0))
+                    .p(s.px(24.0))
+                    .flex()
+                    .flex_col()
+                    .gap(s.px(10.0))
+                    .child(s.title_page(div()).truncate().child(item.title.clone()))
+                    .child(s.caption_meta(div()).child(format!(
+                        "{}  •  {}",
+                        item.source.label(),
+                        item.size_label
+                    )))
+                    .child(
+                        components::primary_pill_button("Play", Some("play"), false, false, s)
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(move |v, _, _, cx| {
+                                    v.library_context_item = None;
+                                    v.launch_library_item(orig_idx, cx);
+                                }),
+                            ),
+                    )
+                    .child(
+                        components::glass_pill_button(
+                            "Open Details",
+                            Some("info"),
+                            false,
+                            s,
+                            opaque,
+                        )
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(move |v, _, _, cx| {
+                                v.library_context_item = None;
+                                v.open_installed_detail(orig_idx, cx);
+                            }),
+                        ),
+                    )
+                    .child(
+                        components::glass_pill_button(fav_label, Some("star"), false, s, opaque)
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(move |v, _, _, cx| {
+                                    v.toggle_library_favorite(orig_idx, cx);
+                                }),
+                            ),
+                    )
+                    .child(
+                        components::glass_pill_button(
+                            "Controller Profile",
+                            Some("gamepad"),
+                            false,
+                            s,
+                            opaque,
+                        )
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|v, _, _, cx| {
+                                v.library_context_item = None;
+                                v.open_overlay(OverlayMode::ExpandedSidebar, "sidebar:nav:2", cx);
+                            }),
+                        ),
+                    )
+                    .when(!self.collections.is_empty(), |d| {
+                        let gid = item.id.clone();
+                        d.child(
+                            div()
+                                .pt(s.px(4.0))
+                                .flex()
+                                .flex_col()
+                                .gap(s.px(6.0))
+                                .child(s.micro_label(div()).child("ADD / REMOVE COLLECTION"))
+                                .children(self.collections.iter().map(|c| {
+                                    let cid = c.id.clone();
+                                    let gid_c = gid.clone();
+                                    let in_col = self
+                                        .collection_memberships
+                                        .get(&c.id)
+                                        .is_some_and(|set| set.contains(&gid));
+                                    components::glass_pill_button(
+                                        &format!("{} {}", if in_col { "✓" } else { "+" }, c.name),
+                                        None,
+                                        false,
+                                        s,
+                                        opaque,
+                                    )
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(move |v, _, _, cx| {
+                                            v.toggle_game_collection_async(
+                                                cid.clone(),
+                                                gid_c.clone(),
+                                                cx,
+                                            );
+                                        }),
+                                    )
+                                })),
+                        )
+                    })
+                    .child(
+                        components::glass_pill_button("Close", None, false, s, opaque)
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(|v, _, _, cx| {
+                                    v.library_context_item = None;
+                                    cx.notify();
+                                }),
+                            ),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn render_scan_drives_modal(
@@ -629,6 +932,13 @@ impl AtriumShellView {
                             v.schedule_detail_prefetch(req);
                         }
                     }))
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(move |v, _, _, cx| {
+                            v.library_context_item = Some(orig_idx);
+                            cx.notify();
+                        }),
+                    )
                     .on_mouse_down(
                         gpui::MouseButton::Left,
                         cx.listener(move |v, _, _, cx| {

@@ -2541,30 +2541,51 @@ impl AtriumShellView {
         opaque: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let ha_sub = if self.holyarrs_status.reachable {
+            "Online at 127.0.0.1:6262 • auto-throttles during gameplay".to_string()
+        } else if self.holyarrs_status.autostart_enabled {
+            "Registered for boot auto-start (127.0.0.1:6262 • 128M cap)".to_string()
+        } else {
+            "Lightweight background AIO *arr daemon (127.0.0.1:6262 • Nice 10)".to_string()
+        };
         div()
             .flex()
             .flex_col()
             .gap(s.px(14.0))
-            .child(s.title_card(div()).child("Media Hub & Live TV"))
+            .child(s.title_card(div()).child("Moonfin × HolyArrs Media Hub"))
             .child(self.setting_toggle_row(
-                "tv",
-                "All-in-One Media Hub",
-                Some("Jellyfin, Moonfin, and Live TV EPG"),
+                "moonfin",
+                "Moonfin Media Hub",
+                Some("Built-in 10-foot frontend fused with HolyArrs & legal Live TV"),
                 self.wizard.flags.aio_media_hub,
                 s,
                 opaque,
                 cx,
                 |v, cx| v.toggle_feature_flag("aio_media_hub", cx),
             ))
-            .child(self.setting_toggle_row(
+            .child(self.setting_action_row(
                 "automation",
-                "Media Automation Stack",
-                Some("Optional local library automation"),
-                self.wizard.flags.holyarrs,
+                "HolyArrs AIO *arr Backend",
+                ha_sub,
+                if self.holyarrs_status.reachable {
+                    "Open Hub"
+                } else {
+                    "Enable & Start"
+                },
                 s,
                 opaque,
                 cx,
-                |v, cx| v.toggle_feature_flag("holyarrs", cx),
+                |v, cx| {
+                    if v.holyarrs_status.reachable {
+                        v.router.navigate(
+                            ShellRoute::MediaHub(atrium_shell::router::MediaTab::ContinueWatching),
+                            Instant::now(),
+                        );
+                        cx.notify();
+                    } else {
+                        v.start_holyarrs_async(cx);
+                    }
+                },
             ))
             .child(
                 self.setting_value_row(

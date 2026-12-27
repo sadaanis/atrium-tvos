@@ -1,0 +1,23 @@
+[Unit]
+Description=Atrium HolyArrs AIO *arr Backend (lightweight localhost daemon fused with Moonfin)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Slice=atrium-media.slice
+Nice=10
+IOSchedulingClass=idle
+MemoryHigh=128M
+MemoryMax=256M
+Environment=HOLYARRS_HOST=127.0.0.1
+Environment=HOLYARRS_PORT=6262
+Environment=HOLYARRS_METADATA_MODE=full
+Environment=HOLYARRS_CONFIG_DIR=/var/lib/atrium/holyarrs
+ExecStartPre=/usr/bin/mkdir -p /var/lib/atrium/holyarrs
+ExecStart=/bin/sh -c 'if [ -x /usr/bin/holyarrs ]; then exec /usr/bin/holyarrs --host 127.0.0.1 --port 6262 --config /var/lib/atrium/holyarrs; elif command -v podman >/dev/null 2>&1; then exec /usr/bin/podman run --rm --name atrium-holyarrs -p 127.0.0.1:6262:6262 -v /var/lib/atrium/holyarrs:/config:Z -e HOLYARRS_METADATA_MODE=full ghcr.io/holyarrs/holyarrs:latest; else echo "HolyArrs binary/podman not installed yet" >&2; exit 0; fi'
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

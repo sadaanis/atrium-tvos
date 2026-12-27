@@ -104,18 +104,20 @@ pub enum LibraryFilter {
     Recomps,
     Apps,
     Favorites,
+    Collections,
 }
 
 impl LibraryFilter {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::All,
         Self::Installed,
+        Self::Favorites,
         Self::Steam,
         Self::Epic,
         Self::Classics,
         Self::Recomps,
         Self::Apps,
-        Self::Favorites,
+        Self::Collections,
     ];
 
     #[must_use]
@@ -123,12 +125,44 @@ impl LibraryFilter {
         match self {
             Self::All => "All",
             Self::Installed => "Installed",
+            Self::Favorites => "Favorites",
             Self::Steam => "Steam",
             Self::Epic => "Epic",
             Self::Classics => "Classics",
             Self::Recomps => "Recomps",
             Self::Apps => "Apps",
-            Self::Favorites => "Favorites",
+            Self::Collections => "Collections",
+        }
+    }
+}
+
+/// Sort order for Library grid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LibrarySort {
+    #[default]
+    Alphabetical,
+    Size,
+    Source,
+}
+
+impl LibrarySort {
+    pub const ALL: [Self; 3] = [Self::Alphabetical, Self::Size, Self::Source];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Alphabetical => "A–Z",
+            Self::Size => "Size",
+            Self::Source => "Source",
+        }
+    }
+
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Alphabetical => Self::Size,
+            Self::Size => Self::Source,
+            Self::Source => Self::Alphabetical,
         }
     }
 }

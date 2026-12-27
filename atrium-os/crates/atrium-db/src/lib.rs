@@ -866,6 +866,31 @@ impl AtriumDb {
         Ok(())
     }
 
+    /// Removes a game from a collection.
+    pub fn remove_from_collection(
+        &self,
+        collection_id: &str,
+        game_id: &str,
+    ) -> Result<(), DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        conn.execute(
+            "DELETE FROM collection_items WHERE collection_id = ?1 AND game_id = ?2",
+            params![collection_id, game_id],
+        )?;
+        Ok(())
+    }
+
+    /// Lists all `(collection_id, game_id)` memberships.
+    pub fn list_collection_memberships(&self) -> Result<Vec<(String, String)>, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        let mut stmt = conn
+            .prepare("SELECT collection_id, game_id FROM collection_items ORDER BY added_at ASC")?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     /// Lists all collections ordered by name.
     pub fn list_collections(&self) -> Result<Vec<CollectionRecord>, DbError> {
         let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
