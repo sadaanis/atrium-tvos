@@ -1,11 +1,151 @@
 //! Hardware probing (`GPU`, `TPM`, `IOMMU`, `s2idle`), `InputPlumber` routing,
 //! and wake-on-controller management (`org.atrium.Hardware`).
 
+use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use atrium_ipc::{GpuInfo, GpuVendor, InputRoutingMode};
+use serde::{Deserialize, Serialize};
 use zbus::interface;
+
+/// Single button-to-action callout entry in an InputPlumber mapping profile.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputBindingItem {
+    pub button: String,
+    pub action: String,
+}
+
+/// Complete persisted mapping profile for the controller diagram.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputProfileBindings {
+    pub profile: String,
+    pub bindings: Vec<InputBindingItem>,
+}
+
+fn bindings_config_path() -> PathBuf {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    home.join(".config/atrium/inputplumber_bindings.json")
+}
+
+#[must_use]
+pub fn default_bindings_for_profile(profile: &str) -> InputProfileBindings {
+    let normalized = profile.trim();
+    let pairs: [(&str, &str); 9] = match normalized.to_ascii_lowercase().as_str() {
+        "tactical shooter" | "tactical" => [
+            ("LT", "Aim"),
+            ("LB", "Tactical"),
+            ("L", "Move"),
+            ("RT", "Fire"),
+            ("RB", "Ping"),
+            ("Y", "Weapon"),
+            ("X", "Reload"),
+            ("B", "Crouch"),
+            ("A", "Jump"),
+        ],
+        "retro classics" | "retro" => [
+            ("LT", "Fast Forward"),
+            ("LB", "Save State"),
+            ("L", "D-Pad / Move"),
+            ("RT", "Rewind"),
+            ("RB", "Load State"),
+            ("Y", "Action X"),
+            ("X", "Action Y"),
+            ("B", "Confirm"),
+            ("A", "Cancel"),
+        ],
+        _ => [
+            ("LT", "Trigger L"),
+            ("LB", "Prev Tab"),
+            ("L", "Navigate"),
+            ("RT", "Trigger R"),
+            ("RB", "Next Tab"),
+            ("Y", "Search"),
+            ("X", "Options"),
+            ("B", "Back"),
+            ("A", "Confirm"),
+        ],
+    };
+    let canonical = match normalized.to_ascii_lowercase().as_str() {
+        "tactical shooter" | "tactical" => "Tactical Shooter",
+        "retro classics" | "retro" => "Retro Classics",
+        _ => "Default Console",
+    };
+    InputProfileBindings {
+        profile: canonical.to_string(),
+        bindings: pairs
+            .into_iter()
+            .map(|(b, a)| InputBindingItem {
+                button: b.to_string(),
+                action: a.to_string(),
+            })
+            .collect(),
+    }
+}
+
+fn load_bindings_store(path: &Path) -> BTreeMap<String, InputProfileBindings> {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<BTreeMap<String, InputProfileBindings>>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_bindings_store(
+    path: &Path,
+    store: &BTreeMap<String, InputProfileBindings>,
+) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create dir failed: {e}"))?;
+    }
+    let json = serde_json::to_vec_pretty(store).map_err(|e| format!("serialize failed: {e}"))?;
+    fs::write(path, json).map_err(|e| format!("write failed: {e}"))
+}
+
+pub fn get_bindings_at(path: &Path, profile: &str) -> InputProfileBindings {
+    let default = default_bindings_for_profile(profile);
+    let store = load_bindings_store(path);
+    store.get(&default.profile).cloned().unwrap_or(default)
+}
+
+pub fn set_binding_at(
+    path: &Path,
+    profile: &str,
+    button: &str,
+    action: &str,
+) -> Result<InputProfileBindings, String> {
+    let mut store = load_bindings_store(path);
+    let mut current = get_bindings_at(path, profile);
+    let btn_up = button.trim().to_ascii_uppercase();
+    let act = action.trim();
+    if act.is_empty() {
+        return Err("action cannot be empty".to_string());
+    }
+    if let Some(item) = current
+        .bindings
+        .iter_mut()
+        .find(|b| b.button.eq_ignore_ascii_case(&btn_up))
+    {
+        item.action = act.to_string();
+    } else {
+        current.bindings.push(InputBindingItem {
+            button: btn_up,
+            action: act.to_string(),
+        });
+    }
+    store.insert(current.profile.clone(), current.clone());
+    save_bindings_store(path, &store)?;
+    Ok(current)
+}
+
+pub fn reset_bindings_at(path: &Path, profile: &str) -> Result<InputProfileBindings, String> {
+    let mut store = load_bindings_store(path);
+    let def = default_bindings_for_profile(profile);
+    store.remove(&def.profile);
+    save_bindings_store(path, &store)?;
+    Ok(def)
+}
 
 /// Probes the primary GPU from a sysfs DRM root (e.g. `/sys/class/drm`).
 /// Separated cleanly from real I/O so unit tests can pass mock sysfs layouts.
@@ -234,6 +374,33 @@ impl HardwareService {
     fn s2idle_supported(&self) -> bool {
         supports_s2idle(Path::new("/sys/power/mem_sleep"))
     }
+
+    /// Returns persisted InputPlumber button mappings for `profile` as JSON.
+    fn get_inputplumber_bindings_json(&self, profile: &str) -> String {
+        let data = get_bindings_at(&bindings_config_path(), profile);
+        serde_json::to_string(&data).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    /// Updates a single button binding in `profile` and persists it to disk.
+    fn set_inputplumber_binding(
+        &self,
+        profile: &str,
+        button: &str,
+        action: &str,
+    ) -> zbus::fdo::Result<String> {
+        let updated = set_binding_at(&bindings_config_path(), profile, button, action)
+            .map_err(zbus::fdo::Error::InvalidArgs)?;
+        serde_json::to_string(&updated)
+            .map_err(|e| zbus::fdo::Error::Failed(format!("serialize error: {e}")))
+    }
+
+    /// Resets `profile` back to its factory InputPlumber button layout.
+    fn reset_inputplumber_profile(&self, profile: &str) -> zbus::fdo::Result<String> {
+        let reset = reset_bindings_at(&bindings_config_path(), profile)
+            .map_err(zbus::fdo::Error::Failed)?;
+        serde_json::to_string(&reset)
+            .map_err(|e| zbus::fdo::Error::Failed(format!("serialize error: {e}")))
+    }
 }
 
 #[cfg(test)]
@@ -284,5 +451,34 @@ mod tests {
         assert_eq!(probed.vendor, GpuVendor::Intel);
         assert_eq!(probed.recommended_vaapi_driver, "iHD");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn inputplumber_binding_edit_and_reset_roundtrip() {
+        let path =
+            std::env::temp_dir().join(format!("atrium-bindings-test-{}.json", std::process::id()));
+        let _ = fs::remove_file(&path);
+        let initial = get_bindings_at(&path, "Tactical Shooter");
+        assert_eq!(initial.bindings.len(), 9);
+        let edited = set_binding_at(&path, "Tactical Shooter", "A", "Capture Souvenir");
+        assert!(edited.is_ok_and(|p| {
+            p.bindings
+                .iter()
+                .any(|b| b.button == "A" && b.action == "Capture Souvenir")
+        }));
+        let reloaded = get_bindings_at(&path, "Tactical Shooter");
+        assert!(
+            reloaded
+                .bindings
+                .iter()
+                .any(|b| b.button == "A" && b.action == "Capture Souvenir")
+        );
+        let reset = reset_bindings_at(&path, "Tactical Shooter");
+        assert!(reset.is_ok_and(|p| {
+            p.bindings
+                .iter()
+                .any(|b| b.button == "A" && b.action == "Jump")
+        }));
+        let _ = fs::remove_file(&path);
     }
 }

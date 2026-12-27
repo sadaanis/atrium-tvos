@@ -19,4 +19,5 @@ pub mod social_ai;
 pub mod store;
 pub mod theme;
 pub mod theme_css;
+pub mod trophies;
 pub mod wallpaper;

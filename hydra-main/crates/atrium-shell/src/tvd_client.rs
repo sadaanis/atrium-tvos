@@ -4,9 +4,10 @@
 //! and gracefully falls back to clean offline defaults if `atrium-tvd` is not running.
 
 use atrium_ipc::dbus::{
-    BUS_TVD, IFACE_COMPAT, IFACE_DOWNLOADS, IFACE_EMULATORS, IFACE_GAME_LAUNCHER, IFACE_HARDWARE,
-    IFACE_MEDIA, IFACE_SYSTEM, IFACE_USER_MANAGER, PATH_COMPAT, PATH_DOWNLOADS, PATH_EMULATORS,
-    PATH_GAME_LAUNCHER, PATH_HARDWARE, PATH_MEDIA, PATH_SYSTEM, PATH_USER_MANAGER,
+    BUS_TVD, IFACE_ACHIEVEMENTS, IFACE_COMPAT, IFACE_DOWNLOADS, IFACE_EMULATORS,
+    IFACE_GAME_LAUNCHER, IFACE_HARDWARE, IFACE_MEDIA, IFACE_SYSTEM, IFACE_USER_MANAGER,
+    PATH_ACHIEVEMENTS, PATH_COMPAT, PATH_DOWNLOADS, PATH_EMULATORS, PATH_GAME_LAUNCHER,
+    PATH_HARDWARE, PATH_MEDIA, PATH_SYSTEM, PATH_USER_MANAGER,
 };
 use atrium_ipc::{AiTier, EacDiagnostic, FeatureFlags, GpuInfo, LaunchPlan, UserProfile};
 use serde::{Deserialize, Serialize};
@@ -228,6 +229,88 @@ pub struct EmulatorJobStatus {
     pub progress: f32,
     pub detail: String,
     pub error: Option<String>,
+}
+
+/// Aggregated achievement counts per game/platform returned by `ListSummariesJson`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct GameAchievementSummary {
+    pub game_key: String,
+    pub platform: String,
+    pub unlocked_count: u32,
+    pub total_count: u32,
+    pub last_unlocked_at: Option<i64>,
+}
+
+/// Masked RetroAchievements credentials status returned by `GetRetroConfigJson`.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct RetroConfigStatus {
+    pub configured: bool,
+    pub username: String,
+    pub masked_key: String,
+}
+
+/// Live payload emitted by `org.atrium.Achievements.AchievementUnlocked`.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct UnlockEventPayload {
+    pub game_key: String,
+    pub platform: String,
+    pub achievement_id: String,
+    pub title: String,
+    pub description: String,
+    pub souvenir_path: Option<String>,
+}
+
+/// Summary returned by `SyncAllJson`.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct AchievementSyncSummary {
+    pub synced_count: usize,
+    pub newly_unlocked_count: usize,
+    pub platforms: Vec<String>,
+}
+
+/// Per-directory save-file summary returned inside `SaveStatsReport`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SaveLocationInfo {
+    pub label: String,
+    pub path: String,
+    pub file_count: u32,
+    pub total_bytes: u64,
+    pub latest_modified_unix: Option<i64>,
+}
+
+/// Complete save & playtime telemetry returned by `GetSaveStatsJson`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SaveStatsReport {
+    pub game_key: String,
+    pub playtime_secs: i64,
+    pub last_played_unix: Option<i64>,
+    pub save_file_count: u32,
+    pub total_save_bytes: u64,
+    pub latest_save_unix: Option<i64>,
+    pub save_locations: Vec<SaveLocationInfo>,
+}
+
+/// `scx` / `sched_ext` status returned by `org.atrium.System.GetScxStatusJson`.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct ScxStatus {
+    pub available: bool,
+    pub active_scheduler: String,
+    pub mode: String,
+    pub profiles: Vec<String>,
+}
+
+/// Single button binding entry returned by `GetInputplumberBindingsJson`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct InputBindingItem {
+    pub button: String,
+    pub action: String,
+}
+
+/// Persisted InputPlumber mapping profile returned by `org.atrium.Hardware`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct InputProfileBindings {
+    pub profile: String,
+    pub bindings: Vec<InputBindingItem>,
 }
 
 /// Lightweight async wrapper around `org.atrium.Tvd`.
@@ -1125,6 +1208,332 @@ impl TvdClient {
     async fn call_emu_json<T: serde::de::DeserializeOwned>(&self, method: &str) -> Option<T> {
         let raw = self.call_emu_str(method, &()).await.ok()?;
         serde_json::from_str(&raw).ok()
+    }
+
+    // ---------- Phase 9: Achievements, Souvenirs, Save Stats, scx, CEC, InputPlumber ----------
+
+    async fn call_ach_str<B: serde::Serialize + zbus::zvariant::DynamicType>(
+        &self,
+        method: &str,
+        body: &B,
+    ) -> Result<String, String> {
+        let reply = self
+            .conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_ACHIEVEMENTS,
+                Some(IFACE_ACHIEVEMENTS),
+                method,
+                body,
+            )
+            .await
+            .map_err(|e| format!("{method} failed: {e}"))?;
+        reply
+            .body()
+            .deserialize::<String>()
+            .map_err(|e| format!("decode error: {e}"))
+    }
+
+    pub async fn sync_all_achievements(&self) -> Result<AchievementSyncSummary, String> {
+        let raw = self.call_ach_str("SyncAllJson", &()).await?;
+        serde_json::from_str(&raw).map_err(|e| format!("parse error: {e}"))
+    }
+
+    pub async fn list_achievement_summaries(&self) -> Vec<GameAchievementSummary> {
+        let Ok(raw) = self.call_ach_str("ListSummariesJson", &()).await else {
+            return Vec::new();
+        };
+        serde_json::from_str(&raw).unwrap_or_default()
+    }
+
+    pub async fn list_achievements_for_game(
+        &self,
+        game_key: &str,
+    ) -> Vec<atrium_db::AchievementRecord> {
+        let Ok(raw) = self.call_ach_str("ListForGameJson", &(game_key,)).await else {
+            return Vec::new();
+        };
+        serde_json::from_str(&raw).unwrap_or_default()
+    }
+
+    pub async fn list_all_achievements(
+        &self,
+        platform_filter: &str,
+    ) -> Vec<atrium_db::AchievementRecord> {
+        let Ok(raw) = self.call_ach_str("ListAllJson", &(platform_filter,)).await else {
+            return Vec::new();
+        };
+        serde_json::from_str(&raw).unwrap_or_default()
+    }
+
+    pub async fn get_retro_config(&self) -> RetroConfigStatus {
+        let Ok(raw) = self.call_ach_str("GetRetroConfigJson", &()).await else {
+            return RetroConfigStatus::default();
+        };
+        serde_json::from_str(&raw).unwrap_or_default()
+    }
+
+    pub async fn set_retro_config(
+        &self,
+        username: &str,
+        api_key: &str,
+    ) -> Result<RetroConfigStatus, String> {
+        let raw = self
+            .call_ach_str("SetRetroConfig", &(username, api_key))
+            .await?;
+        serde_json::from_str(&raw).map_err(|e| format!("parse error: {e}"))
+    }
+
+    pub async fn capture_souvenir(
+        &self,
+        game_key: &str,
+        title: &str,
+    ) -> Result<atrium_db::SouvenirRecord, String> {
+        let raw = self
+            .call_ach_str("CaptureSouvenirJson", &(game_key, title))
+            .await?;
+        serde_json::from_str(&raw).map_err(|e| format!("parse error: {e}"))
+    }
+
+    pub async fn list_souvenirs(&self, game_key: &str) -> Vec<atrium_db::SouvenirRecord> {
+        let Ok(raw) = self.call_ach_str("ListSouvenirsJson", &(game_key,)).await else {
+            return Vec::new();
+        };
+        serde_json::from_str(&raw).unwrap_or_default()
+    }
+
+    pub async fn delete_souvenir(&self, id: i64) -> Result<(), String> {
+        self.conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_ACHIEVEMENTS,
+                Some(IFACE_ACHIEVEMENTS),
+                "DeleteSouvenir",
+                &(id,),
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| format!("DeleteSouvenir failed: {e}"))
+    }
+
+    pub async fn get_save_stats(
+        &self,
+        game_key: &str,
+        install_path: &str,
+        prefix_path: &str,
+    ) -> SaveStatsReport {
+        let Ok(raw) = self
+            .call_ach_str("GetSaveStatsJson", &(game_key, install_path, prefix_path))
+            .await
+        else {
+            return SaveStatsReport {
+                game_key: game_key.to_string(),
+                ..Default::default()
+            };
+        };
+        serde_json::from_str(&raw).unwrap_or_default()
+    }
+
+    pub async fn start_play_session(&self, game_key: &str, title: &str, source: &str, pid: u32) {
+        let _ = self
+            .conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_ACHIEVEMENTS,
+                Some(IFACE_ACHIEVEMENTS),
+                "StartPlaySession",
+                &(game_key, title, source, pid),
+            )
+            .await;
+    }
+
+    /// Subscribes to live `AchievementUnlocked` D-Bus signals.
+    pub async fn subscribe_achievement_unlocks(
+        &self,
+        on_unlock: impl Fn(UnlockEventPayload) + Send + 'static,
+    ) {
+        let Ok(proxy) =
+            zbus::Proxy::new(&self.conn, BUS_TVD, PATH_ACHIEVEMENTS, IFACE_ACHIEVEMENTS).await
+        else {
+            return;
+        };
+        let Ok(mut stream) = proxy.receive_signal("AchievementUnlocked").await else {
+            return;
+        };
+        use futures_util::StreamExt;
+        while let Some(msg) = stream.next().await {
+            if let Ok(raw) = msg.body().deserialize::<String>()
+                && let Ok(payload) = serde_json::from_str::<UnlockEventPayload>(&raw)
+            {
+                on_unlock(payload);
+            }
+        }
+    }
+
+    pub async fn get_scx_status(&self) -> ScxStatus {
+        let Ok(reply) = self
+            .conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_SYSTEM,
+                Some(IFACE_SYSTEM),
+                "GetScxStatusJson",
+                &(),
+            )
+            .await
+        else {
+            return ScxStatus::default();
+        };
+        let Ok(raw) = reply.body().deserialize::<String>() else {
+            return ScxStatus::default();
+        };
+        serde_json::from_str(&raw).unwrap_or_default()
+    }
+
+    pub async fn set_scx_profile(&self, scheduler: &str, mode: &str) -> Result<String, String> {
+        let reply = self
+            .conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_SYSTEM,
+                Some(IFACE_SYSTEM),
+                "SetScxProfile",
+                &(scheduler, mode),
+            )
+            .await
+            .map_err(|e| format!("SetScxProfile failed: {e}"))?;
+        reply
+            .body()
+            .deserialize::<String>()
+            .map_err(|e| format!("decode error: {e}"))
+    }
+
+    pub async fn send_cec_command(&self, action: &str) -> Result<String, String> {
+        let reply = self
+            .conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_SYSTEM,
+                Some(IFACE_SYSTEM),
+                "SendCecCommand",
+                &(action,),
+            )
+            .await
+            .map_err(|e| format!("CEC {action}: {e}"))?;
+        reply
+            .body()
+            .deserialize::<String>()
+            .map_err(|e| format!("decode error: {e}"))
+    }
+
+    pub async fn set_pipewire_channel_volume(&self, channel: &str, pct: u8) -> Result<(), String> {
+        self.conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_SYSTEM,
+                Some(IFACE_SYSTEM),
+                "SetPipewireChannelVolume",
+                &(channel, pct),
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| format!("audio error: {e}"))
+    }
+
+    pub async fn desktop_mode_session(&self) -> Option<String> {
+        let reply = self
+            .conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_SYSTEM,
+                Some(IFACE_SYSTEM),
+                "DesktopModeSession",
+                &(),
+            )
+            .await
+            .ok()?;
+        reply.body().deserialize::<String>().ok()
+    }
+
+    pub async fn windows_mode_preflight_json(&self) -> Option<String> {
+        let reply = self
+            .conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_SYSTEM,
+                Some(IFACE_SYSTEM),
+                "WindowsModePreflightJson",
+                &(),
+            )
+            .await
+            .ok()?;
+        reply.body().deserialize::<String>().ok()
+    }
+
+    pub async fn get_inputplumber_bindings(&self, profile: &str) -> InputProfileBindings {
+        let Ok(reply) = self
+            .conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_HARDWARE,
+                Some(IFACE_HARDWARE),
+                "GetInputplumberBindingsJson",
+                &(profile,),
+            )
+            .await
+        else {
+            return InputProfileBindings::default();
+        };
+        let Ok(raw) = reply.body().deserialize::<String>() else {
+            return InputProfileBindings::default();
+        };
+        serde_json::from_str(&raw).unwrap_or_default()
+    }
+
+    pub async fn set_inputplumber_binding(
+        &self,
+        profile: &str,
+        button: &str,
+        action: &str,
+    ) -> Result<InputProfileBindings, String> {
+        let reply = self
+            .conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_HARDWARE,
+                Some(IFACE_HARDWARE),
+                "SetInputplumberBinding",
+                &(profile, button, action),
+            )
+            .await
+            .map_err(|e| format!("SetInputplumberBinding failed: {e}"))?;
+        let raw = reply
+            .body()
+            .deserialize::<String>()
+            .map_err(|e| format!("decode error: {e}"))?;
+        serde_json::from_str(&raw).map_err(|e| format!("parse error: {e}"))
+    }
+
+    pub async fn reset_inputplumber_profile(
+        &self,
+        profile: &str,
+    ) -> Result<InputProfileBindings, String> {
+        let reply = self
+            .conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_HARDWARE,
+                Some(IFACE_HARDWARE),
+                "ResetInputplumberProfile",
+                &(profile,),
+            )
+            .await
+            .map_err(|e| format!("ResetInputplumberProfile failed: {e}"))?;
+        let raw = reply
+            .body()
+            .deserialize::<String>()
+            .map_err(|e| format!("decode error: {e}"))?;
+        serde_json::from_str(&raw).map_err(|e| format!("parse error: {e}"))
     }
 }
 

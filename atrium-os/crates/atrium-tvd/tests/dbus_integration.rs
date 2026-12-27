@@ -4,9 +4,10 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use atrium_ipc::dbus::{
-    BUS_TVD, IFACE_COMPAT, IFACE_DOWNLOADS, IFACE_EMULATORS, IFACE_GAME_LAUNCHER, IFACE_HARDWARE,
-    IFACE_SYSTEM, IFACE_USER_MANAGER, PATH_COMPAT, PATH_DOWNLOADS, PATH_EMULATORS,
-    PATH_GAME_LAUNCHER, PATH_HARDWARE, PATH_SYSTEM, PATH_USER_MANAGER,
+    BUS_TVD, IFACE_ACHIEVEMENTS, IFACE_COMPAT, IFACE_DOWNLOADS, IFACE_EMULATORS,
+    IFACE_GAME_LAUNCHER, IFACE_HARDWARE, IFACE_SYSTEM, IFACE_USER_MANAGER, PATH_ACHIEVEMENTS,
+    PATH_COMPAT, PATH_DOWNLOADS, PATH_EMULATORS, PATH_GAME_LAUNCHER, PATH_HARDWARE, PATH_SYSTEM,
+    PATH_USER_MANAGER,
 };
 
 struct Guard(Child);
@@ -197,4 +198,47 @@ async fn atrium_tvd_serves_all_interfaces_on_session_bus() {
             .await;
         assert!(reply.is_ok(), "Emulators method {method} failed");
     }
+
+    for method in ["ListSummariesJson", "GetRetroConfigJson"] {
+        let reply = conn
+            .call_method(
+                Some(BUS_TVD),
+                PATH_ACHIEVEMENTS,
+                Some(IFACE_ACHIEVEMENTS),
+                method,
+                &(),
+            )
+            .await;
+        assert!(reply.is_ok(), "Achievements method {method} failed");
+    }
+    let souv = conn
+        .call_method(
+            Some(BUS_TVD),
+            PATH_ACHIEVEMENTS,
+            Some(IFACE_ACHIEVEMENTS),
+            "ListSouvenirsJson",
+            &("",),
+        )
+        .await;
+    assert!(souv.is_ok(), "ListSouvenirsJson failed");
+    let scx = conn
+        .call_method(
+            Some(BUS_TVD),
+            PATH_SYSTEM,
+            Some(IFACE_SYSTEM),
+            "GetScxStatusJson",
+            &(),
+        )
+        .await;
+    assert!(scx.is_ok(), "GetScxStatusJson failed");
+    let ipb = conn
+        .call_method(
+            Some(BUS_TVD),
+            PATH_HARDWARE,
+            Some(IFACE_HARDWARE),
+            "GetInputplumberBindingsJson",
+            &("Tactical Shooter",),
+        )
+        .await;
+    assert!(ipb.is_ok(), "GetInputplumberBindingsJson failed");
 }

@@ -299,7 +299,9 @@ impl AtriumShellView {
                                 1 => self
                                     .render_sidebar_upscaling(s, opaque, cx)
                                     .into_any_element(),
-                                2 => self.render_sidebar_controls(s).into_any_element(),
+                                2 => self
+                                    .render_sidebar_controls(s, opaque, cx)
+                                    .into_any_element(),
                                 3 => self.render_sidebar_audio(s, opaque, cx).into_any_element(),
                                 4 => self.render_sidebar_bridge(s, opaque, cx).into_any_element(),
                                 _ => self.render_sidebar_power(s, opaque, cx).into_any_element(),
@@ -333,19 +335,30 @@ impl AtriumShellView {
             .telemetry
             .cpu_pct
             .map_or_else(|| "—%".to_string(), |c| format!("{c}%"));
+        let gpu = self
+            .telemetry
+            .gpu_pct
+            .map_or_else(|| "—%".to_string(), |g| format!("{g}%"));
         let ram = self
             .telemetry
             .ram_used_gib
             .map_or_else(|| "— GB".to_string(), |r| format!("{r:.1} GB"));
         let fps = [60u32, 90, 120, 144][self.fps_cap_idx.min(3)];
+        let scx_profiles = ["auto", "gaming", "powersave", "lowlatency"];
+        let active_scx_mode = self.scx_status.mode.as_str();
+        let scx_label = if self.scx_status.active_scheduler.is_empty() {
+            "CFS / EEVDF".to_string()
+        } else {
+            self.scx_status.active_scheduler.clone()
+        };
 
         div()
             .flex()
             .flex_col()
-            .gap(s.px(22.0))
+            .gap(s.px(18.0))
             .child(panel_header(
                 "PERFORMANCE",
-                "Live host telemetry & power limits",
+                "Live host telemetry, sparklines, power & scx scheduler profiles",
                 s,
             ))
             .child(
@@ -355,14 +368,110 @@ impl AtriumShellView {
                     .flex_row()
                     .gap(s.gutter_sm())
                     .child(perf_tile("CPU LOAD", &cpu, s, opaque))
+                    .child(perf_tile("GPU LOAD", &gpu, s, opaque))
                     .child(perf_tile("TEMP", &temp, s, opaque))
                     .child(perf_tile("MEMORY", &ram, s, opaque))
                     .child(perf_tile("FPS CAP", &format!("{fps}"), s, opaque)),
             )
+            // Live monochrome CPU/GPU sparkline bars
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .gap(s.gutter_sm())
+                    .child(sparkline_card(
+                        "CPU UTILIZATION HISTORY",
+                        &self.cpu_history,
+                        &cpu,
+                        s,
+                        opaque,
+                    ))
+                    .child(sparkline_card(
+                        "GPU UTILIZATION HISTORY",
+                        &self.gpu_history,
+                        &gpu,
+                        s,
+                        opaque,
+                    )),
+            )
+            // scx Scheduler Profile selector
             .child(
                 components::glass_surface(GlassVariant::Card, s, opaque)
                     .w_full()
-                    .p(s.px(22.0))
+                    .p(s.px(20.0))
+                    .flex()
+                    .flex_col()
+                    .gap(s.px(12.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(s.px(2.0))
+                                    .child(s.title_card(div()).child("scx Scheduler Profile"))
+                                    .child(
+                                        s.caption_meta(div()).child(format!("Active: {scx_label}")),
+                                    ),
+                            )
+                            .child(components::badge_pill(
+                                if self.scx_status.available {
+                                    "scxctl Ready"
+                                } else {
+                                    "Standard Kernel"
+                                },
+                                self.scx_status.available,
+                                s,
+                            )),
+                    )
+                    .child(div().flex().flex_row().gap(s.px(8.0)).children(
+                        scx_profiles.into_iter().map(|mode| {
+                            let selected = active_scx_mode.eq_ignore_ascii_case(mode);
+                            let mode_owned = mode.to_string();
+                            let label = match mode {
+                                "lowlatency" => "Low Latency",
+                                "powersave" => "Powersave",
+                                "gaming" => "Gaming",
+                                _ => "Auto",
+                            };
+                            components::apply_selected_surface(
+                                components::glass_surface(GlassVariant::Pill, s, opaque)
+                                    .px(s.px(16.0))
+                                    .py(s.px(7.0))
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(move |v, _, _, cx| {
+                                            v.set_scx_profile_async(mode_owned.clone(), cx);
+                                        }),
+                                    )
+                                    .text_size(s.px(13.0))
+                                    .font_weight(if selected {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::MEDIUM
+                                    })
+                                    .text_color(if selected {
+                                        theme::text_primary()
+                                    } else {
+                                        theme::text_secondary()
+                                    })
+                                    .child(label),
+                                selected,
+                                opaque,
+                            )
+                        }),
+                    )),
+            )
+            .child(
+                components::glass_surface(GlassVariant::Card, s, opaque)
+                    .w_full()
+                    .p(s.px(20.0))
                     .flex()
                     .flex_row()
                     .items_center()
@@ -404,11 +513,20 @@ impl AtriumShellView {
         opaque: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let options = ["Auto", "FSR 4", "XeSS"];
+        let mut options = vec!["Auto", "FSR 4", "XeSS"];
+        if self.gpu_info.as_ref().is_some_and(|g| g.supports_dlss) {
+            options.push("DLSS");
+        }
+        let vrs_supported = self.gpu_info.as_ref().is_some_and(|g| g.supports_vrs_2x2);
+        let vrs_note = if vrs_supported {
+            "RADV 2×2 Variable Rate Shading for extra GPU headroom."
+        } else {
+            "Requires AMD RDNA 2+ GPU (RADV driver). Automatically disabled on this GPU."
+        };
         div()
             .flex()
             .flex_col()
-            .gap(s.px(22.0))
+            .gap(s.px(20.0))
             .child(panel_header(
                 "UPSCALING",
                 "Per-game temporal & spatial scaling override",
@@ -446,7 +564,38 @@ impl AtriumShellView {
             .child(
                 components::glass_surface(GlassVariant::Card, s, opaque)
                     .w_full()
-                    .p(s.px(22.0))
+                    .p(s.px(20.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .when(vrs_supported, |d| {
+                        d.cursor_pointer().on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|v, _, _, cx| {
+                                v.vrs_enabled = !v.vrs_enabled;
+                                cx.notify();
+                            }),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(s.px(3.0))
+                            .child(s.title_card(div()).child("Half-Rate Shading (VRS 2×2)"))
+                            .child(s.caption_meta(div()).child(vrs_note)),
+                    )
+                    .child(components::monochrome_toggle(
+                        vrs_supported && self.vrs_enabled,
+                        false,
+                        s,
+                    )),
+            )
+            .child(
+                components::glass_surface(GlassVariant::Card, s, opaque)
+                    .w_full()
+                    .p(s.px(20.0))
                     .flex()
                     .flex_row()
                     .items_center()
@@ -468,18 +617,130 @@ impl AtriumShellView {
             )
     }
 
-    fn render_sidebar_controls(&self, s: Scale) -> impl IntoElement {
+    fn render_sidebar_controls(
+        &self,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let profiles = ["Default Console", "Tactical Shooter", "Retro Classics"];
+        let active_prof = self.active_input_profile;
+
+        // Exact coordinates aligned to `diagrams/gamepad-outline-lines.svg` viewBox (760x360)
+        // Left pills terminate at x=196; right pills start at x=564.
+        let left_coords: [(&str, f32); 3] = [("LT", 56.0), ("LB", 110.0), ("L", 200.0)];
+        let right_coords: [(&str, f32); 6] = [
+            ("RT", 56.0),
+            ("RB", 110.0),
+            ("Y", 164.0),
+            ("X", 214.0),
+            ("B", 264.0),
+            ("A", 312.0),
+        ];
+
+        let binding_for = |btn: &str| -> String {
+            self.inputplumber_bindings
+                .bindings
+                .iter()
+                .find(|b| b.button.eq_ignore_ascii_case(btn))
+                .map(|b| b.action.clone())
+                .unwrap_or_else(|| {
+                    match btn {
+                        "LT" => "Aim",
+                        "LB" => "Tactical",
+                        "L" => "Move",
+                        "RT" => "Fire",
+                        "RB" => "Ping",
+                        "Y" => "Weapon",
+                        "X" => "Reload",
+                        "B" => "Crouch",
+                        _ => "Jump",
+                    }
+                    .to_string()
+                })
+        };
+
         div()
             .flex_1()
             .flex()
             .flex_col()
-            .gap(s.px(18.0))
-            .child(panel_header(
-                "CONTROLLER MAPPING",
-                &format!("InputPlumber Profile  •  {}", self.active_input_profile),
-                s,
-            ))
-            // Full SVG diagram with baked-in orthogonal leader lines, anchor dots, and callout pills
+            .gap(s.px(16.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(s.px(12.0))
+                    .pb(s.px(14.0))
+                    .border_b_1()
+                    .border_color(theme::border_chrome())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(s.px(3.0))
+                            .child(s.title_page(div()).child("CONTROLLER MAPPING"))
+                            .child(s.caption_meta(div()).child(format!(
+                                "InputPlumber Profile  •  {active_prof}  •  Click any callout to rebind"
+                            ))),
+                    )
+                    .child(
+                        components::glass_pill_button(
+                            "Reset Profile",
+                            Some("refresh"),
+                            false,
+                            s,
+                            opaque,
+                        )
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|v, _, _, cx| {
+                                v.reset_inputplumber_profile_async(cx);
+                            }),
+                        ),
+                    ),
+            )
+            // Profile selector pills
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(s.px(8.0))
+                    .children(profiles.into_iter().map(|pname| {
+                        let active = active_prof.eq_ignore_ascii_case(pname);
+                        let owned = pname.to_string();
+                        components::apply_selected_surface(
+                            components::glass_surface(GlassVariant::Pill, s, opaque)
+                                .px(s.px(16.0))
+                                .py(s.px(6.0))
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(move |v, _, _, cx| {
+                                        v.select_inputplumber_profile_async(owned.clone(), cx);
+                                    }),
+                                )
+                                .text_size(s.px(13.0))
+                                .font_weight(if active {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(if active {
+                                    theme::text_primary()
+                                } else {
+                                    theme::text_secondary()
+                                })
+                                .child(pname),
+                            active,
+                            opaque,
+                        )
+                    })),
+            )
+            // 760x360 live stage: pure SVG outline + orthogonal leader lines underneath + 9 live GPUI callouts
             .child(
                 div()
                     .flex_1()
@@ -487,11 +748,43 @@ impl AtriumShellView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(theme::diagram_svg(
-                        "diagrams/gamepad-diagram.svg",
-                        s.px(760.0),
-                        s.px(360.0),
-                    )),
+                    .child(
+                        div()
+                            .relative()
+                            .w(s.px(760.0))
+                            .h(s.px(360.0))
+                            .child(theme::diagram_svg(
+                                "diagrams/gamepad-outline-lines.svg",
+                                s.px(760.0),
+                                s.px(360.0),
+                            ))
+                            .children(left_coords.into_iter().map(|(btn, y)| {
+                                let action = binding_for(btn);
+                                let b_owned = btn.to_string();
+                                div()
+                                    .absolute()
+                                    .left(s.px(16.0))
+                                    .top(s.px(y))
+                                    .w(s.px(180.0))
+                                    .h(s.px(36.0))
+                                    .child(callout_pill(btn, &action, s, opaque, cx, move |v, cx| {
+                                        v.cycle_inputplumber_binding_async(b_owned.clone(), cx);
+                                    }))
+                            }))
+                            .children(right_coords.into_iter().map(|(btn, y)| {
+                                let action = binding_for(btn);
+                                let b_owned = btn.to_string();
+                                div()
+                                    .absolute()
+                                    .left(s.px(564.0))
+                                    .top(s.px(y))
+                                    .w(s.px(180.0))
+                                    .h(s.px(36.0))
+                                    .child(callout_pill(btn, &action, s, opaque, cx, move |v, cx| {
+                                        v.cycle_inputplumber_binding_async(b_owned.clone(), cx);
+                                    }))
+                            })),
+                    ),
             )
     }
 
@@ -525,8 +818,7 @@ impl AtriumShellView {
                                 gpui::MouseButton::Left,
                                 cx.listener(|v, _, _, cx| {
                                     v.volume_pct = (v.volume_pct + 10) % 110;
-                                    launcher::set_system_volume(v.volume_pct);
-                                    cx.notify();
+                                    v.set_pipewire_channel_async("game", v.volume_pct, cx);
                                 }),
                             ),
                     )
@@ -537,7 +829,7 @@ impl AtriumShellView {
                                 gpui::MouseButton::Left,
                                 cx.listener(|v, _, _, cx| {
                                     v.party_volume_pct = (v.party_volume_pct + 10) % 110;
-                                    cx.notify();
+                                    v.set_pipewire_channel_async("party", v.party_volume_pct, cx);
                                 }),
                             ),
                     )
@@ -548,7 +840,7 @@ impl AtriumShellView {
                                 gpui::MouseButton::Left,
                                 cx.listener(|v, _, _, cx| {
                                     v.mic_volume_pct = (v.mic_volume_pct + 10) % 110;
-                                    cx.notify();
+                                    v.set_pipewire_channel_async("mic", v.mic_volume_pct, cx);
                                 }),
                             ),
                     ),
@@ -618,9 +910,56 @@ impl AtriumShellView {
             .gap(s.px(20.0))
             .child(panel_header(
                 "TV & BRIDGE",
-                "HDMI-CEC power sync & ESP32 hardware bridge",
+                "HDMI-CEC power/volume/input sync & ESP32 hardware bridge",
                 s,
             ))
+            .child(
+                components::glass_surface(GlassVariant::Card, s, opaque)
+                    .w_full()
+                    .p(s.px(22.0))
+                    .flex()
+                    .flex_col()
+                    .gap(s.px(14.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(s.px(3.0))
+                            .child(s.title_card(div()).child("HDMI-CEC Television Control"))
+                            .child(
+                                s.caption_meta(div())
+                                    .child("Sends live CEC frames through /dev/cec0 via cec-ctl."),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap(s.px(10.0))
+                            .children(
+                                [
+                                    ("power_on", "TV Wake", "power"),
+                                    ("standby", "Standby", "moon"),
+                                    ("active_source", "HDMI Input", "tv"),
+                                    ("vol_down", "Vol -", "volume"),
+                                    ("vol_up", "Vol +", "volume"),
+                                ]
+                                .into_iter()
+                                .map(|(act, lbl, ico)| {
+                                    let a = act.to_string();
+                                    components::glass_pill_button(lbl, Some(ico), false, s, opaque)
+                                        .cursor_pointer()
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Left,
+                                            cx.listener(move |v, _, _, cx| {
+                                                v.send_cec_command_async(a.clone(), cx);
+                                            }),
+                                        )
+                                }),
+                            ),
+                    ),
+            )
             .child(
                 components::glass_surface(GlassVariant::Card, s, opaque)
                     .w_full()
@@ -696,6 +1035,28 @@ impl AtriumShellView {
                         },
                     ))
                     .child(power_action_row(
+                        "monitor",
+                        "Switch to Desktop Mode",
+                        "Open one-shot Hyprland desktop session via atrium-tvd",
+                        s,
+                        opaque,
+                        cx,
+                        |v, cx| {
+                            v.trigger_desktop_mode_async(cx);
+                        },
+                    ))
+                    .child(power_action_row(
+                        "cpu",
+                        "Switch to Windows Mode",
+                        "Check KVM / VFIO readiness before launching Windows VM",
+                        s,
+                        opaque,
+                        cx,
+                        |v, cx| {
+                            v.trigger_windows_mode_preflight_async(cx);
+                        },
+                    ))
+                    .child(power_action_row(
                         "refresh",
                         "Reboot",
                         "Restart Atrium TVOS cleanly",
@@ -754,18 +1115,120 @@ fn panel_header(title: &str, subtitle: &str, s: Scale) -> impl IntoElement {
 fn perf_tile(label: &str, value: &str, s: Scale, opaque: bool) -> impl IntoElement {
     components::glass_surface(GlassVariant::Card, s, opaque)
         .flex_1()
-        .p(s.px(20.0))
+        .p(s.px(18.0))
         .flex()
         .flex_col()
-        .gap(s.px(8.0))
+        .gap(s.px(6.0))
         .child(s.micro_label(div()).child(label.to_string()))
         .child(
             div()
-                .text_size(s.px(28.0))
+                .text_size(s.px(24.0))
                 .font_weight(FontWeight::BOLD)
                 .font_features(theme::tabular_nums())
                 .text_color(theme::text_primary())
                 .child(value.to_string()),
+        )
+}
+
+fn sparkline_card(
+    title: &str,
+    samples: &[u8],
+    current_label: &str,
+    s: Scale,
+    opaque: bool,
+) -> impl IntoElement {
+    let mut padded = vec![0u8; 24usize.saturating_sub(samples.len())];
+    padded.extend(samples.iter().rev().take(24).rev().copied());
+    components::glass_surface(GlassVariant::Card, s, opaque)
+        .flex_1()
+        .min_w_0()
+        .p(s.px(18.0))
+        .flex()
+        .flex_col()
+        .gap(s.px(10.0))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(s.micro_label(div()).child(title.to_string()))
+                .child(
+                    s.caption_meta(div())
+                        .font_features(theme::tabular_nums())
+                        .text_color(theme::text_primary())
+                        .child(current_label.to_string()),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .h(s.px(56.0))
+                .flex()
+                .flex_row()
+                .items_end()
+                .gap(s.px(3.0))
+                .children(padded.into_iter().map(|val| {
+                    let h = ((val.min(100) as f32 / 100.0) * 52.0).max(3.0);
+                    div().flex_1().h(s.px(h)).rounded(s.px(2.0)).bg(if val > 0 {
+                        theme::text_primary()
+                    } else {
+                        theme::border_chrome()
+                    })
+                })),
+        )
+}
+
+fn callout_pill(
+    button: &str,
+    action: &str,
+    s: Scale,
+    opaque: bool,
+    cx: &mut Context<AtriumShellView>,
+    on_click: impl Fn(&mut AtriumShellView, &mut Context<AtriumShellView>) + 'static,
+) -> impl IntoElement {
+    components::glass_surface(GlassVariant::Pill, s, opaque)
+        .w_full()
+        .h_full()
+        .px(s.px(10.0))
+        .border_1()
+        .border_color(theme::border_card())
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(s.px(8.0))
+        .cursor_pointer()
+        .on_mouse_down(
+            gpui::MouseButton::Left,
+            cx.listener(move |v, _, _, cx| {
+                on_click(v, cx);
+            }),
+        )
+        .child(
+            div()
+                .w(s.px(22.0))
+                .h(s.px(22.0))
+                .flex_none()
+                .rounded(s.r_pill())
+                .border_1()
+                .border_color(theme::border_sheen())
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(s.px(10.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme::text_primary())
+                .child(button.to_string()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(s.px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme::text_primary())
+                .child(action.to_string()),
         )
 }
 

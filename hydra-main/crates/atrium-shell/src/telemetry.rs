@@ -28,6 +28,7 @@ pub struct SystemTelemetry {
     pub primary_controller_name: Option<String>,
     pub controller_battery_pct: Option<u8>,
     pub cpu_pct: Option<u8>,
+    pub gpu_pct: Option<u8>,
     pub ram_used_gib: Option<f32>,
     pub ram_total_gib: Option<f32>,
     pub storage_games_gb: u64,
@@ -60,6 +61,7 @@ pub fn sample_telemetry() -> SystemTelemetry {
         primary_controller_name,
         controller_battery_pct: read_controller_battery(),
         cpu_pct: read_cpu_pct(),
+        gpu_pct: read_gpu_busy_pct(),
         ram_used_gib,
         ram_total_gib,
         storage_games_gb,
@@ -179,6 +181,24 @@ fn prettify_sink_name(raw: &str) -> String {
     } else {
         raw.split('.').next_back().unwrap_or(raw).replace('_', " ")
     }
+}
+
+/// Reads live GPU utilization % from `/sys/class/drm/card*/device/gpu_busy_percent`.
+fn read_gpu_busy_pct() -> Option<u8> {
+    let rd = fs::read_dir("/sys/class/drm").ok()?;
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.starts_with("card") || name.contains('-') {
+            continue;
+        }
+        let path = entry.path().join("device/gpu_busy_percent");
+        if let Ok(raw) = fs::read_to_string(path)
+            && let Ok(val) = raw.trim().parse::<u8>()
+        {
+            return Some(val.min(100));
+        }
+    }
+    None
 }
 
 fn read_max_thermal_celsius() -> Option<u32> {

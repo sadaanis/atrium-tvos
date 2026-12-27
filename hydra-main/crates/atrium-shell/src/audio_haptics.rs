@@ -15,6 +15,8 @@ pub enum UiCue {
     ConfirmChime,
     /// 40 ms low damped thud (320 -> 180 Hz, -20 dBFS).
     BackThud,
+    /// 3-note ascending harmonic chime played when an achievement unlocks (if theme has no custom audio).
+    AchievementUnlock,
 }
 
 /// Controller force-feedback rumble impulse descriptor.
@@ -41,16 +43,36 @@ impl UiCue {
                 duration_ms: 16,
                 magnitude: 0.22,
             },
+            Self::AchievementUnlock => HapticPulse {
+                duration_ms: 48,
+                magnitude: 0.42,
+            },
         }
     }
 
     /// Synthesizes mono `f32` PCM samples at `sample_rate` Hz guaranteed never to clip.
     #[must_use]
     pub fn synthesize_pcm(self, sample_rate: u32) -> Vec<f32> {
+        if self == Self::AchievementUnlock {
+            let notes: &[(f32, f32)] = &[(587.33, 95.0), (880.0, 95.0), (1174.66, 210.0)];
+            let mut out = Vec::new();
+            let mut phase = 0.0_f32;
+            for &(freq, dur_ms) in notes {
+                let count = ((sample_rate as f32) * (dur_ms / 1000.0)).round() as usize;
+                for i in 0..count {
+                    let t = i as f32 / (count.max(1) as f32);
+                    let env = (1.0 - t).powi(2) * (t * 24.0).min(1.0);
+                    phase += std::f32::consts::TAU * freq / (sample_rate as f32);
+                    out.push(phase.sin() * env * 0.18);
+                }
+            }
+            return out;
+        }
         let (dur_ms, f_start, f_end, gain) = match self {
             Self::FocusTick => (22.0_f32, 2100.0_f32, 1400.0_f32, 0.15_f32),
             Self::ConfirmChime => (70.0_f32, 1046.5_f32, 1568.0_f32, 0.19_f32),
             Self::BackThud => (48.0_f32, 320.0_f32, 180.0_f32, 0.17_f32),
+            Self::AchievementUnlock => (22.0_f32, 880.0_f32, 1174.66_f32, 0.18_f32),
         };
         let count = ((sample_rate as f32) * (dur_ms / 1000.0)).round() as usize;
         let mut out = Vec::with_capacity(count);
@@ -152,6 +174,7 @@ impl UiAudioPlayer {
             let tick_path = base_dir.join("tick.wav");
             let confirm_path = base_dir.join("confirm.wav");
             let back_path = base_dir.join("back.wav");
+            let unlock_path = base_dir.join("achievement_unlock.wav");
             let _ = fs::write(
                 &tick_path,
                 encode_wav_pcm16_padded(&UiCue::FocusTick.synthesize_pcm(48_000), 48_000, 10, 90),
@@ -169,6 +192,15 @@ impl UiAudioPlayer {
                 &back_path,
                 encode_wav_pcm16_padded(&UiCue::BackThud.synthesize_pcm(48_000), 48_000, 10, 90),
             );
+            let _ = fs::write(
+                &unlock_path,
+                encode_wav_pcm16_padded(
+                    &UiCue::AchievementUnlock.synthesize_pcm(48_000),
+                    48_000,
+                    10,
+                    110,
+                ),
+            );
 
             let mut last_tick: Option<Instant> = None;
             while let Ok(cue) = rx.recv() {
@@ -184,6 +216,7 @@ impl UiAudioPlayer {
                     UiCue::FocusTick => &tick_path,
                     UiCue::ConfirmChime => &confirm_path,
                     UiCue::BackThud => &back_path,
+                    UiCue::AchievementUnlock => &unlock_path,
                 };
                 let mut cmd = Command::new(bin);
                 if bin == "pw-play" {
@@ -232,7 +265,12 @@ mod tests {
 
     #[test]
     fn synthesized_cues_match_duration_and_never_clip() {
-        for cue in [UiCue::FocusTick, UiCue::ConfirmChime, UiCue::BackThud] {
+        for cue in [
+            UiCue::FocusTick,
+            UiCue::ConfirmChime,
+            UiCue::BackThud,
+            UiCue::AchievementUnlock,
+        ] {
             let samples = cue.synthesize_pcm(48_000);
             assert!(!samples.is_empty());
             let peak = samples.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);

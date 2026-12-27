@@ -18,8 +18,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 pub use error::DbError;
 pub use models::{
     AchievementRecord, CollectionRecord, CustomArtworkRecord, DbOpenReport, DownloadQueueRecord,
-    DownloadSourceEntryRecord, DownloadSourceRecord, GameRecord, GameSettingsRecord,
-    MetadataCacheEntry, RecompInstallRecord, RomEntryRecord, SouvenirRecord,
+    DownloadSourceEntryRecord, DownloadSourceRecord, GameAchievementSummary, GameRecord,
+    GameSettingsRecord, MetadataCacheEntry, RecompInstallRecord, RomEntryRecord, SouvenirRecord,
 };
 pub use schema::LATEST_SCHEMA_VERSION;
 
@@ -976,6 +976,148 @@ impl AtriumDb {
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
+
+    /// Lists all achievements across platforms, optionally filtered by platform name.
+    pub fn list_all_achievements(
+        &self,
+        platform_filter: Option<&str>,
+    ) -> Result<Vec<AchievementRecord>, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        let cleaned = platform_filter
+            .map(|p| p.trim().to_ascii_lowercase())
+            .filter(|p| !p.is_empty() && p != "all");
+        let sql = if cleaned.is_some() {
+            "SELECT game_key, platform, achievement_id, title, description, unlocked, unlocked_at, icon_url
+             FROM achievements WHERE LOWER(platform) = ?1
+             ORDER BY unlocked DESC, COALESCE(unlocked_at, 0) DESC, title ASC"
+        } else {
+            "SELECT game_key, platform, achievement_id, title, description, unlocked, unlocked_at, icon_url
+             FROM achievements
+             ORDER BY unlocked DESC, COALESCE(unlocked_at, 0) DESC, title ASC"
+        };
+        let mut stmt = conn.prepare(sql)?;
+        let mapper = |r: &rusqlite::Row<'_>| {
+            let unlocked: i64 = r.get(5)?;
+            Ok(AchievementRecord {
+                game_key: r.get(0)?,
+                platform: r.get(1)?,
+                achievement_id: r.get(2)?,
+                title: r.get(3)?,
+                description: r.get(4)?,
+                unlocked: unlocked != 0,
+                unlocked_at: r.get(6)?,
+                icon_url: r.get(7)?,
+            })
+        };
+        let rows = if let Some(ref plat) = cleaned {
+            stmt.query_map(params![plat], mapper)?
+                .collect::<Result<Vec<_>, _>>()?
+        } else {
+            stmt.query_map([], mapper)?.collect::<Result<Vec<_>, _>>()?
+        };
+        Ok(rows)
+    }
+
+    /// Returns per-game/platform aggregated achievement counts ordered by recent unlock.
+    pub fn summarize_achievements_by_game(&self) -> Result<Vec<GameAchievementSummary>, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        let mut stmt = conn.prepare(
+            "SELECT game_key,
+                    platform,
+                    SUM(CASE WHEN unlocked != 0 THEN 1 ELSE 0 END) AS unlocked_count,
+                    COUNT(*) AS total_count,
+                    MAX(unlocked_at) AS last_unlocked_at
+             FROM achievements
+             GROUP BY game_key, platform
+             ORDER BY COALESCE(MAX(unlocked_at), 0) DESC, game_key ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                let unlocked_i: i64 = r.get(2)?;
+                let total_i: i64 = r.get(3)?;
+                Ok(GameAchievementSummary {
+                    game_key: r.get(0)?,
+                    platform: r.get(1)?,
+                    unlocked_count: u32::try_from(unlocked_i.max(0)).unwrap_or(0),
+                    total_count: u32::try_from(total_i.max(0)).unwrap_or(0),
+                    last_unlocked_at: r.get(4)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Lists all captured souvenirs newest first, capped at `limit`.
+    pub fn list_all_souvenirs(&self, limit: usize) -> Result<Vec<SouvenirRecord>, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        let mut stmt = conn.prepare(
+            "SELECT id, game_key, achievement_id, title, image_path, captured_at
+             FROM souvenirs ORDER BY captured_at DESC LIMIT ?1",
+        )?;
+        let cap = i64::try_from(limit.max(1)).unwrap_or(200);
+        let rows = stmt
+            .query_map(params![cap], |r| {
+                Ok(SouvenirRecord {
+                    id: Some(r.get(0)?),
+                    game_key: r.get(1)?,
+                    achievement_id: r.get(2)?,
+                    title: r.get(3)?,
+                    image_path: r.get(4)?,
+                    captured_at: r.get(5)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Deletes a souvenir row by primary key ID.
+    pub fn delete_souvenir(&self, id: i64) -> Result<(), DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        conn.execute("DELETE FROM souvenirs WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// Increments persisted playtime for a game (creating a minimal row if absent)
+    /// and returns the resulting total `playtime_secs`.
+    pub fn record_playtime_delta(
+        &self,
+        game_key: &str,
+        title: &str,
+        source: &str,
+        external_id: &str,
+        delta_secs: i64,
+        now_unix: i64,
+    ) -> Result<i64, DbError> {
+        let delta = delta_secs.max(0);
+        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        conn.execute(
+            "INSERT INTO games (id, source, external_id, title, playtime_secs, last_played)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(id) DO UPDATE SET
+                 playtime_secs = games.playtime_secs + excluded.playtime_secs,
+                 last_played = MAX(COALESCE(games.last_played, 0), excluded.last_played)",
+            params![game_key, source, external_id, title, delta, now_unix],
+        )?;
+        let total: i64 = conn.query_row(
+            "SELECT playtime_secs FROM games WHERE id = ?1",
+            params![game_key],
+            |r| r.get(0),
+        )?;
+        Ok(total)
+    }
+
+    /// Returns `(playtime_secs, last_played)` for `game_key` if present in `games`.
+    pub fn get_game_playtime(&self, game_key: &str) -> Result<Option<(i64, Option<i64>)>, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        let row = conn
+            .query_row(
+                "SELECT playtime_secs, last_played FROM games WHERE id = ?1",
+                params![game_key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        Ok(row)
+    }
 }
 
 fn row_to_game(r: &rusqlite::Row<'_>) -> rusqlite::Result<GameRecord> {
@@ -1303,6 +1445,35 @@ mod tests {
                 .expect("list souvenirs")
                 .len(),
             1
+        );
+        assert_eq!(
+            db.list_all_achievements(Some("steam"))
+                .expect("list steam ach")
+                .len(),
+            1
+        );
+        let summaries = db.summarize_achievements_by_game().expect("summaries");
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].unlocked_count, 1);
+        assert_eq!(summaries[0].total_count, 1);
+        assert_eq!(db.list_all_souvenirs(10).expect("all souvenirs").len(), 1);
+        db.delete_souvenir(sid).expect("delete souvenir");
+        assert!(
+            db.list_all_souvenirs(10)
+                .expect("all souvenirs after del")
+                .is_empty()
+        );
+        let pt1 = db
+            .record_playtime_delta("steam:736590", "OHD", "steam", "736590", 300, 3000)
+            .expect("delta 1");
+        assert_eq!(pt1, 1500);
+        let pt2 = db
+            .record_playtime_delta("steam:newgame", "New Game", "steam", "999", 900, 3001)
+            .expect("delta 2");
+        assert_eq!(pt2, 900);
+        assert_eq!(
+            db.get_game_playtime("steam:newgame").expect("get playtime"),
+            Some((900, Some(3001)))
         );
 
         let gs = GameSettingsRecord {

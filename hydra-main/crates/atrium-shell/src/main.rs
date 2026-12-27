@@ -100,6 +100,14 @@ struct Cli {
     #[arg(long)]
     emulators_modal: Option<String>,
 
+    /// Optional initial tab on Expanded In-Game Sidebar (`perf`, `upscaling`, `controls`, `audio`, `bridge`, `power`).
+    #[arg(long)]
+    sidebar_tab: Option<String>,
+
+    /// Open straight into the unified Trophies & Souvenirs modal.
+    #[arg(long)]
+    trophies: bool,
+
     /// Start on a specific settings category (`display`, `audio`, `controllers`, `accounts`,
     /// `media`, `eac`, `ai`, `system`).
     #[arg(long)]
@@ -365,6 +373,23 @@ enum ShellEvent {
     Ps4PkgInspected(Result<String, String>),
     RecompsUpdated(Vec<tvd_client::RecompStatus>),
     RomRematchResults(Vec<tvd_client::RomMatchCandidate>),
+    AchievementsHydrated {
+        summaries: Vec<tvd_client::GameAchievementSummary>,
+        rows: Vec<atrium_db::AchievementRecord>,
+        souvenirs: Vec<atrium_db::SouvenirRecord>,
+        retro: tvd_client::RetroConfigStatus,
+        scx: tvd_client::ScxStatus,
+        bindings: tvd_client::InputProfileBindings,
+    },
+    DetailAchievementsLoaded {
+        achievements: Vec<atrium_db::AchievementRecord>,
+        save_stats: tvd_client::SaveStatsReport,
+        souvenirs: Vec<atrium_db::SouvenirRecord>,
+    },
+    AchievementUnlockedSignal(tvd_client::UnlockEventPayload),
+    RetroConfigUpdated(tvd_client::RetroConfigStatus),
+    ScxStatusUpdated(tvd_client::ScxStatus),
+    InputBindingsUpdated(tvd_client::InputProfileBindings),
     Navigate(ShellRoute, &'static str),
     ShowMediaHubPrompt,
     GamepadInput(GamepadInputEvent),
@@ -489,6 +514,25 @@ pub(crate) struct AtriumShellView {
     pub(crate) last_mouse_pos: Option<Point<Pixels>>,
     pub(crate) last_mouse_move: Instant,
     pub(crate) trophies_modal_open: bool,
+    // Phase 9 — Unified Achievements, Souvenirs, Save Stats, scx, InputPlumber
+    pub(crate) achievement_summaries: Vec<tvd_client::GameAchievementSummary>,
+    pub(crate) all_achievements: Vec<atrium_db::AchievementRecord>,
+    pub(crate) trophies_platform_filter: String,
+    pub(crate) souvenirs: Vec<atrium_db::SouvenirRecord>,
+    pub(crate) detail_achievements: Vec<atrium_db::AchievementRecord>,
+    pub(crate) detail_save_stats: Option<tvd_client::SaveStatsReport>,
+    pub(crate) detail_souvenirs: Vec<atrium_db::SouvenirRecord>,
+    pub(crate) retro_config: tvd_client::RetroConfigStatus,
+    pub(crate) retro_auth_modal_open: bool,
+    pub(crate) retro_user_input: String,
+    pub(crate) retro_user_focused: bool,
+    pub(crate) retro_key_input: String,
+    pub(crate) retro_key_focused: bool,
+    pub(crate) unlock_toast: Option<(tvd_client::UnlockEventPayload, Instant)>,
+    pub(crate) scx_status: tvd_client::ScxStatus,
+    pub(crate) inputplumber_bindings: tvd_client::InputProfileBindings,
+    pub(crate) cpu_history: Vec<u8>,
+    pub(crate) gpu_history: Vec<u8>,
     pub(crate) media_hub_prompt_open: bool,
     pub(crate) detail_target: DetailTarget,
     pub(crate) library_items: Vec<InstalledItem>,
@@ -588,6 +632,8 @@ struct ShellLaunchConfig {
     initial_open_uri: Option<String>,
     initial_classics_tab: ClassicsSubTab,
     initial_emulators_modal: Option<String>,
+    initial_sidebar_tab: usize,
+    initial_trophies_open: bool,
 }
 
 impl AtriumShellView {
@@ -609,6 +655,8 @@ impl AtriumShellView {
             initial_open_uri,
             initial_classics_tab,
             initial_emulators_modal,
+            initial_sidebar_tab,
+            initial_trophies_open,
         } = config;
         let active_user = std::env::var("USER").unwrap_or_else(|_| "Player".to_string());
         let initial_telemetry = SystemTelemetry {
@@ -814,7 +862,27 @@ impl AtriumShellView {
                     .await;
                 });
 
+                let mut dl_poller = None;
                 if let Some(client) = tvd_client::TvdClient::connect().await {
+                    // Subscribe to live D-Bus signals immediately before slower hydration calls.
+                    let tx_ach = tx_tvd.clone();
+                    let client_ach = client.clone();
+                    tokio::spawn(async move {
+                        client_ach
+                            .subscribe_achievement_unlocks(move |payload| {
+                                let _ = tx_ach.send(ShellEvent::AchievementUnlockedSignal(payload));
+                            })
+                            .await;
+                    });
+                    let tx_sig = tx_tvd.clone();
+                    let client_sub = client.clone();
+                    tokio::spawn(async move {
+                        client_sub
+                            .subscribe_active_client_changes(move |active, cname| {
+                                let _ = tx_sig.send(ShellEvent::ActiveClientChanged(active, cname));
+                            })
+                            .await;
+                    });
                     let gpu = client.probe_gpu().await;
                     let eac = client.eac_status().await;
                     let features = client.get_features().await;
@@ -860,10 +928,24 @@ impl AtriumShellView {
                         memcards,
                         recomps,
                     });
+                    let ach_summaries = client.list_achievement_summaries().await;
+                    let ach_rows = client.list_all_achievements("all").await;
+                    let souv_rows = client.list_souvenirs("").await;
+                    let retro = client.get_retro_config().await;
+                    let scx = client.get_scx_status().await;
+                    let bindings = client.get_inputplumber_bindings("Tactical Shooter").await;
+                    let _ = tx_tvd.send(ShellEvent::AchievementsHydrated {
+                        summaries: ach_summaries,
+                        rows: ach_rows,
+                        souvenirs: souv_rows,
+                        retro,
+                        scx,
+                        bindings,
+                    });
                     // Poll daemon downloads, compat jobs & emulator jobs cleanly off the UI thread (~every 2s).
                     let tx_dl = tx_tvd.clone();
                     let client_dl = client.clone();
-                    tokio::spawn(async move {
+                    dl_poller = Some(tokio::spawn(async move {
                         loop {
                             let rows = client_dl.list_downloads().await;
                             let cjobs = client_dl.list_compat_jobs().await;
@@ -876,23 +958,18 @@ impl AtriumShellView {
                             }
                             tokio::time::sleep(Duration::from_secs(2)).await;
                         }
-                    });
-                    // Subscribe to live ActiveClientChanged D-Bus signals (0% in-game guard).
-                    let tx_sig = tx_tvd.clone();
-                    let client_sub = client.clone();
-                    tokio::spawn(async move {
-                        client_sub
-                            .subscribe_active_client_changes(move |active, cname| {
-                                let _ = tx_sig.send(ShellEvent::ActiveClientChanged(active, cname));
-                            })
-                            .await;
-                    });
+                    }));
                 }
                 let live = flathub::fetch_tv_shelf_live().await;
                 if !live.is_empty() {
                     let _ = tx_tvd.send(ShellEvent::FlathubLoaded(live));
                 }
                 let _ = store_task.await;
+                // Keep the local Tokio runtime alive so D-Bus signal subscribers and the
+                // 2s daemon poller run for the entire lifetime of AtriumShell.
+                if let Some(h) = dl_poller {
+                    let _ = h.await;
+                }
             });
         });
 
@@ -1583,7 +1660,74 @@ impl AtriumShellView {
                                 }
                             },
                             ShellEvent::Telemetry(snap) => {
+                                if let Some(cpu) = snap.cpu_pct {
+                                    view.cpu_history.push(cpu);
+                                    if view.cpu_history.len() > 32 {
+                                        view.cpu_history.remove(0);
+                                    }
+                                }
+                                if let Some(gpu) = snap.gpu_pct {
+                                    view.gpu_history.push(gpu);
+                                    if view.gpu_history.len() > 32 {
+                                        view.gpu_history.remove(0);
+                                    }
+                                }
                                 view.telemetry = *snap;
+                                changed = true;
+                            }
+                            ShellEvent::AchievementsHydrated {
+                                summaries,
+                                rows,
+                                souvenirs,
+                                retro,
+                                scx,
+                                bindings,
+                            } => {
+                                view.achievement_summaries = summaries;
+                                view.all_achievements = rows;
+                                view.souvenirs = souvenirs;
+                                view.retro_config = retro;
+                                view.scx_status = scx;
+                                view.inputplumber_bindings = bindings;
+                                changed = true;
+                            }
+                            ShellEvent::DetailAchievementsLoaded {
+                                achievements,
+                                save_stats,
+                                souvenirs,
+                            } => {
+                                view.detail_achievements = achievements;
+                                view.detail_save_stats = Some(save_stats);
+                                view.detail_souvenirs = souvenirs;
+                                changed = true;
+                            }
+                            ShellEvent::AchievementUnlockedSignal(payload) => {
+                                let custom_snd = view.active_theme.achievement_sound.clone();
+                                if view.ui_sounds_enabled {
+                                    if custom_snd.is_some() {
+                                        std::thread::spawn(move || {
+                                            let _ = theme_manager::play_achievement_sound(
+                                                custom_snd.as_deref(),
+                                            );
+                                        });
+                                    } else {
+                                        view.play_cue(UiCue::AchievementUnlock);
+                                    }
+                                }
+                                view.unlock_toast = Some((payload, Instant::now()));
+                                view.refresh_achievements_async();
+                                changed = true;
+                            }
+                            ShellEvent::RetroConfigUpdated(cfg) => {
+                                view.retro_config = cfg;
+                                changed = true;
+                            }
+                            ShellEvent::ScxStatusUpdated(scx) => {
+                                view.scx_status = scx;
+                                changed = true;
+                            }
+                            ShellEvent::InputBindingsUpdated(b) => {
+                                view.inputplumber_bindings = b;
                                 changed = true;
                             }
                             ShellEvent::Toast(msg) => {
@@ -1596,6 +1740,12 @@ impl AtriumShellView {
                         && ts.elapsed() > Duration::from_secs(3)
                     {
                         view.toast = None;
+                        changed = true;
+                    }
+                    if let Some((_, ts)) = &view.unlock_toast
+                        && ts.elapsed() > Duration::from_secs(5)
+                    {
+                        view.unlock_toast = None;
                         changed = true;
                     }
                     // Hover/focus prefetch (> 180ms debounce) into atrium.db + memory cache.
@@ -1642,7 +1792,10 @@ impl AtriumShellView {
 
         let mut router = ShellRouter::new(initial, reduced_motion);
         router.overlay = initial_overlay;
-        let focus = FocusCoordinator::new(initial_focus_for(initial, initial_overlay));
+        let mut focus = FocusCoordinator::new(initial_focus_for(initial, initial_overlay));
+        if initial_overlay == OverlayMode::ExpandedSidebar {
+            focus.reset_to(format!("sidebar:nav:{initial_sidebar_tab}"));
+        }
 
         // Optional direct `--detail-appid <id>` launch for instant Game Detail preview/testing.
         let mut initial_store_catalog: Vec<StoreEntry> = Vec::new();
@@ -1853,7 +2006,25 @@ impl AtriumShellView {
             input: InputState::new(initial_device),
             last_mouse_pos: None,
             last_mouse_move: Instant::now(),
-            trophies_modal_open: false,
+            trophies_modal_open: initial_trophies_open,
+            achievement_summaries: Vec::new(),
+            all_achievements: Vec::new(),
+            trophies_platform_filter: "all".to_string(),
+            souvenirs: Vec::new(),
+            detail_achievements: Vec::new(),
+            detail_save_stats: None,
+            detail_souvenirs: Vec::new(),
+            retro_config: tvd_client::RetroConfigStatus::default(),
+            retro_auth_modal_open: false,
+            retro_user_input: String::new(),
+            retro_user_focused: false,
+            retro_key_input: String::new(),
+            retro_key_focused: false,
+            unlock_toast: None,
+            scx_status: tvd_client::ScxStatus::default(),
+            inputplumber_bindings: tvd_client::InputProfileBindings::default(),
+            cpu_history: Vec::new(),
+            gpu_history: Vec::new(),
             media_hub_prompt_open: false,
             detail_target: initial_detail_target,
             library_items: Vec::new(),
@@ -1879,8 +2050,8 @@ impl AtriumShellView {
             vrs_enabled: false,
             spatial_scaler_idx: 0,
             overlay_dock_idx: 1,
-            sidebar_nav_idx: 2,
-            active_input_profile: "Standard Console",
+            sidebar_nav_idx: initial_sidebar_tab,
+            active_input_profile: "Tactical Shooter",
             tdp_watts: 25,
             tv_shelf,
             flathub_live: false,
@@ -4230,6 +4401,12 @@ impl AtriumShellView {
             self.detail_prev_backdrop_key =
                 item.hero_key.clone().or_else(|| item.cover_key.clone());
             self.detail_backdrop_gen = self.detail_backdrop_gen.wrapping_add(1);
+            let inst_path = item
+                .install_dir
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
+            self.fetch_detail_phase9_async(item.id.clone(), inst_path, String::new());
             if let Some(cached) = detail_api::get_cached_rich_detail(&item.id) {
                 self.detail_rich = Some(cached);
                 self.detail_loading = false;
@@ -4262,6 +4439,7 @@ impl AtriumShellView {
                 .or_else(|| entry.cover_key.clone())
                 .or_else(|| entry.poster_key.clone());
             self.detail_backdrop_gen = self.detail_backdrop_gen.wrapping_add(1);
+            self.fetch_detail_phase9_async(entry.id.clone(), String::new(), String::new());
             if let Some(cached) = detail_api::get_cached_rich_detail(&entry.id) {
                 self.detail_rich = Some(cached);
                 self.detail_loading = false;
@@ -4336,6 +4514,7 @@ impl AtriumShellView {
             self.focus.push_modal("modal:trophies:close");
             self.bump_focus_gen();
         }
+        self.refresh_achievements_async();
         self.play_cue(UiCue::ConfirmChime);
         cx.notify();
     }
@@ -4346,6 +4525,485 @@ impl AtriumShellView {
             let _ = self.focus.pop_modal();
         }
         self.play_cue(UiCue::BackThud);
+        cx.notify();
+    }
+
+    // ---------- Phase 9 Actions: Unified Achievements, Souvenirs, Save Stats, scx, CEC, InputPlumber ----------
+
+    fn refresh_achievements_async(&self) {
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    if let Some(client) = tvd_client::TvdClient::connect().await {
+                        let summaries = client.list_achievement_summaries().await;
+                        let rows = client.list_all_achievements("all").await;
+                        let souvenirs = client.list_souvenirs("").await;
+                        let retro = client.get_retro_config().await;
+                        let scx = client.get_scx_status().await;
+                        let bindings = client.get_inputplumber_bindings("Tactical Shooter").await;
+                        let _ = tx.send(ShellEvent::AchievementsHydrated {
+                            summaries,
+                            rows,
+                            souvenirs,
+                            retro,
+                            scx,
+                            bindings,
+                        });
+                    }
+                });
+            }
+        });
+    }
+
+    fn fetch_detail_phase9_async(
+        &mut self,
+        game_key: String,
+        install_path: String,
+        prefix_path: String,
+    ) {
+        self.detail_achievements.clear();
+        self.detail_save_stats = None;
+        self.detail_souvenirs.clear();
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    if let Some(client) = tvd_client::TvdClient::connect().await {
+                        let achievements = client.list_achievements_for_game(&game_key).await;
+                        let save_stats = client
+                            .get_save_stats(&game_key, &install_path, &prefix_path)
+                            .await;
+                        let souvenirs = client.list_souvenirs(&game_key).await;
+                        let _ = tx.send(ShellEvent::DetailAchievementsLoaded {
+                            achievements,
+                            save_stats,
+                            souvenirs,
+                        });
+                    }
+                });
+            }
+        });
+    }
+
+    pub(crate) fn sync_all_achievements_async(&mut self, cx: &mut Context<Self>) {
+        let tx = self.event_tx.clone();
+        self.set_toast("Syncing achievements across all platforms…");
+        self.play_cue(UiCue::ConfirmChime);
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    let Some(client) = tvd_client::TvdClient::connect().await else {
+                        let _ = tx.send(ShellEvent::Toast(
+                            "atrium-tvd daemon is offline".to_string(),
+                        ));
+                        return;
+                    };
+                    match client.sync_all_achievements().await {
+                        Ok(sum) => {
+                            let msg = if sum.synced_count == 0 {
+                                "Sync complete — link Steam, Epic, or RetroAchievements to import trophies".to_string()
+                            } else {
+                                format!(
+                                    "Synced {} achievements ({} unlocked)",
+                                    sum.synced_count, sum.newly_unlocked_count
+                                )
+                            };
+                            let _ = tx.send(ShellEvent::Toast(msg));
+                            let summaries = client.list_achievement_summaries().await;
+                            let rows = client.list_all_achievements("all").await;
+                            let souvenirs = client.list_souvenirs("").await;
+                            let retro = client.get_retro_config().await;
+                            let scx = client.get_scx_status().await;
+                            let bindings =
+                                client.get_inputplumber_bindings("Tactical Shooter").await;
+                            let _ = tx.send(ShellEvent::AchievementsHydrated {
+                                summaries,
+                                rows,
+                                souvenirs,
+                                retro,
+                                scx,
+                                bindings,
+                            });
+                        }
+                        Err(err) => {
+                            let _ = tx.send(ShellEvent::Toast(err));
+                        }
+                    }
+                });
+            }
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn capture_souvenir_async(&mut self, cx: &mut Context<Self>) {
+        let (game_key, title) = match self.detail_target {
+            DetailTarget::Installed(idx) => self
+                .library_items
+                .get(idx)
+                .map(|it| (it.id.clone(), it.title.clone()))
+                .unwrap_or_else(|| ("atrium:shell".to_string(), "Console Capture".to_string())),
+            DetailTarget::Store(idx) => self
+                .store_catalog
+                .get(idx)
+                .map(|e| (e.id.clone(), e.title.clone()))
+                .unwrap_or_else(|| ("atrium:shell".to_string(), "Console Capture".to_string())),
+        };
+        let tx = self.event_tx.clone();
+        self.play_cue(UiCue::ConfirmChime);
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    let Some(client) = tvd_client::TvdClient::connect().await else {
+                        let _ = tx.send(ShellEvent::Toast(
+                            "atrium-tvd daemon is offline".to_string(),
+                        ));
+                        return;
+                    };
+                    match client.capture_souvenir(&game_key, &title).await {
+                        Ok(sv) => {
+                            let _ =
+                                tx.send(ShellEvent::Toast(format!("Souvenir saved: {}", sv.title)));
+                            let summaries = client.list_achievement_summaries().await;
+                            let rows = client.list_all_achievements("all").await;
+                            let souvenirs = client.list_souvenirs("").await;
+                            let retro = client.get_retro_config().await;
+                            let scx = client.get_scx_status().await;
+                            let bindings =
+                                client.get_inputplumber_bindings("Tactical Shooter").await;
+                            let _ = tx.send(ShellEvent::AchievementsHydrated {
+                                summaries,
+                                rows,
+                                souvenirs,
+                                retro,
+                                scx,
+                                bindings,
+                            });
+                        }
+                        Err(err) => {
+                            let _ = tx.send(ShellEvent::Toast(err));
+                        }
+                    }
+                });
+            }
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn delete_souvenir_async(&mut self, id: i64, cx: &mut Context<Self>) {
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    if let Some(client) = tvd_client::TvdClient::connect().await {
+                        let _ = client.delete_souvenir(id).await;
+                        let summaries = client.list_achievement_summaries().await;
+                        let rows = client.list_all_achievements("all").await;
+                        let souvenirs = client.list_souvenirs("").await;
+                        let retro = client.get_retro_config().await;
+                        let scx = client.get_scx_status().await;
+                        let bindings = client.get_inputplumber_bindings("Tactical Shooter").await;
+                        let _ = tx.send(ShellEvent::AchievementsHydrated {
+                            summaries,
+                            rows,
+                            souvenirs,
+                            retro,
+                            scx,
+                            bindings,
+                        });
+                    }
+                });
+            }
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn open_retro_auth_modal(&mut self, cx: &mut Context<Self>) {
+        self.retro_auth_modal_open = true;
+        self.retro_user_input = self.retro_config.username.clone();
+        self.retro_key_input.clear();
+        self.retro_user_focused = true;
+        self.retro_key_focused = false;
+        self.play_cue(UiCue::ConfirmChime);
+        cx.notify();
+    }
+
+    pub(crate) fn close_retro_auth_modal(&mut self, cx: &mut Context<Self>) {
+        self.retro_auth_modal_open = false;
+        self.retro_user_focused = false;
+        self.retro_key_focused = false;
+        self.play_cue(UiCue::BackThud);
+        cx.notify();
+    }
+
+    pub(crate) fn submit_retro_config_async(&mut self, cx: &mut Context<Self>) {
+        let user = self.retro_user_input.trim().to_string();
+        let key = self.retro_key_input.trim().to_string();
+        self.retro_auth_modal_open = false;
+        self.retro_user_focused = false;
+        self.retro_key_focused = false;
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    let Some(client) = tvd_client::TvdClient::connect().await else {
+                        let _ = tx.send(ShellEvent::Toast(
+                            "atrium-tvd daemon is offline".to_string(),
+                        ));
+                        return;
+                    };
+                    match client.set_retro_config(&user, &key).await {
+                        Ok(cfg) => {
+                            let _ = tx.send(ShellEvent::RetroConfigUpdated(cfg));
+                            let _ = tx.send(ShellEvent::Toast(
+                                "RetroAchievements account saved".to_string(),
+                            ));
+                        }
+                        Err(err) => {
+                            let _ = tx.send(ShellEvent::Toast(err));
+                        }
+                    }
+                });
+            }
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn set_scx_profile_async(&mut self, mode: String, cx: &mut Context<Self>) {
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    if let Some(client) = tvd_client::TvdClient::connect().await {
+                        match client.set_scx_profile("lavd", &mode).await {
+                            Ok(msg) => {
+                                let _ = tx.send(ShellEvent::Toast(msg));
+                            }
+                            Err(err) => {
+                                let _ = tx.send(ShellEvent::Toast(err));
+                            }
+                        }
+                        let st = client.get_scx_status().await;
+                        let _ = tx.send(ShellEvent::ScxStatusUpdated(st));
+                    }
+                });
+            }
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn select_inputplumber_profile_async(
+        &mut self,
+        profile: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.active_input_profile = match profile.as_str() {
+            "Default Console" => "Default Console",
+            "Retro Classics" => "Retro Classics",
+            _ => "Tactical Shooter",
+        };
+        let p = self.active_input_profile.to_string();
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    if let Some(client) = tvd_client::TvdClient::connect().await {
+                        let b = client.get_inputplumber_bindings(&p).await;
+                        let _ = tx.send(ShellEvent::InputBindingsUpdated(b));
+                    }
+                });
+            }
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn cycle_inputplumber_binding_async(
+        &mut self,
+        button: String,
+        cx: &mut Context<Self>,
+    ) {
+        const ACTIONS: &[&str] = &[
+            "Aim",
+            "Fire",
+            "Jump",
+            "Crouch",
+            "Reload",
+            "Sprint",
+            "Interact",
+            "Tactical",
+            "Ping",
+            "Weapon",
+            "Save State",
+            "Capture Souvenir",
+        ];
+        let cur = self
+            .inputplumber_bindings
+            .bindings
+            .iter()
+            .find(|b| b.button.eq_ignore_ascii_case(&button))
+            .map(|b| b.action.as_str())
+            .unwrap_or("Jump");
+        let idx = ACTIONS.iter().position(|&a| a == cur).unwrap_or(0);
+        let next = ACTIONS[(idx + 1) % ACTIONS.len()].to_string();
+        let prof = self.active_input_profile.to_string();
+        let tx = self.event_tx.clone();
+        self.play_cue(UiCue::FocusTick);
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    if let Some(client) = tvd_client::TvdClient::connect().await
+                        && let Ok(updated) =
+                            client.set_inputplumber_binding(&prof, &button, &next).await
+                    {
+                        let _ = tx.send(ShellEvent::InputBindingsUpdated(updated));
+                    }
+                });
+            }
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn reset_inputplumber_profile_async(&mut self, cx: &mut Context<Self>) {
+        let prof = self.active_input_profile.to_string();
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    if let Some(client) = tvd_client::TvdClient::connect().await
+                        && let Ok(reset) = client.reset_inputplumber_profile(&prof).await
+                    {
+                        let _ = tx.send(ShellEvent::InputBindingsUpdated(reset));
+                        let _ = tx.send(ShellEvent::Toast("Reset controller profile".to_string()));
+                    }
+                });
+            }
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn set_pipewire_channel_async(
+        &mut self,
+        channel: &'static str,
+        pct: u8,
+        cx: &mut Context<Self>,
+    ) {
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    if let Some(client) = tvd_client::TvdClient::connect().await {
+                        let _ = client.set_pipewire_channel_volume(channel, pct).await;
+                    }
+                });
+            }
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn send_cec_command_async(&mut self, action: String, cx: &mut Context<Self>) {
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    let Some(client) = tvd_client::TvdClient::connect().await else {
+                        let _ = tx.send(ShellEvent::Toast(
+                            "atrium-tvd daemon is offline".to_string(),
+                        ));
+                        return;
+                    };
+                    match client.send_cec_command(&action).await {
+                        Ok(msg) => {
+                            let _ = tx.send(ShellEvent::Toast(msg));
+                        }
+                        Err(err) => {
+                            let _ = tx.send(ShellEvent::Toast(err));
+                        }
+                    }
+                });
+            }
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn trigger_desktop_mode_async(&mut self, cx: &mut Context<Self>) {
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    if let Some(client) = tvd_client::TvdClient::connect().await
+                        && let Some(sess) = client.desktop_mode_session().await
+                    {
+                        let _ = tx.send(ShellEvent::Toast(format!("Desktop Mode ready ({sess})")));
+                    }
+                });
+            }
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn trigger_windows_mode_preflight_async(&mut self, cx: &mut Context<Self>) {
+        let tx = self.event_tx.clone();
+        std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    if let Some(client) = tvd_client::TvdClient::connect().await
+                        && let Some(raw) = client.windows_mode_preflight_json().await
+                    {
+                        let ready = serde_json::from_str::<serde_json::Value>(&raw)
+                            .ok()
+                            .and_then(|v| v["ready"].as_bool())
+                            .unwrap_or(false);
+                        let msg = if ready {
+                            "Windows Mode KVM / VFIO preflight passed"
+                        } else {
+                            "Windows Mode requires KVM / VFIO IOMMU setup"
+                        };
+                        let _ = tx.send(ShellEvent::Toast(msg.to_string()));
+                    }
+                });
+            }
+        });
         cx.notify();
     }
 
@@ -5566,6 +6224,8 @@ impl AtriumShellView {
             self.close_steam_sync_modal(cx);
         } else if self.media_hub_prompt_open {
             self.close_media_hub_prompt(cx);
+        } else if self.retro_auth_modal_open {
+            self.close_retro_auth_modal(cx);
         } else if self.trophies_modal_open {
             self.close_trophies_modal(cx);
         } else if self.router.overlay == OverlayMode::GlobalSearch
@@ -5639,6 +6299,41 @@ impl AtriumShellView {
         self.input.set_device(ActiveInputDevice::KeyboardMouse);
         cx.hide_cursor_until_mouse_moves();
         let key = ev.keystroke.key.as_str();
+        if key.eq_ignore_ascii_case("f12") {
+            self.capture_souvenir_async(cx);
+            return;
+        }
+        if self.retro_auth_modal_open && (self.retro_user_focused || self.retro_key_focused) {
+            match key {
+                "escape" => {
+                    self.close_retro_auth_modal(cx);
+                    return;
+                }
+                "enter" => {
+                    self.submit_retro_config_async(cx);
+                    return;
+                }
+                "backspace" => {
+                    if self.retro_user_focused {
+                        self.retro_user_input.pop();
+                    } else {
+                        self.retro_key_input.pop();
+                    }
+                    cx.notify();
+                    return;
+                }
+                ch if ch.len() == 1 && !ev.keystroke.modifiers.control => {
+                    if self.retro_user_focused && self.retro_user_input.len() < 64 {
+                        self.retro_user_input.push_str(ch);
+                    } else if self.retro_key_focused && self.retro_key_input.len() < 128 {
+                        self.retro_key_input.push_str(ch);
+                    }
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
+        }
         if ev.keystroke.modifiers.control && key == "k" && self.router.overlay == OverlayMode::None
         {
             self.open_overlay(OverlayMode::GlobalSearch, "search:input", cx);
@@ -6360,6 +7055,14 @@ impl Render for AtriumShellView {
             OverlayMode::None => {}
         }
 
+        if self.trophies_modal_open {
+            root = root.child(self.render_trophies_modal(s, self.opaque_glass, cx));
+        }
+
+        if let Some((payload, _)) = &self.unlock_toast {
+            root = root.child(self.render_achievement_unlock_toast(payload, s, self.opaque_glass));
+        }
+
         if let Some((msg, _)) = &self.toast {
             root = root.child(
                 div()
@@ -6512,6 +7215,21 @@ fn main() -> anyhow::Result<()> {
         _ => ClassicsSubTab::Catalogue,
     };
     let initial_emulators_modal = cli.emulators_modal.clone();
+    let initial_sidebar_tab = match cli
+        .sidebar_tab
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("perf") | Some("performance") => 0,
+        Some("upscaling") => 1,
+        Some("controls") => 2,
+        Some("audio") => 3,
+        Some("bridge") | Some("tv") => 4,
+        Some("power") => 5,
+        _ => 2,
+    };
+    let initial_trophies_open = cli.trophies;
     let initial_tile = cli.tile;
     let win_w = cli.width;
     let win_h = cli.height;
@@ -6545,6 +7263,8 @@ fn main() -> anyhow::Result<()> {
                             initial_open_uri,
                             initial_classics_tab,
                             initial_emulators_modal,
+                            initial_sidebar_tab,
+                            initial_trophies_open,
                         },
                         window,
                         cx,

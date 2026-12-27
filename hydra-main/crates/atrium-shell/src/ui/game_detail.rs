@@ -231,7 +231,11 @@ impl AtriumShellView {
             .as_ref()
             .and_then(|d| d.pc_requirements.recommended.clone());
 
-        let playtime_secs: u64 = 0;
+        let playtime_secs: u64 = self
+            .detail_save_stats
+            .as_ref()
+            .map(|st| st.playtime_secs.max(0) as u64)
+            .unwrap_or(0);
         let review_unlocked = is_installed && playtime_secs >= REVIEW_PLAYTIME_GATE_SECS;
 
         let prompts: Vec<ActionPrompt> = if self.detail_lightbox_idx.is_some() {
@@ -636,6 +640,16 @@ impl AtriumShellView {
                                 opaque,
                                 cx,
                             )),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .items_stretch()
+                            .gap(s.px(20.0))
+                            .child(self.render_save_stats_card(s, opaque))
+                            .child(self.render_detail_souvenirs_card(s, opaque, cx)),
                     ),
             )
             // Bottom Telemetry Bar
@@ -1074,16 +1088,29 @@ impl AtriumShellView {
         opaque: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let (headline, frac) = match (steam_ach, ach_total) {
-            (Some((earned, total)), _) if total > 0 => (
-                format!("{earned} / {total} unlocked"),
-                earned as f32 / total as f32,
-            ),
-            (None, Some(total)) if total > 0 => (
-                format!("{total} achievements available  •  Not synced yet"),
-                0.0,
-            ),
-            _ => ("No achievement stats synced yet.".to_string(), 0.0),
+        let db_total = self.detail_achievements.len() as u32;
+        let db_unlocked = self
+            .detail_achievements
+            .iter()
+            .filter(|a| a.unlocked)
+            .count() as u32;
+        let (headline, frac) = if db_total > 0 {
+            (
+                format!("{db_unlocked} / {db_total} unlocked"),
+                db_unlocked as f32 / db_total as f32,
+            )
+        } else {
+            match (steam_ach, ach_total) {
+                (Some((earned, total)), _) if total > 0 => (
+                    format!("{earned} / {total} unlocked"),
+                    earned as f32 / total as f32,
+                ),
+                (None, Some(total)) if total > 0 => (
+                    format!("{total} achievements available  •  Not synced yet"),
+                    0.0,
+                ),
+                _ => ("Link account or play to sync.".to_string(), 0.0),
+            }
         };
 
         components::glass_surface(GlassVariant::Card, s, opaque)
@@ -1111,21 +1138,193 @@ impl AtriumShellView {
                     .child(components::monochrome_progress_bar(frac, 8.0, s))
                     .child(
                         s.caption_meta(div())
-                            .child("Unified Steam, Epic, RetroAchievements, RPCS3 & shadPS4 sync arrives in Phase 9."),
+                            .child("Merged from Steam, Epic, RetroAchievements, RPCS3 & shadPS4."),
                     ),
             )
-            .when(is_installed, |d| {
+            .when(is_installed || db_total > 0, |d| {
                 d.child(
-                    components::glass_pill_button("Sync Steam", Some("sparkle"), false, s, opaque)
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            gpui::MouseButton::Left,
-                            cx.listener(|v, _, _, cx| {
-                                v.trigger_sync_steam_achievements(cx);
-                            }),
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(s.px(8.0))
+                        .child(
+                            components::glass_pill_button(
+                                "Sync All",
+                                Some("refresh"),
+                                false,
+                                s,
+                                opaque,
+                            )
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(|v, _, _, cx| {
+                                    v.sync_all_achievements_async(cx);
+                                }),
+                            ),
+                        )
+                        .child(
+                            components::glass_pill_button(
+                                "View Trophies",
+                                Some("star"),
+                                false,
+                                s,
+                                opaque,
+                            )
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(|v, _, _, cx| {
+                                    v.open_trophies_modal(cx);
+                                }),
+                            ),
                         ),
                 )
             })
+    }
+
+    fn render_save_stats_card(&self, s: Scale, opaque: bool) -> impl IntoElement {
+        let rep = self.detail_save_stats.as_ref();
+        let playtime = rep.map_or(0, |r| r.playtime_secs.max(0));
+        let pt_label = if playtime >= 3600 {
+            format!("{:.1} hrs", playtime as f64 / 3600.0)
+        } else if playtime >= 60 {
+            format!("{} min", playtime / 60)
+        } else if playtime > 0 {
+            format!("{playtime} sec")
+        } else {
+            "Not tracked yet".to_string()
+        };
+        let save_count = rep.map_or(0, |r| r.save_file_count);
+        let save_bytes = rep.map_or(0, |r| r.total_save_bytes);
+        let save_size = if save_bytes >= 1024 * 1024 {
+            format!("{:.1} MB", save_bytes as f64 / (1024.0 * 1024.0))
+        } else if save_bytes >= 1024 {
+            format!("{} KB", save_bytes / 1024)
+        } else {
+            format!("{save_bytes} B")
+        };
+        let locs = rep.map(|r| r.save_locations.as_slice()).unwrap_or(&[]);
+
+        components::glass_surface(GlassVariant::Card, s, opaque)
+            .flex_1()
+            .min_w_0()
+            .p(s.px(24.0))
+            .flex()
+            .flex_col()
+            .gap(s.px(12.0))
+            .child(s.micro_label(div()).child("SAVE STATS & PLAYTIME"))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(s.px(24.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(s.caption_meta(div()).child("Tracked Playtime"))
+                            .child(
+                                div()
+                                    .text_size(s.px(18.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .font_features(theme::tabular_nums())
+                                    .text_color(theme::text_primary())
+                                    .child(pt_label),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(s.caption_meta(div()).child("Local Saves"))
+                            .child(
+                                div()
+                                    .text_size(s.px(18.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .font_features(theme::tabular_nums())
+                                    .text_color(theme::text_primary())
+                                    .child(if save_count > 0 {
+                                        format!("{save_count} files  •  {save_size}")
+                                    } else {
+                                        "No local saves".to_string()
+                                    }),
+                            ),
+                    ),
+            )
+            .when(!locs.is_empty(), |d| {
+                d.children(locs.iter().take(3).map(|loc| {
+                    s.caption_meta(div()).truncate().child(format!(
+                        "{}: {} ({} files)",
+                        loc.label, loc.path, loc.file_count
+                    ))
+                }))
+            })
+    }
+
+    fn render_detail_souvenirs_card(
+        &self,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let count = self.detail_souvenirs.len();
+        components::glass_surface(GlassVariant::Card, s, opaque)
+            .flex_1()
+            .min_w_0()
+            .p(s.px(24.0))
+            .flex()
+            .flex_col()
+            .justify_between()
+            .gap(s.px(12.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(s.px(10.0))
+                    .child(s.micro_label(div()).child("SOUVENIRS"))
+                    .child(if count == 0 {
+                        s.caption_meta(div())
+                            .child(
+                                "Automatic screenshots captured on achievement unlocks or via F12.",
+                            )
+                            .into_any_element()
+                    } else {
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(s.px(8.0))
+                            .children(self.detail_souvenirs.iter().take(3).map(|sv| {
+                                let p = std::path::PathBuf::from(&sv.image_path);
+                                if p.is_file() {
+                                    img(ImageSource::from(p))
+                                        .flex_1()
+                                        .h(s.px(68.0))
+                                        .rounded(s.r_tag())
+                                        .object_fit(ObjectFit::Cover)
+                                        .into_any_element()
+                                } else {
+                                    div()
+                                        .flex_1()
+                                        .h(s.px(68.0))
+                                        .rounded(s.r_tag())
+                                        .bg(theme::surface_inset())
+                                        .into_any_element()
+                                }
+                            }))
+                            .into_any_element()
+                    }),
+            )
+            .child(
+                components::glass_pill_button("Capture Souvenir", Some("camera"), false, s, opaque)
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|v, _, _, cx| {
+                            v.capture_souvenir_async(cx);
+                        }),
+                    ),
+            )
     }
 
     fn render_screenshot_lightbox(

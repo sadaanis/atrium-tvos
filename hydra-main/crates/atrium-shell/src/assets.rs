@@ -213,6 +213,14 @@ static INLINE_SVGS: &[(&str, &str)] = &[
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#fff"><path d="m12 2.5 2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.4 6.1 20.5l1.2-6.5-4.8-4.6 6.6-.9z"/></svg>"##,
     ),
     (
+        "icons/camera.svg",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3.5"/></svg>"##,
+    ),
+    (
+        "icons/moon.svg",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"/></svg>"##,
+    ),
+    (
         "icons/film.svg",
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 4v16M17 4v16M2 12h20"/></svg>"##,
     ),
@@ -413,6 +421,44 @@ static INLINE_SVGS: &[(&str, &str)] = &[
     <circle cx="604" cy="330" r="11" fill="none" stroke="#FFFFFF" stroke-opacity="0.55"/>
     <text x="604" y="334" fill="#F4F6F9" font-size="10" font-weight="600" text-anchor="middle">A</text>
     <text x="624" y="335" fill="#F4F6F9" font-size="13" font-weight="500">Jump</text>
+  </g>
+</svg>"##,
+    ),
+    // Monochrome vector dual-stick controller outline + orthogonal leader lines WITHOUT baked-in pills
+    // so live interactive GPUI callout pills bind directly to InputPlumber profiles (Phase 9).
+    (
+        "diagrams/gamepad-outline-lines.svg",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 360" fill="none">
+  <g stroke="#F4F6F9" stroke-opacity="0.88" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M278 118 H318 Q332 118 338 128 H422 Q428 118 442 118 H482 Q508 120 520 156 L538 248 Q542 276 516 278 Q498 278 484 256 L454 216 Q446 206 432 206 H328 Q314 206 306 216 L276 256 Q262 278 244 278 Q218 276 222 248 L240 156 Q252 120 278 118 Z"/>
+    <rect x="330" y="128" width="100" height="44" rx="10" stroke-opacity="0.45"/>
+    <path d="M280 146 h12 v14 h-12 z M280 172 h12 v14 h-12 z M262 160 h14 v12 h-14 z M296 160 h14 v12 h-14 z" stroke-opacity="0.72" stroke-width="1.6"/>
+    <circle cx="338" cy="188" r="19" stroke-opacity="0.75"/>
+    <circle cx="338" cy="188" r="10" stroke-opacity="0.92"/>
+    <circle cx="422" cy="188" r="19" stroke-opacity="0.75"/>
+    <circle cx="422" cy="188" r="10" stroke-opacity="0.92"/>
+    <circle cx="474" cy="148" r="8" stroke-opacity="0.82"/>
+    <circle cx="474" cy="182" r="8" stroke-opacity="0.82"/>
+    <circle cx="456" cy="165" r="8" stroke-opacity="0.82"/>
+    <circle cx="492" cy="165" r="8" stroke-opacity="0.82"/>
+    <path d="M268 118 Q296 102 320 116" stroke-width="2.4"/>
+    <path d="M440 116 Q464 102 492 118" stroke-width="2.4"/>
+  </g>
+  <g stroke="#F4F6F9" stroke-opacity="0.54" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M196 74 H292 V106"/>
+    <path d="M196 128 H258 V116"/>
+    <path d="M196 218 H338 V207"/>
+    <path d="M564 74 H468 V106"/>
+    <path d="M564 128 H502 V116"/>
+    <path d="M564 182 H474 V156"/>
+    <path d="M564 232 H456 V173"/>
+    <path d="M564 282 H492 V173"/>
+    <path d="M564 330 H474 V190"/>
+  </g>
+  <g fill="#F4F6F9">
+    <circle cx="292" cy="106" r="3.2"/><circle cx="258" cy="116" r="3.2"/><circle cx="338" cy="207" r="3.2"/>
+    <circle cx="468" cy="106" r="3.2"/><circle cx="502" cy="116" r="3.2"/>
+    <circle cx="474" cy="156" r="3.2"/><circle cx="456" cy="173" r="3.2"/><circle cx="492" cy="173" r="3.2"/><circle cx="474" cy="190" r="3.2"/>
   </g>
 </svg>"##,
     ),

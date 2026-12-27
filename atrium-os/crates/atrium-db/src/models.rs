@@ -188,6 +188,16 @@ pub struct AchievementRecord {
     pub icon_url: Option<String>,
 }
 
+/// Aggregated achievement counts per game/platform (`achievements`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameAchievementSummary {
+    pub game_key: String,
+    pub platform: String,
+    pub unlocked_count: u32,
+    pub total_count: u32,
+    pub last_unlocked_at: Option<i64>,
+}
+
 /// Captured achievement screenshot / souvenir record (`souvenirs`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SouvenirRecord {

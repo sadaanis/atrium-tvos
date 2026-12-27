@@ -290,6 +290,9 @@ impl AtriumShellView {
             .when(self.steam_sync_modal_open, |d| {
                 d.child(self.render_steam_sync_modal(s, opaque, cx))
             })
+            .when(self.retro_auth_modal_open, |d| {
+                d.child(self.render_retro_auth_modal(s, opaque, cx))
+            })
     }
 
     fn render_settings_appearance(
@@ -1697,6 +1700,173 @@ impl AtriumShellView {
                     |v, cx| v.sign_out_epic(cx),
                 ))
             })
+            .child(self.setting_action_row(
+                "star",
+                "RetroAchievements",
+                if self.retro_config.configured {
+                    format!(
+                        "Linked as {} ({})",
+                        self.retro_config.username, self.retro_config.masked_key
+                    )
+                } else {
+                    "Not linked — Connect for Classics achievements".to_string()
+                },
+                if self.retro_config.configured {
+                    "Manage"
+                } else {
+                    "Configure"
+                },
+                s,
+                opaque,
+                cx,
+                |v, cx| {
+                    v.open_retro_auth_modal(cx);
+                },
+            ))
+    }
+
+    fn render_retro_auth_modal(
+        &self,
+        s: Scale,
+        opaque: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let user_disp = if self.retro_user_input.is_empty() {
+            "RetroAchievements Username".to_string()
+        } else if self.retro_user_focused {
+            format!("{}|", self.retro_user_input)
+        } else {
+            self.retro_user_input.clone()
+        };
+        let key_disp = if self.retro_key_input.is_empty() {
+            "Web API Key (stored with 0600 permissions)".to_string()
+        } else if self.retro_key_focused {
+            format!("{}|", "•".repeat(self.retro_key_input.len().min(32)))
+        } else {
+            "•".repeat(self.retro_key_input.len().min(32))
+        };
+        div()
+            .absolute()
+            .inset_0()
+            .bg(theme::scrim_deep())
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(s.px(32.0))
+            .child(
+                components::glass_surface(GlassVariant::Panel, s, opaque)
+                    .w(s.px(660.0))
+                    .max_w(gpui::relative(0.92))
+                    .p(s.px(26.0))
+                    .flex()
+                    .flex_col()
+                    .gap(s.px(14.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(s.px(4.0))
+                            .child(s.title_page(div()).child("RetroAchievements Account"))
+                            .child(s.caption_meta(div()).child(
+                                "Connect your RetroAchievements Web API key to sync Classic console progress into Trophies.",
+                            )),
+                    )
+                    .child(
+                        components::apply_focus_border(
+                            components::glass_surface(GlassVariant::Pill, s, opaque)
+                                .w_full()
+                                .h(s.px(40.0))
+                                .px(s.px(16.0))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(|v, _, _, cx| {
+                                        v.retro_user_focused = true;
+                                        v.retro_key_focused = false;
+                                        cx.notify();
+                                    }),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(s.px(13.0))
+                                        .text_color(if self.retro_user_input.is_empty() {
+                                            theme::text_muted()
+                                        } else {
+                                            theme::text_primary()
+                                        })
+                                        .child(user_disp),
+                                ),
+                            self.retro_user_focused,
+                        ),
+                    )
+                    .child(
+                        components::apply_focus_border(
+                            components::glass_surface(GlassVariant::Pill, s, opaque)
+                                .w_full()
+                                .h(s.px(40.0))
+                                .px(s.px(16.0))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(|v, _, _, cx| {
+                                        v.retro_key_focused = true;
+                                        v.retro_user_focused = false;
+                                        cx.notify();
+                                    }),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(s.px(13.0))
+                                        .text_color(if self.retro_key_input.is_empty() {
+                                            theme::text_muted()
+                                        } else {
+                                            theme::text_primary()
+                                        })
+                                        .child(key_disp),
+                                ),
+                            self.retro_key_focused,
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_end()
+                            .gap(s.px(10.0))
+                            .child(
+                                components::glass_pill_button("Close", None, false, s, opaque)
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(|v, _, _, cx| {
+                                            v.close_retro_auth_modal(cx);
+                                        }),
+                                    ),
+                            )
+                            .child(
+                                components::primary_pill_button(
+                                    "Save & Sync",
+                                    Some("check-circle"),
+                                    true,
+                                    false,
+                                    s,
+                                )
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(|v, _, _, cx| {
+                                        v.submit_retro_config_async(cx);
+                                    }),
+                                ),
+                            ),
+                    ),
+            )
     }
 
     fn render_settings_compatibility(

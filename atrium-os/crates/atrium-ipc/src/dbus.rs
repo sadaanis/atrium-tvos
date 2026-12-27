@@ -11,6 +11,7 @@ pub const PATH_HARDWARE: &str = "/org/atrium/Hardware";
 pub const PATH_DOWNLOADS: &str = "/org/atrium/Downloads";
 pub const PATH_COMPAT: &str = "/org/atrium/Compat";
 pub const PATH_EMULATORS: &str = "/org/atrium/Emulators";
+pub const PATH_ACHIEVEMENTS: &str = "/org/atrium/Achievements";
 pub const PATH_COMPOSITOR: &str = "/org/atrium/Compositor";
 
 pub const IFACE_SYSTEM: &str = "org.atrium.System";
@@ -21,6 +22,7 @@ pub const IFACE_HARDWARE: &str = "org.atrium.Hardware";
 pub const IFACE_DOWNLOADS: &str = "org.atrium.Downloads";
 pub const IFACE_COMPAT: &str = "org.atrium.Compat";
 pub const IFACE_EMULATORS: &str = "org.atrium.Emulators";
+pub const IFACE_ACHIEVEMENTS: &str = "org.atrium.Achievements";
 pub const IFACE_COMPOSITOR: &str = "org.atrium.Compositor";
 
 pub const INPUTPLUMBER_BUS: &str = "org.shadowblip.InputPlumber";
